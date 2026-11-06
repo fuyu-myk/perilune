@@ -1,0 +1,87 @@
+package perilune:plugin@0.1.0;
+
+interface types {
+    enum hook-kind {
+        preexec,
+        postexec,
+        chdir,
+        prompt,
+    }
+
+    /// What a plugin provides. Names use lowercase letters, digits and dashes.
+    record description {
+        segments: list<string>,
+        commands: list<string>,
+        hooks: list<hook-kind>,
+    }
+
+    /// A run of prompt text. `style` is a theme role such as `accent`, or a
+    /// style string such as `bold cyan`.
+    record styled {
+        text: string,
+        style: option<string>,
+    }
+
+    record segment-request {
+        /// Absolute path of the shell's working directory.
+        cwd: string,
+        /// Exit status of the last command, if one has run.
+        status: option<s32>,
+        duration-ms: option<u64>,
+    }
+
+    record command-request {
+        args: list<string>,
+        cwd: string,
+    }
+
+    record command-output {
+        stdout: string,
+        stderr: string,
+        status: s32,
+    }
+
+    record hook-event {
+        kind: hook-kind,
+        cwd: string,
+        /// The command line, for preexec and postexec. Only plugins with the `history`
+        /// capability receive it.
+        command: option<string>,
+        /// Exit status, for postexec.
+        status: option<s32>,
+        /// How long the command ran, for postexec.
+        duration-ms: option<u64>,
+    }
+}
+
+/// Everything a plugin can ask of Perilune. Each call is checked against the
+/// capabilities the user approved when installing the plugin.
+interface host {
+    use types.{command-output};
+
+    /// Runs a program named in the `exec` capability, found on PATH, with no shell.
+    run: func(program: string, args: list<string>) -> result<command-output, string>;
+
+    /// Reads an environment variable named in the `env` capability.
+    env: func(name: string) -> option<string>;
+
+    /// The most recent commands, newest first. Needs the `history` capability.
+    history-recent: func(limit: u32) -> result<list<string>, string>;
+
+    log: func(message: string);
+
+    /// The plugin's `settings` table from the user's config.
+    settings: func() -> list<tuple<string, string>>;
+}
+
+/// Files are reachable only through WASI preopens for the `read` capability.
+world plugin {
+    use types.{description, styled, segment-request, command-request, command-output, hook-event};
+
+    import host;
+
+    export describe: func() -> description;
+    export segment: func(name: string, request: segment-request) -> option<list<styled>>;
+    export command: func(name: string, request: command-request) -> command-output;
+    export hook: func(event: hook-event);
+}

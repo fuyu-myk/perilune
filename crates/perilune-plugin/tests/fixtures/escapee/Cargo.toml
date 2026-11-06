@@ -1,0 +1,14 @@
+[package]
+name = "escapee"
+version = "0.0.0"
+edition = "2024"
+description = "Test plugin that tries to break out of the Perilune sandbox"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen = "0.63"
+
+[workspace]

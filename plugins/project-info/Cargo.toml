@@ -1,0 +1,22 @@
+[package]
+name = "project-info"
+version = "0.1.0"
+edition = "2024"
+description = "Perilune plugin that shows the project name and version"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen = "0.63"
+toml = "1"
+serde_json = "1"
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
+
+[workspace]
