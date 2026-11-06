@@ -3458,6 +3458,7 @@ dependencies = [
  "rustix 1.1.6",
  "signal-hook 0.4.6",
  "tempfile",
+ "toml",
  "trash",
 ]
 

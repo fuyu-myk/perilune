@@ -9,12 +9,10 @@ use crate::units::Millis;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, default)]
 pub struct AppConfig {
+    /// Characters the font lacks are drawn from system fallback fonts.
     pub font_family: String,
-    /// Families tried, in order, for characters the main font lacks.
-    pub font_fallback: Vec<String>,
     pub font_size: f32,
     pub line_height: f32,
-    pub ligatures: bool,
     /// Space between the window edge and the terminal grid, in points.
     pub padding: u16,
     pub opacity: f32,
@@ -22,7 +20,6 @@ pub struct AppConfig {
     pub cursor: CursorConfig,
     pub option_as_alt: OptionAsAlt,
     pub close: CloseBehavior,
-    pub confirm_quit: bool,
     pub copy_on_select: bool,
     pub notifications: NotificationConfig,
 }
@@ -31,17 +28,14 @@ impl Default for AppConfig {
     fn default() -> Self {
         Self {
             font_family: "Menlo".into(),
-            font_fallback: vec!["Apple Color Emoji".into(), "Apple Symbols".into()],
             font_size: 13.0,
             line_height: 1.2,
-            ligatures: false,
             padding: 8,
             opacity: 1.0,
             tab_bar: TabBarPosition::Top,
             cursor: CursorConfig::default(),
             option_as_alt: OptionAsAlt::Left,
             close: CloseBehavior::Detach,
-            confirm_quit: true,
             copy_on_select: false,
             notifications: NotificationConfig::default(),
         }

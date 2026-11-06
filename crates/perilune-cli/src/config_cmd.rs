@@ -18,6 +18,12 @@ pub enum ConfigCommand {
     ThemeSchema,
     /// List every key binding and whether it comes from you or the defaults.
     Keys,
+    /// Write a config file with every setting at its default, to edit from.
+    Init {
+        /// Replace an existing config file.
+        #[arg(long)]
+        force: bool,
+    },
 }
 
 pub fn run(paths: &Paths, command: ConfigCommand) -> Result<ExitCode> {
@@ -29,6 +35,19 @@ pub fn run(paths: &Paths, command: ConfigCommand) -> Result<ExitCode> {
         },
         ConfigCommand::Schema => println!("{}", Config::json_schema()),
         ConfigCommand::ThemeSchema => println!("{}", Config::theme_json_schema()),
+        ConfigCommand::Init { force } => {
+            if paths.config_file.exists() && !force {
+                bail!(
+                    "{} already exists; pass --force to replace it",
+                    paths.config_file.display()
+                );
+            }
+            if let Some(parent) = paths.config_file.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(&paths.config_file, default_config_text())?;
+            println!("Wrote {}", paths.config_file.display());
+        }
         ConfigCommand::Keys => {
             let config = Config::load(paths)?;
             println!("App shortcuts:");
@@ -52,4 +71,26 @@ pub fn run(paths: &Paths, command: ConfigCommand) -> Result<ExitCode> {
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+fn default_config_text() -> String {
+    let body = toml::to_string_pretty(&Config::default()).expect("the default config serializes");
+    format!(
+        "# Perilune settings. Every key is optional; delete what you do not change.\n\
+         # Editors can validate this file with the schema from: peri config schema\n\
+         # Changes apply as soon as you save.\n\n{body}"
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_generated_file_is_valid_and_equals_the_defaults() {
+        let text = default_config_text();
+        let parsed = Config::parse(&text, std::path::Path::new("config.toml")).unwrap();
+        assert_eq!(parsed, Config::default());
+        assert!(text.contains("[prompt]"));
+    }
 }
