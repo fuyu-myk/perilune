@@ -8,6 +8,17 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+perilune-config.workspace = true
+perilune-safety.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+rustix.workspace = true
+serde_json = "1"
+unicode-width = "0.2"
+jiff = "0.2"
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true
