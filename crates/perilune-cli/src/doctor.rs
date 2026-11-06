@@ -133,7 +133,18 @@ fn check_sessions(report: &mut Report, paths: &Paths) {
                 .iter()
                 .filter(|entry| matches!(entry, SessionEntry::Stale(_)))
                 .count();
-            let live = entries.len() - stale;
+            for entry in &entries {
+                if let SessionEntry::Unreachable { id, reason } = entry {
+                    report.add(
+                        Level::Warn,
+                        format!("session {id} did not answer properly: {reason}"),
+                    );
+                }
+            }
+            let live = entries
+                .iter()
+                .filter(|entry| matches!(entry, SessionEntry::Live(_)))
+                .count();
             report.add(
                 Level::Ok,
                 format!("{live} session{} running", if live == 1 { "" } else { "s" }),

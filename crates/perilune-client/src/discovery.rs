@@ -9,7 +9,14 @@ use crate::{ClientError, Connection, Result};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SessionEntry {
     Live(SessionInfo),
+    /// Nothing listens on the socket any more; its files can be removed.
     Stale(SessionId),
+    /// Something answered but could not be used, for example a host from an older
+    /// version or one too busy to reply. Never pruned, since its shell may still run.
+    Unreachable {
+        id: SessionId,
+        reason: String,
+    },
 }
 
 /// Sessions are just sockets in the private sessions directory; each one is probed.
@@ -19,12 +26,17 @@ pub fn list_sessions(paths: &Paths) -> Result<Vec<SessionEntry>> {
         .into_iter()
         .map(|id| match Connection::open(paths, id) {
             Ok(connection) => SessionEntry::Live(connection.info().clone()),
-            Err(_) => SessionEntry::Stale(id),
+            Err(ClientError::NotRunning(_)) => SessionEntry::Stale(id),
+            Err(err) => SessionEntry::Unreachable {
+                id,
+                reason: err.to_string(),
+            },
         })
         .collect();
     entries.sort_by_key(|entry| match entry {
         SessionEntry::Live(info) => (0, info.created_unix),
-        SessionEntry::Stale(_) => (1, 0),
+        SessionEntry::Unreachable { .. } => (1, 0),
+        SessionEntry::Stale(_) => (2, 0),
     });
     Ok(entries)
 }
@@ -34,7 +46,7 @@ pub fn live_sessions(paths: &Paths) -> Result<Vec<SessionInfo>> {
         .into_iter()
         .filter_map(|entry| match entry {
             SessionEntry::Live(info) => Some(info),
-            SessionEntry::Stale(_) => None,
+            SessionEntry::Stale(_) | SessionEntry::Unreachable { .. } => None,
         })
         .collect())
 }

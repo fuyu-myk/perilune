@@ -30,3 +30,37 @@ fn zsh_gets_the_prompt_and_markers_without_editing_user_files() {
     );
     terminal.type_line("exit");
 }
+
+#[test]
+fn zsh_previews_destructive_commands_before_running_them() {
+    let (root, paths) = sandbox();
+    let doomed = root.path().join("doomed");
+    std::fs::create_dir_all(doomed.join("inner")).unwrap();
+    std::fs::write(doomed.join("inner/file.txt"), "keep me").unwrap();
+    let Some(id) = start_shell(&paths, root.path(), PathBuf::from("/bin/zsh")) else {
+        return;
+    };
+    let mut terminal = VirtualTerminal::attach(&paths, id);
+    terminal.wait_for("❯");
+
+    terminal.type_line("\\rm -r doomed");
+    terminal.wait_for("Enter runs it");
+    terminal.send(b"\x03");
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(doomed.exists(), "cancelling kept the files");
+    assert!(!terminal.text().contains("peri:"), "{}", terminal.text());
+
+    terminal.send(b"\r");
+    terminal.wait_for("Enter runs it");
+    terminal.send(b"\r");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while doomed.exists() && std::time::Instant::now() < deadline {
+        terminal.pump(std::time::Duration::from_millis(50));
+    }
+    assert!(
+        !doomed.exists(),
+        "confirming ran the command:\n{}",
+        terminal.text()
+    );
+    terminal.type_line("exit");
+}

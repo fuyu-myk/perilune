@@ -119,31 +119,33 @@ function __perilune_history_widget
     commandline -f repaint
 end
 
-# Destructive commands are previewed before they run. The pattern only decides whether
-# to ask Perilune at all; Perilune checks the parsed, expanded command.
-set -g __perilune_risky '(^|[\s;|&(])(sudo|doas|rm|mv|cp|chmod|chown|dd|mkfs\S*|newfs\S*|diskutil|find|truncate|git|curl|wget|fetch|https?|xhs?|aria2c|source|eval|sh|bash|zsh|fish)(\s|$)|>'
+# Destructive commands are previewed before they run. The pattern is deliberately loose,
+# matching the names anywhere (so \rm, /bin/rm and "rm" all qualify); it only decides
+# whether to ask Perilune, which checks the parsed, expanded command. Lines travel on
+# stdin so they never show up in `ps`.
+set -g __perilune_risky '(rm|mv|cp|chmod|chown|dd|mkfs|newfs|diskutil|find|truncate|unlink|shred|rsync|git|curl|wget|fetch|http|xh|aria2c|source|eval|sh|sudo|doas|>)'
 
 function __perilune_execute
     set -l line (commandline | string collect)
     if test "$__perilune_safety" != 1
         or not commandline --is-valid >/dev/null 2>&1
-        or not string match -rq -- $__perilune_risky $line
+        or not string match -rq -- $__perilune_risky (string replace -ra -- '[\\\\"\']' '' $line)
         commandline -f execute
         return
     end
     set -l counts
     set -l words
-    for segment in (command $__perilune_peri check --segments --line $line | string split0)
+    for segment in (printf '%s' $line | command $__perilune_peri check --segments --stdin | string split0)
         set -l expanded (commandline --input=$segment -x)
         set -a counts (count $expanded)
         set -a words $expanded
     end
-    set -l targets (command $__perilune_peri check --line $line --counts $counts -- $words | string split0)
-    switch $pipestatus[1]
+    set -l targets (printf '%s\0' $line (count $counts) $counts $words | command $__perilune_peri check --stdin | string split0)
+    switch $pipestatus[2]
         case 0
             commandline -f execute
         case 3
-            commandline -r -- (string join ' ' -- trash (string escape -- $targets))
+            commandline -r -- (string join ' ' -- trash -- (string escape -- $targets))
             commandline -f execute
         case '*'
             commandline -f repaint
@@ -154,14 +156,16 @@ function trash --description 'Move files to the system trash'
     command $__perilune_peri trash $argv
 end
 
-bind -M default enter __perilune_execute
-bind -M insert enter __perilune_execute
+for mode in default insert
+    bind -M $mode enter __perilune_execute
+    bind -M $mode ctrl-j __perilune_execute
+end
 
 # History: secret-looking commands never reach fish's history or Perilune's store.
 function fish_should_add_to_history
     string match -q -- ' *' $argv[1]; and return 1
     test "$__perilune_history" = 1; or return 0
-    command $__perilune_peri history check -- $argv[1]
+    printf '%s' $argv[1] | command $__perilune_peri history check
 end
 
 function __perilune_record_history --on-event fish_postexec
@@ -171,7 +175,7 @@ function __perilune_record_history --on-event fish_postexec
     test -n (string trim -- $argv[1]); or return
     set -l duration 0
     set -q CMD_DURATION; and set duration $CMD_DURATION
-    command $__perilune_peri history record --status $last_status --duration $duration --cwd $PWD -- $argv[1]
+    printf '%s' $argv[1] | command $__perilune_peri history record --status $last_status --duration $duration --cwd $PWD
 end
 
 function forget-last --description 'Remove the previous command from history'

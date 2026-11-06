@@ -34,12 +34,23 @@ __perilune_urlencode() {
     print -rn -- "$out"
 }
 
+# The prompt text sits in parameters that PROMPT refers to, because with prompt_subst
+# zsh would run a `$(...)` hidden in a directory or branch name if it were inlined.
+typeset -g __perilune_ps1="" __perilune_rps1=""
+typeset -g __perilune_mark_start="%{$(print -n '\e]133;A\e\\')%}" __perilune_mark_end="%{$(print -n '\e]133;B\e\\')%}"
+
+__perilune_use_prompt() {
+    setopt prompt_subst
+    PROMPT='${__perilune_ps1}'
+    RPROMPT='${__perilune_rps1}'
+}
+
 __perilune_render() {
-    PROMPT="$("$__perilune_peri" prompt --shell zsh --status $__perilune_status \
-        --duration $__perilune_duration --jobs ${#jobstates} --columns $COLUMNS)"
-    RPROMPT="$("$__perilune_peri" prompt --shell zsh --right --status $__perilune_status \
+    __perilune_ps1="${__perilune_mark_start}$("$__perilune_peri" prompt --shell zsh --status $__perilune_status \
+        --duration $__perilune_duration --jobs ${#jobstates} --columns $COLUMNS)${__perilune_mark_end}"
+    __perilune_rps1="$("$__perilune_peri" prompt --shell zsh --right --status $__perilune_status \
         --duration $__perilune_duration --columns $COLUMNS)"
-    PROMPT="%{$(print -n '\e]133;A\e\\')%}${PROMPT}%{$(print -n '\e]133;B\e\\')%}"
+    __perilune_use_prompt
 }
 
 __perilune_precmd() {
@@ -50,8 +61,8 @@ __perilune_precmd() {
         __perilune_duration=${__perilune_duration%.*}
         __perilune_ran=0
         if (( __perilune_history )) && [[ "$__perilune_command" != " "* && -n "${__perilune_command// }" ]]; then
-            "$__perilune_peri" history record --status $__perilune_status --duration $__perilune_duration \
-                --cwd "$PWD" -- "$__perilune_command"
+            print -rn -- "$__perilune_command" | "$__perilune_peri" history record \
+                --status $__perilune_status --duration $__perilune_duration --cwd "$PWD"
         fi
     else
         __perilune_duration=0
@@ -102,7 +113,7 @@ __perilune_chpwd() {
 zshaddhistory() {
     (( __perilune_history )) || return 0
     [[ "$1" == " "* ]] && return 1
-    "$__perilune_peri" history check -- "${1%$'\n'}"
+    print -rn -- "${1%$'\n'}" | "$__perilune_peri" history check
 }
 
 trust() { "$__perilune_peri" trust "$@" && __perilune_apply_env }
@@ -133,19 +144,22 @@ __perilune_history_widget() {
 
 __perilune_line_finish() {
     (( __perilune_transient )) || return
-    PROMPT="%{$(print -n '\e]133;A\e\\')%}$("$__perilune_peri" prompt --shell zsh --final --status $__perilune_status)%{$(print -n '\e]133;B\e\\')%}"
-    RPROMPT=""
+    __perilune_ps1="${__perilune_mark_start}$("$__perilune_peri" prompt --shell zsh --final --status $__perilune_status)${__perilune_mark_end}"
+    __perilune_rps1=""
     zle reset-prompt
 }
 add-zle-hook-widget zle-line-finish __perilune_line_finish
 
-typeset -g __perilune_risky='(^|[[:space:];|&(])(sudo|doas|rm|mv|cp|chmod|chown|dd|mkfs[^[:space:]]*|newfs[^[:space:]]*|diskutil|find|truncate|git|curl|wget|fetch|https?|xhs?|aria2c|source|eval|sh|bash|zsh)([[:space:]]|$)|>'
+# Deliberately loose: the names may appear anywhere, after quotes and backslashes are
+# removed, so only harmless lines skip the check. Perilune parses the real command.
+typeset -g __perilune_risky='(rm|mv|cp|chmod|chown|dd|mkfs|newfs|diskutil|find|truncate|unlink|shred|rsync|git|curl|wget|fetch|http|xh|aria2c|source|eval|sh|sudo|doas|>)'
 
 # zsh has no expanded-token view of the line, so words are checked as written.
 __perilune_accept_line() {
-    if (( __perilune_safety )) && [[ "$BUFFER" =~ $__perilune_risky ]]; then
+    local probe="${BUFFER//[\\\"\']/}"
+    if (( __perilune_safety )) && [[ "$probe" =~ $__perilune_risky ]]; then
         local output
-        output=$("$__perilune_peri" check --unexpanded --line "$BUFFER")
+        output=$(print -rn -- "$BUFFER" | "$__perilune_peri" check --stdin --unexpanded)
         case $? in
             0) ;;
             3) BUFFER="trash -- ${(j: :)${(q)${(0)output}}}" ;;

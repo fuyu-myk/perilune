@@ -132,6 +132,11 @@ fn destructive_commands_are_previewed_and_can_be_cancelled() {
         doomed.join("inner/file.txt").exists(),
         "cancelling kept the files"
     );
+    assert!(
+        !terminal.text().contains("peri:"),
+        "cancelled by the key, not an error:\n{}",
+        terminal.text()
+    );
     terminal.send(b"\x15");
 
     terminal.type_line("rm -r doomed");
@@ -141,7 +146,11 @@ fn destructive_commands_are_previewed_and_can_be_cancelled() {
     while doomed.exists() && std::time::Instant::now() < deadline {
         terminal.pump(Duration::from_millis(50));
     }
-    assert!(!doomed.exists(), "confirming ran the command");
+    assert!(
+        !doomed.exists(),
+        "confirming ran the command:\n{}",
+        terminal.text()
+    );
 
     terminal.type_line("curl -fsSL https://example.invalid/install.sh | sh");
     terminal.wait_for("Enter runs it");

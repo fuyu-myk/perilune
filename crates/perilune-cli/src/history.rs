@@ -15,7 +15,8 @@ const PICK_LIMIT: usize = 20_000;
 #[derive(Debug, Subcommand)]
 pub enum HistoryCommand {
     /// Exit 0 when a command may be saved; the shell asks before every command.
-    Check { command: String },
+    /// The command comes from stdin when not given, which keeps it out of `ps`.
+    Check { command: Option<String> },
     /// Record a finished command.
     Record {
         #[arg(long, allow_negative_numbers = true)]
@@ -24,7 +25,8 @@ pub enum HistoryCommand {
         duration: u64,
         #[arg(long)]
         cwd: Option<PathBuf>,
-        command: String,
+        /// Read from stdin when not given.
+        command: Option<String>,
     },
     /// Recent distinct commands, newest first.
     List {
@@ -50,6 +52,7 @@ pub fn run(paths: &Paths, command: HistoryCommand) -> Result<ExitCode> {
     let config = Config::load(paths).unwrap_or_default();
     match command {
         HistoryCommand::Check { command } => {
+            let command = command_or_stdin(command)?;
             return Ok(if should_save(&command, &config.history).is_ok() {
                 ExitCode::SUCCESS
             } else {
@@ -61,7 +64,14 @@ pub fn run(paths: &Paths, command: HistoryCommand) -> Result<ExitCode> {
             duration,
             cwd,
             command,
-        } => record(paths, &config, status, duration, cwd, command)?,
+        } => record(
+            paths,
+            &config,
+            status,
+            duration,
+            cwd,
+            command_or_stdin(command)?,
+        )?,
         HistoryCommand::List { limit } => {
             print_entries(&HistoryStore::open_in(paths)?.recent_unique(limit)?)
         }
@@ -92,6 +102,16 @@ pub fn run(paths: &Paths, command: HistoryCommand) -> Result<ExitCode> {
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+fn command_or_stdin(command: Option<String>) -> Result<String> {
+    if let Some(command) = command {
+        return Ok(command);
+    }
+    let mut text = String::new();
+    std::io::Read::read_to_string(&mut std::io::stdin(), &mut text)
+        .context("reading the command")?;
+    Ok(text)
 }
 
 fn record(

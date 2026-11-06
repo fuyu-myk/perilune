@@ -233,11 +233,8 @@ fn stale_sockets_are_listed_and_pruned() {
     let sandbox = Sandbox::new();
     let run = sandbox.paths.private_run_dir().unwrap().to_path_buf();
     drop(UnixListener::bind(run.join("abcdefgh.sock")).unwrap());
-    let entries = list_sessions(&sandbox.paths).unwrap();
-    assert_eq!(
-        entries,
-        vec![SessionEntry::Stale("abcdefgh".parse().unwrap())]
-    );
+    let stale = vec![SessionEntry::Stale("abcdefgh".parse().unwrap())];
+    wait_until(|| list_sessions(&sandbox.paths).unwrap() == stale);
     assert_eq!(prune_stale(&sandbox.paths).unwrap().len(), 1);
     assert!(list_sessions(&sandbox.paths).unwrap().is_empty());
 }
@@ -251,4 +248,25 @@ fn detached_sessions_end_after_the_configured_timeout() {
     let id = sandbox.spawn(&["/bin/sh", "-c", "sleep 600"]);
     assert!(Connection::open(&sandbox.paths, id).is_ok());
     wait_until(|| live_sessions(&sandbox.paths).unwrap().is_empty());
+}
+
+#[test]
+fn sockets_that_answer_badly_are_never_pruned() {
+    let sandbox = Sandbox::new();
+    let run = sandbox.paths.private_run_dir().unwrap().to_path_buf();
+    let socket = run.join("bbbbbbbb.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut stream = stream;
+            std::io::Write::write_all(&mut stream, &[0, 0, 0, 1, 0xff]).ok();
+        }
+    });
+    let entries = list_sessions(&sandbox.paths).unwrap();
+    assert!(
+        matches!(entries.as_slice(), [SessionEntry::Unreachable { .. }]),
+        "{entries:?}"
+    );
+    assert!(prune_stale(&sandbox.paths).unwrap().is_empty());
+    assert!(socket.exists());
 }

@@ -4,17 +4,19 @@
 //! instead (their paths are printed to stdout, NUL separated).
 
 use std::fs::{File, OpenOptions};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use anyhow::{Context as _, Result};
 use clap::Args;
-use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers, read};
 use perilune_config::{Config, Paths, RuleLevel};
 use perilune_safety::lexer::split_line;
 use perilune_safety::preview::render;
 use perilune_safety::rules::{CommandLine, Context, analyze};
+use rustix::termios::{
+    InputModes, LocalModes, OptionalActions, QueueSelector, Termios, tcflush, tcgetattr, tcsetattr,
+};
 
 const RUN: u8 = 0;
 const CANCEL: u8 = 1;
@@ -23,15 +25,20 @@ const TRASH: u8 = 3;
 #[derive(Debug, Args)]
 pub struct CheckArgs {
     /// The command line exactly as typed.
+    #[arg(long, required_unless_present = "stdin")]
+    line: Option<String>,
+    /// Read the line (and, unless --segments or --unexpanded, NUL-separated
+    /// `line, segment count, counts..., words...`) from stdin, keeping it out of `ps`.
     #[arg(long)]
-    line: String,
+    stdin: bool,
     /// Print the line's process segments, NUL separated, and exit.
     #[arg(long)]
     segments: bool,
     /// How many expanded words belong to each segment, in order.
     #[arg(long, num_args = 0..)]
     counts: Vec<usize>,
-    /// The shell could not expand words; check the words as written.
+    /// The shell could not expand words, so they are checked as written, and the line
+    /// uses POSIX quoting (zsh and similar) rather than fish's.
     #[arg(long)]
     unexpanded: bool,
     /// Every segment's expanded words, concatenated.
@@ -39,13 +46,71 @@ pub struct CheckArgs {
     words: Vec<String>,
 }
 
+struct Input {
+    line: String,
+    counts: Vec<usize>,
+    words: Vec<String>,
+}
+
+impl Input {
+    fn gather(args: &CheckArgs) -> Result<Self> {
+        if !args.stdin {
+            return Ok(Self {
+                line: args.line.clone().unwrap_or_default(),
+                counts: args.counts.clone(),
+                words: args.words.clone(),
+            });
+        }
+        let mut raw = Vec::new();
+        std::io::stdin()
+            .read_to_end(&mut raw)
+            .context("reading the command line")?;
+        if args.segments || args.unexpanded {
+            let line = String::from_utf8_lossy(&raw).into_owned();
+            return Ok(Self {
+                line,
+                counts: Vec::new(),
+                words: Vec::new(),
+            });
+        }
+        Ok(parse_fields(&raw))
+    }
+}
+
+/// `line \0 N \0 count_1 .. count_N \0 word ...`, with an optional trailing NUL.
+fn parse_fields(raw: &[u8]) -> Input {
+    let body = raw.strip_suffix(b"\0").unwrap_or(raw);
+    let mut fields = body
+        .split(|byte| *byte == 0)
+        .map(|field| String::from_utf8_lossy(field).into_owned());
+    let line = fields.next().unwrap_or_default();
+    let segments: usize = fields
+        .next()
+        .and_then(|count| count.parse().ok())
+        .unwrap_or(0);
+    let counts = fields
+        .by_ref()
+        .take(segments)
+        .filter_map(|count| count.parse().ok())
+        .collect();
+    Input {
+        line,
+        counts,
+        words: fields.collect(),
+    }
+}
+
 pub fn run(paths: &Paths, args: CheckArgs) -> Result<ExitCode> {
-    let Ok(segments) = split_line(&args.line) else {
-        return Ok(ExitCode::from(RUN));
+    let input = Input::gather(&args)?;
+    let line = if args.unexpanded {
+        posix_escapes(&input.line)
+    } else {
+        input.line.clone()
     };
+    let lexed = split_line(&line);
     if args.segments {
         let mut stdout = std::io::stdout().lock();
-        for segment in &segments {
+        for segment in lexed.iter().flatten() {
             stdout.write_all(segment.raw.as_bytes())?;
             stdout.write_all(b"\0")?;
         }
@@ -56,14 +121,27 @@ pub fn run(paths: &Paths, args: CheckArgs) -> Result<ExitCode> {
     if !config.safety.enabled {
         return Ok(ExitCode::from(RUN));
     }
-    let (command, mismatch) = if args.unexpanded {
-        (CommandLine::unexpanded(segments), false)
-    } else {
-        match CommandLine::from_parts(segments.clone(), regroup(&args.words, &args.counts)) {
-            Ok(command) => (command, false),
-            Err(_) => (CommandLine::unexpanded(segments), true),
+    let (command, note) = match lexed {
+        Ok(segments) if args.unexpanded => (CommandLine::unexpanded(segments), None),
+        Ok(segments) => {
+            match CommandLine::from_parts(segments.clone(), regroup(&input.words, &input.counts)) {
+                Ok(command) => (command, None),
+                Err(_) => (
+                    CommandLine::unexpanded(segments),
+                    Some(
+                        "The shell and Perilune read this line differently, so it is shown as typed.",
+                    ),
+                ),
+            }
         }
+        Err(_) => (
+            CommandLine {
+                segments: Vec::new(),
+            },
+            Some("Perilune could not read this line, so it cannot preview what it does."),
+        ),
     };
+    let mismatch = note.is_some();
     let cwd = std::env::current_dir().context("reading the current directory")?;
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
@@ -98,11 +176,8 @@ pub fn run(paths: &Paths, args: CheckArgs) -> Result<ExitCode> {
         "\r\n{}",
         render(&analysis, color).replace('\n', "\r\n")
     )?;
-    if mismatch {
-        write!(
-            tty,
-            "\r\nThe shell and Perilune read this line differently, so it is shown as typed.\r\n"
-        )?;
+    if let Some(note) = note {
+        write!(tty, "\r\n{note}\r\n")?;
     }
     if level == RuleLevel::Warn {
         write!(tty, "\r\n")?;
@@ -123,6 +198,37 @@ pub fn run(paths: &Paths, args: CheckArgs) -> Result<ExitCode> {
         }
     }
     Ok(ExitCode::from(decision))
+}
+
+/// In POSIX shells a backslash outside quotes makes the next character literal, so
+/// `\rm` runs `rm`. The lexer follows fish, where `\r` is a carriage return, so those
+/// escapes are resolved first.
+fn posix_escapes(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut chars = line.chars();
+    let mut quote = None;
+    while let Some(c) = chars.next() {
+        match (quote, c) {
+            (None, '\\') => match chars.next() {
+                Some(next) if next.is_ascii_alphanumeric() => out.push(next),
+                Some(next) => {
+                    out.push('\\');
+                    out.push(next);
+                }
+                None => out.push('\\'),
+            },
+            (None, '\'' | '"') => {
+                quote = Some(c);
+                out.push(c);
+            }
+            (Some(open), _) if c == open => {
+                quote = None;
+                out.push(c);
+            }
+            _ => out.push(c),
+        }
+    }
+    out
 }
 
 fn regroup(words: &[String], counts: &[usize]) -> Vec<Vec<String>> {
@@ -147,25 +253,27 @@ fn keypress(tty: &mut File, offer_trash: bool) -> Result<u8> {
     };
     write!(tty, "\r\n{hint} ")?;
     tty.flush()?;
-    crossterm::terminal::enable_raw_mode()?;
-    let decision = loop {
-        let Event::Key(KeyEvent {
-            code, modifiers, ..
-        }) = read()?
-        else {
-            continue;
-        };
-        match code {
-            KeyCode::Enter => break RUN,
-            KeyCode::Char('t' | 'T') if offer_trash => break TRASH,
-            KeyCode::Char('c') if modifiers.contains(KeyModifiers::CONTROL) => break CANCEL,
-            KeyCode::Esc | KeyCode::Char('n' | 'N' | 'q') => break CANCEL,
-            _ => {}
-        }
+    let decision = {
+        let _mode = TtyMode::raw(tty)?;
+        decide(tty, offer_trash)?
     };
-    crossterm::terminal::disable_raw_mode()?;
     write!(tty, "\r\n")?;
     Ok(decision)
+}
+
+/// Reads keys straight from the terminal. Any escape sequence cancels, which also covers
+/// Ctrl-C as the kitty keyboard protocol encodes it.
+fn decide(mut tty: &File, offer_trash: bool) -> Result<u8> {
+    let mut byte = [0u8; 1];
+    loop {
+        tty.read_exact(&mut byte).context("reading the answer")?;
+        match byte[0] {
+            b'\r' | b'\n' => return Ok(RUN),
+            b't' | b'T' if offer_trash => return Ok(TRASH),
+            0x03 | 0x1b | b'n' | b'N' | b'q' => return Ok(CANCEL),
+            _ => {}
+        }
+    }
 }
 
 /// Removing `/`, your home or a mount root needs the target typed out.
@@ -173,12 +281,53 @@ fn typed(tty: &mut File, target: &str) -> Result<u8> {
     write!(tty, "\r\nType {target} to run it, anything else cancels: ")?;
     tty.flush()?;
     let mut line = String::new();
-    BufReader::new(tty.try_clone()?).read_line(&mut line)?;
+    {
+        let _mode = TtyMode::line(tty)?;
+        BufReader::new(tty.try_clone()?).read_line(&mut line)?;
+    }
     Ok(if line.trim_end_matches(['\n', '\r']) == target {
         RUN
     } else {
         CANCEL
     })
+}
+
+/// Switches the terminal's mode for one question and restores it, dropping any
+/// unread input so leftover key bytes never reach the shell.
+struct TtyMode<'a> {
+    tty: &'a File,
+    original: Termios,
+}
+
+impl<'a> TtyMode<'a> {
+    fn raw(tty: &'a File) -> Result<Self> {
+        Self::set(tty, Termios::make_raw)
+    }
+
+    fn line(tty: &'a File) -> Result<Self> {
+        Self::set(tty, |termios| {
+            termios.local_modes |= LocalModes::ICANON | LocalModes::ECHO;
+            termios.input_modes |= InputModes::ICRNL;
+        })
+    }
+
+    fn set(tty: &'a File, change: impl FnOnce(&mut Termios)) -> Result<Self> {
+        let original = tcgetattr(tty).context("reading the terminal mode")?;
+        let mut adjusted = original.clone();
+        change(&mut adjusted);
+        tcsetattr(tty, OptionalActions::Now, &adjusted).context("setting the terminal mode")?;
+        Ok(Self { tty, original })
+    }
+}
+
+impl Drop for TtyMode<'_> {
+    fn drop(&mut self) {
+        if tcflush(self.tty, QueueSelector::IFlush).is_err()
+            || tcsetattr(self.tty, OptionalActions::Now, &self.original).is_err()
+        {
+            eprintln!("peri: could not restore the terminal mode");
+        }
+    }
 }
 
 /// `peri trash`: move paths to the system trash instead of deleting them.
@@ -192,6 +341,24 @@ pub fn trash(paths: &[PathBuf]) -> Result<ExitCode> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn posix_backslashes_resolve_outside_quotes_only() {
+        assert_eq!(posix_escapes("\\rm -rf x"), "rm -rf x");
+        assert_eq!(posix_escapes("r\\m x"), "rm x");
+        assert_eq!(posix_escapes("echo '\\rm' \"\\n\""), "echo '\\rm' \"\\n\"");
+        assert_eq!(posix_escapes("a\\ b"), "a\\ b");
+    }
+
+    #[test]
+    fn stdin_fields_parse_with_or_without_a_trailing_nul() {
+        let input = parse_fields(b"rm -rf a | cat\x002\x003\x001\x00rm\x00-rf\x00a\x00cat\x00");
+        assert_eq!(input.line, "rm -rf a | cat");
+        assert_eq!(input.counts, vec![3, 1]);
+        assert_eq!(input.words, vec!["rm", "-rf", "a", "cat"]);
+        let bare = parse_fields(b"ls\x000");
+        assert!(bare.counts.is_empty() && bare.words.is_empty());
+    }
 
     #[test]
     fn words_are_regrouped_by_counts() {
