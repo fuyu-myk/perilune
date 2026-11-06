@@ -3,7 +3,7 @@
 use iced::Element;
 use perilune_config::BUILTIN_THEMES;
 
-use super::{Controls, Field};
+use super::{Controls, Field, Value};
 use crate::app::Message;
 
 pub fn appearance<'a>(controls: &Controls<'a>) -> Vec<Element<'a, Message>> {
@@ -40,17 +40,26 @@ pub fn appearance<'a>(controls: &Controls<'a>) -> Vec<Element<'a, Message>> {
 }
 
 pub fn window<'a>(controls: &Controls<'a>) -> Vec<Element<'a, Message>> {
+    let glass = matches!(controls.value(Field::Glass), Value::Bool(true));
+    let mut background = vec![
+        controls.switch("Glass background", Field::Glass),
+        controls.number("Background opacity", Field::Opacity, 0.1..=1.0, 0.05),
+    ];
+    if glass {
+        background.push(controls.number(
+            "Glass transparency",
+            Field::GlassTransparency,
+            0.0..=1.0,
+            0.05,
+        ));
+    }
+    background.push(controls.note(if glass {
+        "Opacity sets how much of the theme colour covers the glass, and transparency how clear the glass itself is."
+    } else {
+        "Glass blurs whatever is behind the window."
+    }));
     vec![
-        controls.section(
-            "Background",
-            vec![
-                controls.switch("Glass background", Field::Glass),
-                controls.number("Background opacity", Field::Opacity, 0.1..=1.0, 0.05),
-                controls.note(
-                    "A blurred view of what is behind the window. With it on, the title bar and tab bar are clear and only the tabs stay solid.",
-                ),
-            ],
-        ),
+        controls.section("Background", background),
         controls.section(
             "Layout",
             vec![

@@ -21,6 +21,8 @@ pub struct AppConfig {
     /// A blurred, translucent backdrop behind the window on macOS. Lower `opacity` to let
     /// it show through.
     pub glass: bool,
+    /// How clear the glass is, from 0 (fully frosted) to 1 (no frosting left).
+    pub glass_transparency: f32,
     pub tab_bar: TabBarPosition,
     pub cursor: CursorConfig,
     pub option_as_alt: OptionAsAlt,
@@ -38,6 +40,7 @@ impl Default for AppConfig {
             padding: 8,
             opacity: 1.0,
             glass: false,
+            glass_transparency: 0.0,
             tab_bar: TabBarPosition::Top,
             cursor: CursorConfig::default(),
             option_as_alt: OptionAsAlt::Left,

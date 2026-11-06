@@ -13,9 +13,10 @@ pub enum WindowError {
     NotMainThread,
 }
 
-/// Adds or removes the backdrop. The window must have been created transparent.
-pub fn set_glass(window: &impl HasWindowHandle, enabled: bool) -> Result<(), WindowError> {
-    platform::set_glass(window, enabled)
+/// Shows the backdrop at `alpha`, from 0 (clear) to 1 (fully frosted), or with `None`
+/// removes it. The window must have been created transparent.
+pub fn set_glass(window: &impl HasWindowHandle, alpha: Option<f64>) -> Result<(), WindowError> {
+    platform::set_glass(window, alpha)
 }
 
 /// Shows or hides the shadow macOS draws under the window.
@@ -74,28 +75,38 @@ mod platform {
         view.window().ok_or(WindowError::Unsupported)
     }
 
+    /// An existing backdrop only changes its alpha, so dragging a slider never rebuilds it.
+    pub fn set_glass(window: &impl HasWindowHandle, alpha: Option<f64>) -> Result<(), WindowError> {
+        with_view(window, |main, view| match (alpha, backdrop_of(view)) {
+            (None, _) => remove_backdrops(view),
+            (Some(alpha), Some(backdrop)) => backdrop.setAlphaValue(alpha),
+            (Some(alpha), None) => add_backdrop(main, view).setAlphaValue(alpha),
+        })
+    }
+
     /// The HUD material kept active, so it looks the same whether or not the window has
     /// focus instead of dimming and darkening again as focus comes and goes.
-    pub fn set_glass(window: &impl HasWindowHandle, enabled: bool) -> Result<(), WindowError> {
-        with_view(window, |main, view| {
-            remove_backdrops(view);
-            if !enabled {
-                return;
-            }
-            let backdrop = NSVisualEffectView::initWithFrame(main.alloc(), view.bounds());
-            backdrop.setMaterial(NSVisualEffectMaterial::HUDWindow);
-            backdrop.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
-            backdrop.setState(NSVisualEffectState::Active);
-            backdrop.setAutoresizingMask(
-                NSAutoresizingMaskOptions::ViewWidthSizable
-                    | NSAutoresizingMaskOptions::ViewHeightSizable,
-            );
-            backdrop.setWantsLayer(true);
-            view.addSubview_positioned_relativeTo(&backdrop, NSWindowOrderingMode::Below, None);
-            if let Some(layer) = backdrop.layer() {
-                layer.setZPosition(BEHIND_CONTENT);
-            }
-        })
+    fn add_backdrop(main: MainThreadMarker, view: &NSView) -> Retained<NSVisualEffectView> {
+        let backdrop = NSVisualEffectView::initWithFrame(main.alloc(), view.bounds());
+        backdrop.setMaterial(NSVisualEffectMaterial::HUDWindow);
+        backdrop.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
+        backdrop.setState(NSVisualEffectState::Active);
+        backdrop.setAutoresizingMask(
+            NSAutoresizingMaskOptions::ViewWidthSizable
+                | NSAutoresizingMaskOptions::ViewHeightSizable,
+        );
+        backdrop.setWantsLayer(true);
+        view.addSubview_positioned_relativeTo(&backdrop, NSWindowOrderingMode::Below, None);
+        if let Some(layer) = backdrop.layer() {
+            layer.setZPosition(BEHIND_CONTENT);
+        }
+        backdrop
+    }
+
+    fn backdrop_of(view: &NSView) -> Option<Retained<NSView>> {
+        view.subviews()
+            .iter()
+            .find(|subview| subview.isKindOfClass(NSVisualEffectView::class()))
     }
 
     fn remove_backdrops(view: &NSView) {
@@ -144,11 +155,13 @@ mod platform {
 
     use super::WindowError;
 
-    pub fn set_glass(_window: &impl HasWindowHandle, enabled: bool) -> Result<(), WindowError> {
-        if enabled {
-            Err(WindowError::Unsupported)
-        } else {
-            Ok(())
+    pub fn set_glass(
+        _window: &impl HasWindowHandle,
+        alpha: Option<f64>,
+    ) -> Result<(), WindowError> {
+        match alpha {
+            Some(_) => Err(WindowError::Unsupported),
+            None => Ok(()),
         }
     }
 

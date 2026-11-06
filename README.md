@@ -107,6 +107,7 @@ font_size = 14
 close = "detach"            # or "end"
 glass = false               # a blurred glass backdrop behind the window on macOS
 opacity = 1.0               # lower it to let the glass show through
+glass_transparency = 0.0    # raise it to make the glass itself clearer
 
 [theme]
 mode = "system"             # system, dark or light

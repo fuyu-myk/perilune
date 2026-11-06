@@ -526,8 +526,7 @@ impl App {
     }
 
     pub fn apply_config(&mut self, config: Config) -> Task<Message> {
-        let backdrop = crate::glass::Backdrop::of(&config);
-        let backdrop_changed = backdrop != crate::glass::Backdrop::of(&self.config);
+        let backdrops = self.restyle_backdrops(&config);
         self.config = config;
         if let Some(settings) = self.settings.as_mut() {
             settings.state.refresh(&self.config);
@@ -543,15 +542,21 @@ impl App {
         for pane in self.panes.values() {
             pane.screen().term_mut().set_options(term_config.clone());
         }
-        let glass_tasks: Vec<Task<Message>> = if backdrop_changed {
+        Task::batch([backdrops, self.match_appearance()])
+    }
+
+    /// Updates every window's backdrop if `config` would change it. Call it before
+    /// adopting `config`.
+    pub fn restyle_backdrops(&self, config: &Config) -> Task<Message> {
+        let backdrop = crate::glass::Backdrop::of(config);
+        if backdrop == crate::glass::Backdrop::of(&self.config) {
+            return Task::none();
+        }
+        Task::batch(
             self.windows
                 .keys()
-                .map(|window| crate::glass::set(*window, backdrop))
-                .collect()
-        } else {
-            Vec::new()
-        };
-        Task::batch(glass_tasks.into_iter().chain([self.match_appearance()]))
+                .map(|window| crate::glass::set(*window, backdrop)),
+        )
     }
 
     fn dark(&self) -> bool {

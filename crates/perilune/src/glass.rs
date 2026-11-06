@@ -16,9 +16,10 @@ pub fn background_alpha(config: &perilune_config::Config) -> f32 {
 }
 
 /// What sits behind a window's content.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Backdrop {
-    glass: bool,
+    /// How much of the frosted glass shows, if there is any.
+    glass: Option<f32>,
     /// Only a solid window keeps its shadow. Under a translucent one the shadow shows
     /// through, and darkens the window each time focus returns and the shadow deepens.
     shadow: bool,
@@ -27,7 +28,10 @@ pub struct Backdrop {
 impl Backdrop {
     pub fn of(config: &perilune_config::Config) -> Self {
         Self {
-            glass: config.app.glass,
+            glass: config
+                .app
+                .glass
+                .then_some(1.0 - config.app.glass_transparency),
             shadow: background_alpha(config) >= 1.0,
         }
     }
@@ -35,7 +39,7 @@ impl Backdrop {
 
 pub fn set(window: window::Id, backdrop: Backdrop) -> Task<Message> {
     window::run(window, move |handle| {
-        if let Err(err) = perilune_macos::set_glass(&handle, backdrop.glass) {
+        if let Err(err) = perilune_macos::set_glass(&handle, backdrop.glass.map(f64::from)) {
             eprintln!("perilune: could not change the window glass: {err}");
         }
         if let Err(err) = perilune_macos::set_shadow(&handle, backdrop.shadow) {
@@ -82,9 +86,9 @@ mod tests {
     #[test]
     fn only_a_solid_window_keeps_its_shadow() {
         let solid = Backdrop::of(&config(false, 1.0));
-        assert!(solid.shadow && !solid.glass);
+        assert!(solid.shadow && solid.glass.is_none());
         let glass = Backdrop::of(&config(true, 0.6));
-        assert!(!glass.shadow && glass.glass);
+        assert!(!glass.shadow && glass.glass == Some(1.0));
         assert!(!Backdrop::of(&config(false, 0.8)).shadow);
         assert!(Backdrop::of(&config(true, 1.0)).shadow);
     }
@@ -99,5 +103,14 @@ mod tests {
             Backdrop::of(&config(true, 0.6)),
             Backdrop::of(&config(true, 0.7))
         );
+    }
+
+    #[test]
+    fn transparency_fades_the_glass() {
+        let mut clearer = config(true, 0.6);
+        clearer.app.glass_transparency = 0.25;
+        assert_eq!(Backdrop::of(&clearer).glass, Some(0.75));
+        clearer.app.glass = false;
+        assert_eq!(Backdrop::of(&clearer).glass, None);
     }
 }

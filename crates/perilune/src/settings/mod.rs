@@ -30,6 +30,7 @@ pub enum Field {
     Padding,
     Opacity,
     Glass,
+    GlassTransparency,
     CursorShape,
     CursorBlink,
     TabBar,
@@ -77,6 +78,7 @@ impl Field {
             Field::Padding => vec!["app", "padding"],
             Field::Opacity => vec!["app", "opacity"],
             Field::Glass => vec!["app", "glass"],
+            Field::GlassTransparency => vec!["app", "glass_transparency"],
             Field::CursorShape => vec!["app", "cursor", "shape"],
             Field::CursorBlink => vec!["app", "cursor", "blink"],
             Field::TabBar => vec!["app", "tab_bar"],
@@ -231,6 +233,7 @@ fn current(config: &Config, field: Field) -> Value {
         Field::Padding => Value::Number(f64::from(config.app.padding)),
         Field::Opacity => Value::Number(f64::from(config.app.opacity)),
         Field::Glass => Value::Bool(config.app.glass),
+        Field::GlassTransparency => Value::Number(f64::from(config.app.glass_transparency)),
         Field::CursorShape => enum_text(&config.app.cursor.shape),
         Field::CursorBlink => Value::Bool(config.app.cursor.blink),
         Field::TabBar => enum_text(&config.app.tab_bar),
@@ -296,6 +299,21 @@ const INTEGER_FIELDS: &[Field] = &[Field::Padding, Field::DirectoryTruncate, Fie
 /// A solid background would hide the glass entirely, so turning glass on lowers it.
 const GLASS_OPACITY: f64 = 0.75;
 const SIDEBAR_WIDTH: f32 = 180.0;
+
+/// The config with a slider's value in place, for the fields a window can show while the
+/// slider is still being dragged.
+fn previewed(config: &Config, field: Field, value: &Value) -> Option<Config> {
+    let Value::Number(number) = *value else {
+        return None;
+    };
+    let mut config = config.clone();
+    match field {
+        Field::Opacity => config.app.opacity = number as f32,
+        Field::GlassTransparency => config.app.glass_transparency = number as f32,
+        _ => return None,
+    }
+    Some(config)
+}
 
 /// Applies one edit to the file, but only when the result is a valid config.
 #[cfg(test)]
@@ -480,8 +498,13 @@ impl App {
                 Vec::new()
             }
             SettingsMessage::Preview(field, value) => {
+                let live = previewed(&self.config, field, &value);
                 state.pending = Some((field, value));
-                Vec::new()
+                return live.map_or_else(Task::none, |config| {
+                    let backdrops = self.restyle_backdrops(&config);
+                    self.config = config;
+                    backdrops
+                });
             }
             SettingsMessage::Set(field, value) => vec![(field, value)],
             SettingsMessage::SetAll(edits) => edits,
@@ -756,6 +779,31 @@ mod tests {
         assert!(!paths.config_file.exists());
         let config = write_setting(&paths, Field::Padding, &Value::Number(12.0)).unwrap();
         assert_eq!(config.app.padding, 12);
+    }
+
+    #[test]
+    fn glass_transparency_is_saved_rounded() {
+        let (_dir, paths) = sandbox(Some("[app]\nglass = true\nopacity = 0.6\n"));
+        let config = write_setting(
+            &paths,
+            Field::GlassTransparency,
+            &Value::Number(0.350_000_000_000_000_03),
+        )
+        .unwrap();
+        assert_eq!(config.app.glass_transparency, 0.35);
+        let text = fs::read_to_string(&paths.config_file).unwrap();
+        assert!(text.contains("glass_transparency = 0.35"), "{text}");
+    }
+
+    #[test]
+    fn only_the_window_look_previews_while_dragging() {
+        let config = Config::default();
+        let clearer = previewed(&config, Field::GlassTransparency, &Value::Number(0.4)).unwrap();
+        assert_eq!(clearer.app.glass_transparency, 0.4);
+        let thinner = previewed(&config, Field::Opacity, &Value::Number(0.5)).unwrap();
+        assert_eq!(thinner.app.opacity, 0.5);
+        assert!(previewed(&config, Field::FontSize, &Value::Number(20.0)).is_none());
+        assert!(previewed(&config, Field::Opacity, &Value::Text("half".into())).is_none());
     }
 
     #[test]

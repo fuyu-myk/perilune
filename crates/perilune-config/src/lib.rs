@@ -91,6 +91,12 @@ impl Config {
                 self.app.opacity
             ));
         }
+        if !(0.0..=1.0).contains(&self.app.glass_transparency) {
+            return problem(format!(
+                "app.glass_transparency must be between 0 and 1, got {}",
+                self.app.glass_transparency
+            ));
+        }
         if let Err(err) = self.session.detach_key.parse::<Chord>() {
             return problem(format!("session.detach_key: {err}"));
         }
@@ -278,6 +284,19 @@ mod tests {
         assert!(parse("[app.cursor]\nshape = \"triangle\"\n").is_err());
         assert!(parse("[keys.app]\n\"hyper-x\" = \"new-tab\"\n").is_err());
         assert!(parse("[prompt.duration]\nmin = \"soon\"\n").is_err());
+        assert!(
+            parse("[app]\nglass_transparency = 1.5\n")
+                .unwrap_err()
+                .message
+                .contains("glass_transparency")
+        );
+    }
+
+    #[test]
+    fn glass_starts_fully_frosted() {
+        assert_eq!(Config::default().app.glass_transparency, 0.0);
+        let clearer = parse("[app]\nglass = true\nglass_transparency = 0.4\n").unwrap();
+        assert_eq!(clearer.app.glass_transparency, 0.4);
     }
 
     #[test]
