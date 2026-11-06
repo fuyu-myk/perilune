@@ -50,6 +50,7 @@ pub enum Event {
     RestoreSize,
     ForceKill,
     DetachedCheck,
+    FlushSync,
 }
 
 pub async fn run(config: HostConfig) -> Result<()> {
@@ -206,6 +207,7 @@ struct Session {
     notifier: Notifier,
     detached_timeout: Option<Duration>,
     detached_at: Option<Instant>,
+    sync_timer: bool,
     events: mpsc::Sender<Event>,
 }
 
@@ -247,6 +249,7 @@ impl Session {
             notifier: Notifier::new(config.notifications.0, config.notifications.1),
             detached_timeout: config.detached_timeout,
             detached_at: None,
+            sync_timer: false,
             events,
         }
     }
@@ -278,6 +281,13 @@ impl Session {
             }
             Event::RestoreSize => self.apply_size(self.size),
             Event::ForceKill => self.signal_shell(Signal::KILL),
+            Event::FlushSync => {
+                self.sync_timer = false;
+                if self.screen.flush_expired_sync() {
+                    self.handle_term_events();
+                }
+                self.schedule_sync_flush();
+            }
             Event::DetachedCheck => {
                 let expired =
                     self.detached_at
@@ -334,6 +344,7 @@ impl Session {
             }
         });
         self.screen.flush_expired_sync();
+        self.schedule_sync_flush();
         self.handle_term_events();
         self.send_attached(HostMessage::Output(bytes)).await;
         if let Some(record) = finished {
@@ -393,7 +404,8 @@ impl Session {
             ClientMessage::Kill => self.kill(),
             ClientMessage::QueryInfo => self.reply(conn, HostMessage::Info(self.info())),
             ClientMessage::QueryLastOutput => {
-                self.reply(conn, HostMessage::LastOutput(self.last_output.clone()));
+                let text = self.last_output.as_deref().map(fitting_tail);
+                self.reply(conn, HostMessage::LastOutput(text));
             }
         }
     }
@@ -413,6 +425,8 @@ impl Session {
             self.apply_size(size);
         }
 
+        self.screen.flush_sync();
+        self.handle_term_events();
         let mut snapshot = self.screen.snapshot(SnapshotOptions {
             scrollback: request.replay_scrollback,
         });
@@ -533,6 +547,23 @@ impl Session {
         }
     }
 
+    /// A synchronized update that never ends would hide output until more arrives, so
+    /// the screen model is flushed at the update's deadline.
+    fn schedule_sync_flush(&mut self) {
+        let Some(deadline) = self.screen.sync_deadline() else {
+            return;
+        };
+        if self.sync_timer {
+            return;
+        }
+        self.sync_timer = true;
+        let events = self.events.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep_until(deadline.into()).await;
+            events.send(Event::FlushSync).await.ok();
+        });
+    }
+
     /// Starts the optional countdown that ends sessions nobody comes back to.
     fn became_detached(&mut self) {
         self.attached = None;
@@ -576,6 +607,19 @@ impl Session {
         let group = self.pty.foreground_group()?;
         (group != self.shell_pid as i32).then(|| perilune_pty::process_name(group))?
     }
+}
+
+/// The newest part of a capture that still fits in one frame.
+fn fitting_tail(text: &str) -> String {
+    const LIMIT: usize = perilune_proto::MAX_FRAME_LEN - 4096;
+    if text.len() <= LIMIT {
+        return text.to_owned();
+    }
+    let mut start = text.len() - LIMIT;
+    while !text.is_char_boundary(start) {
+        start += 1;
+    }
+    text[start..].to_owned()
 }
 
 fn exit_status(status: io::Result<std::process::ExitStatus>) -> ExitStatus {

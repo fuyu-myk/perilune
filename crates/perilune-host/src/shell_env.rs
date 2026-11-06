@@ -115,11 +115,11 @@ fn with_zsh_integration(command: ShellCommand, paths: &Paths) -> Result<ShellCom
 }
 
 fn install(root: &Path, relative: &str, contents: &str) -> Result<()> {
+    ensure_private_dir(root)?;
     let target = root.join(relative);
     if fs::read(&target).is_ok_and(|current| current == contents.as_bytes()) {
         return Ok(());
     }
-    ensure_private_dir(root)?;
     let parent = target.parent().context("integration path has no parent")?;
     fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
     write_private(&target, contents.as_bytes())

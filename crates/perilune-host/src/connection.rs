@@ -9,7 +9,7 @@ use tokio::sync::{mpsc, oneshot};
 use crate::session::Event;
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
-const OUTBOX_CAPACITY: usize = 1024;
+const OUTBOX_CAPACITY: usize = 256;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ConnId(u64);

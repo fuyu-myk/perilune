@@ -103,6 +103,13 @@ impl<L: EventListener> Screen<L> {
         }
     }
 
+    /// Applies any buffered synchronized update now, for example before a snapshot.
+    pub fn flush_sync(&mut self) {
+        if self.sync_deadline().is_some() {
+            self.parser.stop_sync(&mut self.term);
+        }
+    }
+
     /// Flushes a synchronized update whose deadline has passed.
     pub fn flush_expired_sync(&mut self) -> bool {
         let expired = self
