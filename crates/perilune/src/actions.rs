@@ -88,6 +88,25 @@ impl App {
                     state.select(if action == Tab9 { last } else { index });
                 }
             }
+            ResizeLeft | ResizeRight | ResizeUp | ResizeDown => {
+                let direction = match action {
+                    ResizeLeft => Direction::Left,
+                    ResizeRight => Direction::Right,
+                    ResizeUp => Direction::Up,
+                    _ => Direction::Down,
+                };
+                if let Some(tab) = self
+                    .windows
+                    .get_mut(&window)
+                    .and_then(WindowState::active_tab_mut)
+                {
+                    tab.nudge_divider(direction);
+                }
+                self.save_layout();
+            }
+            MovePaneToTab | MovePaneToWindow => {
+                return self.move_focused_pane(window, action == MovePaneToWindow);
+            }
             ZoomPane => {
                 if let Some(tab) = self
                     .windows
@@ -212,5 +231,28 @@ impl App {
             },
             move |result| Message::LastOutput(window, result),
         )
+    }
+
+    /// Moves the focused pane, still attached, into a tab or window of its own.
+    fn move_focused_pane(&mut self, window: window::Id, to_window: bool) -> Task<Message> {
+        let Some(state) = self.windows.get_mut(&window) else {
+            return Task::none();
+        };
+        let Some(pane) = state.focused_pane() else {
+            return Task::none();
+        };
+        let Some(tab) = state.active_tab_mut() else {
+            return Task::none();
+        };
+        if !tab.detach_pane(pane) {
+            return Task::none();
+        }
+        if to_window {
+            self.pending_adopt.push_back(pane);
+            return self.open_window();
+        }
+        state.add_tab(pane);
+        self.save_layout();
+        Task::none()
     }
 }

@@ -20,6 +20,14 @@ pub enum Closing {
 
 impl App {
     pub fn restore_or_start(&mut self, window: window::Id) -> Task<Message> {
+        if let Some(pane) = self.pending_adopt.pop_front() {
+            if let Some(state) = self.windows.get_mut(&window) {
+                state.tabs = vec![crate::workspace::Tab::new(pane)];
+                state.active = 0;
+            }
+            self.save_layout();
+            return Task::none();
+        }
         let saved = self.pending_restore.pop_front();
         let mut tabs = Vec::new();
         let mut active = 0;

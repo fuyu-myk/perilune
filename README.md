@@ -39,6 +39,8 @@ Inside `peri attach`, Ctrl-\ detaches. Reattaching from a new SSH connection ref
 | Cmd-W, Cmd-Shift-W | Close pane, close tab (both detach) |
 | Cmd-Option-Arrows | Move between panes |
 | Cmd-Shift-Enter | Zoom the focused pane |
+| Cmd-Ctrl-Arrows | Resize the focused split |
+| Cmd-Shift-T, Cmd-Shift-N | Move the pane to its own tab or window |
 | Cmd-Shift-P | Command palette: actions, tabs, sessions and directories |
 | Cmd-Shift-S | Attach a detached session |
 | Cmd-F, Cmd-Up, Cmd-Down | Search scrollback, jump between prompts |

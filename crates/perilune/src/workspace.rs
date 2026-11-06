@@ -66,6 +66,24 @@ impl Tab {
         }
     }
 
+    /// Moves the divider nearest the focused pane, on the axis the direction implies.
+    pub fn nudge_divider(&mut self, direction: Direction) {
+        let (axis, step) = match direction {
+            Direction::Left => (Axis::Vertical, -RESIZE_STEP),
+            Direction::Right => (Axis::Vertical, RESIZE_STEP),
+            Direction::Up => (Axis::Horizontal, -RESIZE_STEP),
+            Direction::Down => (Axis::Horizontal, RESIZE_STEP),
+        };
+        if let Some((split, ratio)) = nearest_split(self.grid.layout(), self.focus, axis) {
+            self.grid.resize(split, (ratio + step).clamp(0.1, 0.9));
+        }
+    }
+
+    /// Takes a pane out of this tab without ending it; false when it is the only pane.
+    pub fn detach_pane(&mut self, pane: PaneId) -> bool {
+        self.grid.len() > 1 && self.remove(pane)
+    }
+
     pub fn toggle_zoom(&mut self) {
         if self.grid.maximized().is_some() {
             self.grid.restore();
@@ -154,6 +172,45 @@ impl WindowState {
     }
 }
 
+const RESIZE_STEP: f32 = 0.05;
+
+fn nearest_split(
+    node: &pane_grid::Node,
+    target: pane_grid::Pane,
+    axis: Axis,
+) -> Option<(pane_grid::Split, f32)> {
+    let pane_grid::Node::Split {
+        id,
+        axis: split_axis,
+        ratio,
+        a,
+        b,
+    } = node
+    else {
+        return None;
+    };
+    let inner = [a, b]
+        .into_iter()
+        .filter(|child| child.pane_handles().contains(&target))
+        .find_map(|child| nearest_split(child, target, axis));
+    inner.or_else(|| {
+        (*split_axis == axis && node.pane_handles().contains(&target)).then_some((*id, *ratio))
+    })
+}
+
+trait PaneHandles {
+    fn pane_handles(&self) -> Vec<pane_grid::Pane>;
+}
+
+impl PaneHandles for pane_grid::Node {
+    fn pane_handles(&self) -> Vec<pane_grid::Pane> {
+        match self {
+            pane_grid::Node::Pane(pane) => vec![*pane],
+            pane_grid::Node::Split { a, b, .. } => [a.pane_handles(), b.pane_handles()].concat(),
+        }
+    }
+}
+
 pub fn axis_for_split_right() -> Axis {
     Axis::Vertical
 }
@@ -183,6 +240,31 @@ mod tests {
         assert!(tab.remove(2));
         assert_eq!(tab.focused_pane(), Some(1));
         assert!(!tab.remove(1), "the last pane closes its tab");
+    }
+
+    #[test]
+    fn keyboard_resizing_moves_the_nearest_divider() {
+        let mut tab = Tab::new(1);
+        tab.split(axis_for_split_right(), 2).unwrap();
+        let before = nearest_split(tab.grid.layout(), tab.focus, Axis::Vertical)
+            .unwrap()
+            .1;
+        tab.nudge_divider(Direction::Right);
+        let after = nearest_split(tab.grid.layout(), tab.focus, Axis::Vertical)
+            .unwrap()
+            .1;
+        assert!((after - before - RESIZE_STEP).abs() < f32::EPSILON);
+        tab.nudge_divider(Direction::Up);
+        assert!(nearest_split(tab.grid.layout(), tab.focus, Axis::Horizontal).is_none());
+    }
+
+    #[test]
+    fn a_lone_pane_cannot_be_detached_from_its_tab() {
+        let mut tab = Tab::new(1);
+        assert!(!tab.detach_pane(1));
+        tab.split(axis_for_split_down(), 2).unwrap();
+        assert!(tab.detach_pane(2));
+        assert_eq!(tab.grid.len(), 1);
     }
 
     #[test]

@@ -75,6 +75,7 @@ pub struct App {
     pub composing: Option<PaneId>,
     pub option_held: (bool, bool),
     pub pending_restore: VecDeque<SavedWindow>,
+    pub pending_adopt: VecDeque<PaneId>,
     pub live_at_launch: Vec<SessionId>,
     pub last_notification: Option<std::time::Instant>,
     _watcher: Option<ConfigWatcher>,
@@ -122,6 +123,7 @@ pub fn boot() -> (App, Task<Message>) {
         composing: None,
         option_held: (false, false),
         pending_restore: VecDeque::new(),
+        pending_adopt: VecDeque::new(),
         live_at_launch: Vec::new(),
         last_notification: None,
         _watcher: watcher
