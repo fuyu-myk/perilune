@@ -12,6 +12,7 @@ perilune-proto = { workspace = true, features = ["tokio"] }
 perilune-config.workspace = true
 perilune-pty.workspace = true
 perilune-term.workspace = true
+perilune-safety.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 rustix.workspace = true

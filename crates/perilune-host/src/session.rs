@@ -24,6 +24,7 @@ use tokio::sync::mpsc;
 use crate::HostConfig;
 use crate::connection::{ClientHandle, ConnId, accept_loop};
 use crate::files::{RuntimeFiles, write_private};
+use crate::notify::Notifier;
 use crate::shell_env::shell_command;
 
 const SNAPSHOT_CHUNK: usize = 256 * 1024;
@@ -200,6 +201,7 @@ struct Session {
     title: Option<String>,
     running: Option<RunningCommand>,
     last_output: Option<String>,
+    notifier: Notifier,
     events: mpsc::Sender<Event>,
 }
 
@@ -238,6 +240,7 @@ impl Session {
             title: None,
             running: None,
             last_output: None,
+            notifier: Notifier::new(config.notifications.0, config.notifications.1),
             events,
         }
     }
@@ -314,6 +317,13 @@ impl Session {
         self.handle_term_events();
         self.send_attached(HostMessage::Output(bytes)).await;
         if let Some(record) = finished {
+            if self.attached.is_none() {
+                let label = self
+                    .name
+                    .as_ref()
+                    .map_or_else(|| self.id.to_string(), ToString::to_string);
+                self.notifier.command_finished(&label, &record);
+            }
             self.send_attached(HostMessage::CommandFinished(record))
                 .await;
         }

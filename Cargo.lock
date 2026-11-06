@@ -2845,6 +2845,7 @@ dependencies = [
  "perilune-config",
  "perilune-proto",
  "perilune-pty",
+ "perilune-safety",
  "perilune-term",
  "rustix 1.1.6",
  "tempfile",

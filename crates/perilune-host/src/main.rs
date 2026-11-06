@@ -5,6 +5,7 @@
 
 mod connection;
 mod files;
+mod notify;
 mod session;
 mod shell_env;
 
@@ -61,6 +62,7 @@ pub struct HostConfig {
     pub background: [u8; 3],
     pub command: Vec<OsString>,
     pub paths: Paths,
+    pub notifications: (bool, u64),
 }
 
 fn main() -> ExitCode {
@@ -94,6 +96,7 @@ fn start(args: Args) -> Result<()> {
         foreground: args.foreground.unwrap_or([0xd8, 0xd8, 0xd8]),
         background: args.background.unwrap_or([0x14, 0x14, 0x1c]),
         command: args.command,
+        notifications: notification_settings(&paths),
         paths,
     };
     tokio::runtime::Builder::new_current_thread()
@@ -101,6 +104,14 @@ fn start(args: Args) -> Result<()> {
         .build()
         .context("could not start the event loop")?
         .block_on(session::run(config))
+}
+
+fn notification_settings(paths: &Paths) -> (bool, u64) {
+    let settings = perilune_config::Config::load(paths)
+        .unwrap_or_default()
+        .app
+        .notifications;
+    (settings.enabled, settings.min_duration.0)
 }
 
 /// The first stdout line tells the spawning client whether the session is up.
