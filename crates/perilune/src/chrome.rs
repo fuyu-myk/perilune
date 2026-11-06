@@ -2,7 +2,7 @@
 
 use iced::widget::{
     Column, Row, Space, button, center, column, container, mouse_area, opaque, pane_grid, row,
-    stack, text,
+    scrollable, stack, text,
 };
 use iced::{Background, Border, Color, Element, Fill, Length, Theme as IcedTheme, window};
 use perilune_config::{AppAction, TabBarPosition, Theme};
@@ -44,7 +44,7 @@ pub fn window_view(app: &App, window: window::Id) -> Element<'_, Message> {
         Some(tab) => {
             let multiple = tab.grid.len() > 1;
             let focus = tab.focus;
-            pane_grid(&tab.grid, |handle, pane, _| {
+            let grid = pane_grid(&tab.grid, |handle, pane, _| {
                 let focused = handle == focus && state.focused;
                 pane_grid::Content::new(pane_body(app, state, *pane, focused)).style(
                     move |theme: &IcedTheme| {
@@ -64,11 +64,20 @@ pub fn window_view(app: &App, window: window::Id) -> Element<'_, Message> {
                     },
                 )
             })
-            .spacing(2)
+            .spacing(crate::dividers::SPACING)
+            .style(split_style(app))
             .on_click(move |pane| Message::PaneClicked(window, pane))
             .on_drag(move |event| Message::PaneDragged(window, event))
-            .on_resize(8, move |event| Message::PaneResized(window, event))
-            .into()
+            .on_resize(8, move |event| Message::PaneResized(window, event));
+            if multiple {
+                let lines = crate::dividers::Dividers {
+                    layout: tab.grid.layout(),
+                    color: to_iced(mix(app.palette.background, app.palette.foreground, 0.22)),
+                };
+                stack![lines, grid].into()
+            } else {
+                grid.into()
+            }
         }
         None => center(text("Starting…")).into(),
     };
@@ -103,6 +112,29 @@ pub fn window_view(app: &App, window: window::Id) -> Element<'_, Message> {
     match app.overlays.get(&window) {
         Some(Overlay::Search(_)) | None => base.into(),
         Some(overlay) => stack![base, overlay_view(app, window, overlay)].into(),
+    }
+}
+
+/// Splits light up in the accent colour while hovered or dragged.
+fn split_style(app: &App) -> impl Fn(&IcedTheme) -> pane_grid::Style + 'static {
+    let accent = to_iced(app.palette.indexed[4]);
+    move |_| {
+        let line = pane_grid::Line {
+            color: accent,
+            width: 3.0,
+        };
+        pane_grid::Style {
+            hovered_region: pane_grid::Highlight {
+                background: Background::Color(Color { a: 0.25, ..accent }),
+                border: Border {
+                    width: 2.0,
+                    color: accent,
+                    radius: 0.0.into(),
+                },
+            },
+            picked_split: line,
+            hovered_split: line,
+        }
     }
 }
 
@@ -346,18 +378,20 @@ fn confirm_card<'a>(
     confirm: &'a str,
     cancel: &'a str,
 ) -> Element<'a, Message> {
-    let mut content = column![text(heading).size(14)].spacing(12).max_width(560);
+    let mut content = column![text(heading).size(14).width(Fill).center()]
+        .spacing(12)
+        .max_width(560)
+        .align_x(iced::Center);
     if let Some(detail) = detail {
         let mono = iced::Font::MONOSPACE;
         content = content.push(
-            container(text(detail).size(12).font(mono))
+            container(text(detail).size(12).font(mono).width(Fill).center())
                 .padding(8)
                 .width(Fill)
                 .style(container::rounded_box),
         );
     }
     let buttons = row![
-        Space::new().width(Fill),
         button(text(cancel).size(13))
             .on_press(Message::Overlay(window, OverlayMessage::Cancel))
             .style(button::secondary),
@@ -369,6 +403,29 @@ fn confirm_card<'a>(
             .padding(18)
             .style(card_style(app)),
     )
+}
+
+/// A scrollbar that stays out of sight until the list is hovered, with its own gutter so
+/// it never covers the content.
+pub fn quiet_scroll<'a>(
+    content: impl Into<Element<'a, Message>>,
+) -> scrollable::Scrollable<'a, Message> {
+    let bar = scrollable::Scrollbar::new()
+        .width(6)
+        .scroller_width(6)
+        .spacing(8);
+    scrollable(content)
+        .direction(scrollable::Direction::Vertical(bar))
+        .style(|theme, status| {
+            let mut style = scrollable::default(theme, status);
+            let shown = !matches!(status, scrollable::Status::Active { .. });
+            style.vertical_rail.background = None;
+            if !shown {
+                style.vertical_rail.scroller.background = Background::Color(Color::TRANSPARENT);
+            }
+            style.vertical_rail.scroller.border = Border::default().rounded(3);
+            style
+        })
 }
 
 pub fn truncate(text: &str, max: usize) -> String {

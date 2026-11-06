@@ -1,6 +1,6 @@
 //! The fuzzy command palette: actions, tabs, sessions and recent directories.
 
-use iced::widget::{Column, button, column, container, opaque, row, scrollable, text, text_input};
+use iced::widget::{Column, button, column, container, opaque, row, text, text_input};
 use iced::{Element, Fill, Task, window};
 use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config as MatcherConfig, Matcher};
@@ -344,7 +344,7 @@ pub fn view<'a>(app: &'a App, window: window::Id, state: &'a PaletteState) -> El
     if state.visible.is_empty() {
         rows = rows.push(container(text("Nothing matches.").size(13)).padding(10));
     }
-    let list = scrollable(rows).height(iced::Length::Shrink);
+    let list = crate::chrome::quiet_scroll(rows).height(iced::Length::Shrink);
     opaque(
         container(column![input, list].spacing(8).width(620))
             .max_height(460.0)

@@ -4,6 +4,7 @@ mod actions;
 mod app;
 mod chrome;
 mod colors;
+mod dividers;
 mod events;
 mod grid;
 mod input;

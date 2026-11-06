@@ -5,8 +5,7 @@ use std::fs;
 use std::path::Path;
 
 use iced::widget::{
-    Column, button, column, container, opaque, pick_list, row, scrollable, slider, text,
-    text_input, toggler,
+    Column, button, column, container, opaque, pick_list, row, slider, text, text_input, toggler,
 };
 use iced::{Element, Fill, Task, window};
 use perilune_config::{BUILTIN_THEMES, Config, Paths};
@@ -417,7 +416,7 @@ pub fn view<'a>(
     if let Some(error) = &state.error {
         card = card.push(text(error).size(12).style(text::danger));
     }
-    card = card.push(scrollable(body).height(480));
+    card = card.push(crate::chrome::quiet_scroll(body).height(480));
     opaque(container(card).padding(18).style(card_style(app)))
 }
 
