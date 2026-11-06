@@ -31,7 +31,7 @@ perilune-plugin = { path = "crates/perilune-plugin" }
 anyhow = "1"
 thiserror = "2"
 serde = { version = "1", features = ["derive"] }
-postcard = { version = "1", features = ["use-std"] }
+postcard = { version = "1", default-features = false, features = ["use-std"] }
 tokio = { version = "1", features = ["rt", "net", "io-util", "macros", "sync", "time", "signal", "process"] }
 rustix = { version = "1", features = ["pty", "process", "termios", "fs", "stdio", "system", "net"] }
 alacritty_terminal = "0.26"
