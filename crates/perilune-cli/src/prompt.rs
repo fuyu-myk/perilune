@@ -114,12 +114,17 @@ pub fn run(paths: &Paths, args: PromptArgs) -> Result<ExitCode> {
         &NoPlugins,
         colors,
     );
-    let mut stdout = std::io::stdout().lock();
-    stdout.write_all(if args.right {
-        rendered.right.as_bytes()
+    let text = if args.right {
+        rendered.right
     } else {
-        rendered.left.as_bytes()
-    })?;
+        rendered.left
+    };
+    let text = match args.shell {
+        Shell::Fish => text,
+        Shell::Zsh => zsh_escape(&text),
+    };
+    let mut stdout = std::io::stdout().lock();
+    stdout.write_all(text.as_bytes())?;
     stdout.flush()?;
     Ok(ExitCode::SUCCESS)
 }
