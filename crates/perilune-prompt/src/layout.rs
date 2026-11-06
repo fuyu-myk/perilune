@@ -62,12 +62,16 @@ pub fn lay_out(
         plugins,
         directory_keep: None,
     };
-    let character = prompt_character(input, config, roles);
+    let character = segments::character(input, config, roles);
     if input.final_rendering && config.transient {
         let transient = Format::parse_lenient(&config.transient_format);
-        let items = resolve(&transient, &ctx);
+        let lines = split_lines(resolve(&transient, &ctx))
+            .iter()
+            .map(|line| join(line, character.style))
+            .filter(|line| !line.is_empty())
+            .collect();
         return StyledPrompt {
-            lines: vec![join(&items, character.style)],
+            lines,
             right: Vec::new(),
         };
     }
@@ -75,47 +79,102 @@ pub fn lay_out(
         Format::parse_lenient(&config.format),
         Format::parse_lenient(&config.right_format),
     );
-    let left = resolve(&left_format, &ctx);
     let right = resolve(&right_format, &ctx);
     let columns = usize::from(input.columns);
-    match config.layout {
-        PromptLayout::TwoLine => {
-            let info = info_line(&ctx, left, &right, columns);
-            let lines = if info.is_empty() {
-                vec![vec![character]]
-            } else {
-                vec![info, vec![character]]
-            };
-            StyledPrompt {
-                lines,
-                right: Vec::new(),
-            }
-        }
-        PromptLayout::SingleLine => {
-            let reserved = character.width() + 2;
-            let mut line = fit_left(&ctx, left, columns.saturating_sub(reserved));
+    let separate = right_is_separate(config.layout, &left_format);
+    let placed = left_format
+        .items()
+        .contains(&FormatItem::Segment(SegmentKind::Character));
+    let single_line = config.layout == PromptLayout::SingleLine;
+    let format_lines = split_lines(resolve(&left_format, &ctx));
+    let last = format_lines.len() - 1;
+    let mut lines: Vec<Vec<StyledText>> = Vec::new();
+    for (index, items) in format_lines.into_iter().enumerate() {
+        let ends_with_character = single_line && !placed && index == last;
+        let reserved = if ends_with_character {
+            character.width() + 2
+        } else if items.iter().any(Resolved::is_character) {
+            2
+        } else {
+            0
+        };
+        let mut line = if index == 0 && !separate {
+            info_line(&ctx, items, &right, columns)
+        } else {
+            fit_left(&ctx, items, columns.saturating_sub(reserved))
+        };
+        if ends_with_character {
             if !line.is_empty() {
                 line.push(StyledText::plain(" "));
             }
-            line.push(character);
-            StyledPrompt {
-                lines: vec![line],
-                right: join(&right, Style::plain()),
+            line.push(character.clone());
+        }
+        lines.push(line);
+    }
+    if !single_line && !placed {
+        lines.push(vec![character]);
+    }
+    lines.retain(|line| !line.is_empty());
+    StyledPrompt {
+        lines,
+        right: if separate {
+            join(&right, Style::plain())
+        } else {
+            Vec::new()
+        },
+    }
+}
+
+/// Whether the right segments go in the shell's own right prompt, beside the line being
+/// typed, rather than at the end of the first line.
+pub fn right_prompt_is_separate(config: &PromptConfig) -> bool {
+    right_is_separate(config.layout, &Format::parse_lenient(&config.format))
+}
+
+/// A one-line layout, or a format whose first line ends at the prompt character, keeps
+/// the right segments off the line the cursor is on.
+fn right_is_separate(layout: PromptLayout, format: &Format) -> bool {
+    if layout == PromptLayout::SingleLine {
+        return true;
+    }
+    for item in format.items() {
+        match item {
+            FormatItem::Segment(SegmentKind::Character) => return true,
+            FormatItem::Literal(text) | FormatItem::Styled { text, .. } if text.contains('\n') => {
+                return false;
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Breaks the items into lines at each newline written in the format's text.
+fn split_lines(items: Vec<Resolved<'_>>) -> Vec<Vec<Resolved<'_>>> {
+    let mut lines = vec![Vec::new()];
+    for item in items {
+        let Resolved::Literal { text, style } = item else {
+            lines.last_mut().expect("there is always a line").push(item);
+            continue;
+        };
+        for (index, part) in text.split('\n').enumerate() {
+            if index > 0 {
+                lines.push(Vec::new());
+            }
+            if !part.is_empty() {
+                let line = lines.last_mut().expect("there is always a line");
+                line.push(Resolved::Literal { text: part, style });
             }
         }
     }
-}
-
-fn prompt_character(input: &PromptInput, config: &PromptConfig, roles: &Roles) -> StyledText {
-    if input.failed() {
-        StyledText::new(&config.error_character, roles.prompt_error)
-    } else {
-        StyledText::new(&config.character, roles.prompt_success)
-    }
+    lines
 }
 
 enum Resolved<'a> {
-    Literal(&'a str),
+    Literal {
+        text: &'a str,
+        style: Option<Style>,
+    },
     Segment {
         kind: Option<SegmentKind>,
         pieces: Vec<StyledText>,
@@ -126,6 +185,16 @@ impl Resolved<'_> {
     fn is_shown_segment(&self) -> bool {
         matches!(self, Resolved::Segment { pieces, .. } if !pieces.is_empty())
     }
+
+    fn is_character(&self) -> bool {
+        matches!(
+            self,
+            Resolved::Segment {
+                kind: Some(SegmentKind::Character),
+                ..
+            }
+        )
+    }
 }
 
 fn resolve<'a>(format: &'a Format, ctx: &Context<'_>) -> Vec<Resolved<'a>> {
@@ -133,7 +202,11 @@ fn resolve<'a>(format: &'a Format, ctx: &Context<'_>) -> Vec<Resolved<'a>> {
         .items()
         .iter()
         .map(|item| match item {
-            FormatItem::Literal(text) => Resolved::Literal(text),
+            FormatItem::Literal(text) => Resolved::Literal { text, style: None },
+            FormatItem::Styled { text, style } => Resolved::Literal {
+                text,
+                style: Some(*style),
+            },
             FormatItem::Segment(kind) => Resolved::Segment {
                 kind: Some(*kind),
                 pieces: segments::render(*kind, ctx),
@@ -164,14 +237,14 @@ fn join<'r, 'a: 'r>(
                 line.extend(pieces.iter().cloned());
                 after_segment = true;
             }
-            Resolved::Literal(text) => {
+            Resolved::Literal { text, style } => {
                 let at_space = line
                     .last()
                     .and_then(|piece| piece.text.chars().last())
                     .is_none_or(char::is_whitespace);
                 let text = if at_space { text.trim_start() } else { text };
                 if !text.is_empty() {
-                    line.push(StyledText::new(text, literal_style));
+                    line.push(StyledText::new(text, style.unwrap_or(literal_style)));
                 }
                 after_segment = false;
             }
@@ -305,7 +378,7 @@ mod tests {
     use super::*;
 
     fn literal(text: &str) -> Resolved<'_> {
-        Resolved::Literal(text)
+        Resolved::Literal { text, style: None }
     }
 
     fn segment(text: &str) -> Resolved<'static> {

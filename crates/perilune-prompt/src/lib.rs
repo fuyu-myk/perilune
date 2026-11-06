@@ -20,5 +20,5 @@ pub use format::{
 };
 pub use git::{GitError, GitInfo, Head, Repo, find_repo, full_status, read_head};
 pub use input::PromptInput;
-pub use layout::{RenderedPrompt, StyledPrompt, lay_out, render};
+pub use layout::{RenderedPrompt, StyledPrompt, lay_out, render, right_prompt_is_separate};
 pub use segments::{NoPlugins, SegmentProvider, format_duration, format_time};

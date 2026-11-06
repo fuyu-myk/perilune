@@ -66,7 +66,7 @@ function fish_prompt
 end
 
 function fish_right_prompt
-    test "$__perilune_layout" = single-line; or return
+    test "$__perilune_right_prompt" = 1; or return
     contains -- --final-rendering $argv; and return
     set -l last_status $status
     set -l duration 0

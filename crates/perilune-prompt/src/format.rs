@@ -1,4 +1,4 @@
-use perilune_config::PromptConfig;
+use perilune_config::{PromptConfig, Style};
 
 /// A built-in segment a format string can name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -11,9 +11,13 @@ pub enum SegmentKind {
     Duration,
     Time,
     Jobs,
+    User,
+    Hostname,
+    /// The prompt character, placed by the format instead of on a line of its own.
+    Character,
 }
 
-const SEGMENTS: [(&str, SegmentKind); 8] = [
+const SEGMENTS: [(&str, SegmentKind); 11] = [
     ("host", SegmentKind::Host),
     ("directory", SegmentKind::Directory),
     ("git", SegmentKind::Git),
@@ -22,6 +26,9 @@ const SEGMENTS: [(&str, SegmentKind); 8] = [
     ("duration", SegmentKind::Duration),
     ("time", SegmentKind::Time),
     ("jobs", SegmentKind::Jobs),
+    ("user", SegmentKind::User),
+    ("hostname", SegmentKind::Hostname),
+    ("character", SegmentKind::Character),
 ];
 
 impl SegmentKind {
@@ -44,16 +51,30 @@ impl SegmentKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FormatItem {
     Literal(String),
+    /// Text written as `[text](style)`.
+    Styled {
+        text: String,
+        style: Style,
+    },
     Segment(SegmentKind),
-    Plugin { plugin: String, name: String },
+    Plugin {
+        plugin: String,
+        name: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum FormatError {
     #[error(
-        "unknown segment `${name}`; use host, directory, git, trust, status, duration, time, jobs or $plugin.name"
+        "unknown segment `${name}`; use user, hostname, host, directory, git, trust, status, duration, time, jobs, character or $plugin.name"
     )]
     UnknownSegment { name: String },
+    #[error(
+        "`[{text}]` holds a segment; only text can be styled in place, so color segments under [prompt.colors]"
+    )]
+    StyledSegment { text: String },
+    #[error("`({style})` is not a style; combine one color with bold, dim, italic or underline")]
+    InvalidStyle { style: String },
     #[error("`$` at byte {offset} is not followed by a segment name; write $$ for a dollar sign")]
     MissingName { offset: usize },
     #[error("unknown time directive `%{0}`; use %H, %M, %S, %I, %p or %%")]
@@ -155,13 +176,57 @@ fn reference(text: &str) -> Option<(Reference<'_>, usize)> {
     (len > 0).then(|| (Reference::Builtin(&text[..len]), len))
 }
 
+/// Splits `[text](style)` (the opening bracket already read) into its text, its style
+/// and the bytes it spans.
+fn bracketed(after: &str) -> Option<(&str, &str, usize)> {
+    let close = after.find(']')?;
+    let styled = after[close + 1..].strip_prefix('(')?;
+    let end = styled.find(')')?;
+    Some((&after[..close], &styled[..end], close + 2 + end + 1))
+}
+
+fn styled_item(text: &str, style: &str) -> Result<FormatItem, FormatError> {
+    let text_only = text.replace("$$", "");
+    if text_only.contains('$') {
+        return Err(FormatError::StyledSegment {
+            text: text.to_owned(),
+        });
+    }
+    let style = style.parse().map_err(|_| FormatError::InvalidStyle {
+        style: style.to_owned(),
+    })?;
+    Ok(FormatItem::Styled {
+        text: text.replace("$$", "$"),
+        style,
+    })
+}
+
 fn parse(text: &str, on_unknown: OnUnknown) -> Result<Format, FormatError> {
     let mut items = Vec::new();
     let mut literal = String::new();
     let mut rest = text;
-    while let Some(dollar) = rest.find('$') {
-        literal.push_str(&rest[..dollar]);
-        let after = &rest[dollar + 1..];
+    while let Some(at) = rest.find(['$', '[']) {
+        literal.push_str(&rest[..at]);
+        let after = &rest[at + 1..];
+        if rest[at..].starts_with('[') {
+            let Some((inner, style, len)) = bracketed(after) else {
+                literal.push('[');
+                rest = after;
+                continue;
+            };
+            match (styled_item(inner, style), &on_unknown) {
+                (Ok(item), _) => {
+                    if !literal.is_empty() {
+                        items.push(FormatItem::Literal(std::mem::take(&mut literal)));
+                    }
+                    items.push(item);
+                }
+                (Err(err), OnUnknown::Fail) => return Err(err),
+                (Err(_), OnUnknown::KeepAsText) => literal.push_str(&rest[at..at + 1 + len]),
+            }
+            rest = &after[len..];
+            continue;
+        }
         if let Some(escaped) = after.strip_prefix('$') {
             literal.push('$');
             rest = escaped;
@@ -213,6 +278,8 @@ fn parse(text: &str, on_unknown: OnUnknown) -> Result<Format, FormatError> {
 
 #[cfg(test)]
 mod tests {
+    use perilune_config::Style;
+
     use super::*;
 
     fn items(text: &str) -> Vec<FormatItem> {
@@ -290,6 +357,82 @@ mod tests {
         let err = validate_config(&config).unwrap_err();
         assert_eq!(err.field, "time.format");
         assert_eq!(err.source, FormatError::UnknownTimeDirective('Q'));
+    }
+
+    #[test]
+    fn user_hostname_and_character_are_segments() {
+        use SegmentKind::*;
+        assert_eq!(
+            items("$user$hostname\n$character"),
+            vec![
+                FormatItem::Segment(User),
+                FormatItem::Segment(Hostname),
+                FormatItem::Literal("\n".into()),
+                FormatItem::Segment(Character),
+            ]
+        );
+    }
+
+    #[test]
+    fn bracketed_text_takes_the_style_after_it() {
+        let style = |text: &str| text.parse::<Style>().unwrap();
+        assert_eq!(
+            items("[╭ ](bright-black)$user[ @ ](dim)[ᓚ₍⑅^•⩊•^₎](bold #f5c2e7)[$$5](red)"),
+            vec![
+                FormatItem::Styled {
+                    text: "╭ ".into(),
+                    style: style("bright-black")
+                },
+                FormatItem::Segment(SegmentKind::User),
+                FormatItem::Styled {
+                    text: " @ ".into(),
+                    style: style("dim")
+                },
+                FormatItem::Styled {
+                    text: "ᓚ₍⑅^•⩊•^₎".into(),
+                    style: style("bold #f5c2e7")
+                },
+                FormatItem::Styled {
+                    text: "$5".into(),
+                    style: style("red")
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn brackets_without_a_style_stay_as_written() {
+        assert_eq!(
+            items("[$git] a [b] (c)"),
+            vec![
+                FormatItem::Literal("[".into()),
+                FormatItem::Segment(SegmentKind::Git),
+                FormatItem::Literal("] a [b] (c)".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn styled_text_must_be_plain_text_with_a_real_style() {
+        assert_eq!(
+            validate_format("[$git](red)"),
+            Err(FormatError::StyledSegment {
+                text: "$git".into()
+            })
+        );
+        assert_eq!(
+            validate_format("[x](sparkly)"),
+            Err(FormatError::InvalidStyle {
+                style: "sparkly".into()
+            })
+        );
+        assert_eq!(
+            Format::parse_lenient("[x](sparkly)$git").items(),
+            &[
+                FormatItem::Literal("[x](sparkly)".into()),
+                FormatItem::Segment(SegmentKind::Git),
+            ]
+        );
     }
 
     #[test]

@@ -220,6 +220,7 @@ prompt_colors!(
     git_conflict,
     git_ahead_behind,
     status_error,
+    status_success,
     prompt_success,
     prompt_error,
     duration,
@@ -312,6 +313,8 @@ impl Default for GitSegment {
 #[serde(deny_unknown_fields, default)]
 pub struct StatusSegment {
     pub symbol: String,
+    /// Shown after a command succeeds, such as `✓`. Empty shows nothing.
+    pub success_symbol: String,
     /// Show `SIGINT` rather than 130 for commands ended by a signal.
     pub signal_names: bool,
     /// Show every stage's status when a pipeline fails part way.
@@ -322,6 +325,7 @@ impl Default for StatusSegment {
     fn default() -> Self {
         Self {
             symbol: "✘".into(),
+            success_symbol: String::new(),
             signal_names: true,
             pipestatus: true,
         }

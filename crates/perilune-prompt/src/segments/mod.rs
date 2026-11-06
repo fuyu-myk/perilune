@@ -69,6 +69,29 @@ pub(crate) fn render(kind: SegmentKind, ctx: &Context<'_>) -> Vec<StyledText> {
             &format!("{}{}", config.jobs.symbol, input.jobs),
             roles.jobs,
         ),
+        SegmentKind::User => single(true, &strip(&input.user), user_style(input, roles)),
+        SegmentKind::Hostname => single(true, &strip(&input.hostname), roles.host),
+        SegmentKind::Character => {
+            let character = character(input, config, roles);
+            single(true, &character.text, character.style)
+        }
+    }
+}
+
+/// The prompt character, switching after a failed command.
+pub(crate) fn character(input: &PromptInput, config: &PromptConfig, roles: &Roles) -> StyledText {
+    if input.failed() {
+        StyledText::new(&config.error_character, roles.prompt_error)
+    } else {
+        StyledText::new(&config.character, roles.prompt_success)
+    }
+}
+
+fn user_style(input: &PromptInput, roles: &Roles) -> perilune_config::Style {
+    if input.is_root {
+        roles.root
+    } else {
+        roles.host
     }
 }
 
@@ -102,12 +125,7 @@ fn host(input: &PromptInput, config: &PromptConfig, roles: &Roles) -> Vec<Styled
         .filter(|part| !part.is_empty())
         .collect::<Vec<_>>()
         .join("@");
-    let style = if input.is_root {
-        roles.root
-    } else {
-        roles.host
-    };
-    single(shown, &text, style)
+    single(shown, &text, user_style(input, roles))
 }
 
 #[cfg(test)]

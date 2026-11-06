@@ -23,8 +23,13 @@ pub(super) fn render(
             .join("|")
     } else if input.status != 0 {
         label(input.status, config.signal_names)
-    } else {
+    } else if config.success_symbol.is_empty() {
         return Vec::new();
+    } else {
+        return vec![StyledText::new(
+            &config.success_symbol,
+            roles.status_success,
+        )];
     };
     let text = if config.symbol.is_empty() {
         codes
@@ -168,6 +173,20 @@ mod tests {
         };
         assert_eq!(status(0, &[0, 1, 0], &off), "");
         assert_eq!(status(2, &[0, 2], &off), "✘ 2");
+    }
+
+    #[test]
+    fn a_success_symbol_shows_when_the_last_command_succeeded() {
+        let marked = StatusSegment {
+            success_symbol: "✓".into(),
+            ..StatusSegment::default()
+        };
+        assert_eq!(status(0, &[0], &marked), "✓");
+        assert_eq!(status(1, &[1], &marked), "✘ 1");
+        assert_eq!(status(0, &[0, 1], &marked), "✘ 0|1");
+        let input = PromptInput::default();
+        let pieces = render(&input, &marked, &Roles::default());
+        assert_eq!(pieces[0].style, Roles::default().status_success);
     }
 
     #[test]

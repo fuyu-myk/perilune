@@ -6,6 +6,7 @@ mod fetch;
 mod fetch_labels;
 mod pages;
 mod prompt;
+mod prompt_format;
 
 use std::fs;
 use std::path::Path;
@@ -44,6 +45,8 @@ pub enum Field {
     PromptRightFormat,
     PromptCharacter,
     PromptErrorCharacter,
+    StatusSymbol,
+    StatusSuccessSymbol,
     HomeSymbol,
     GitSymbol,
     DirectoryTruncate,
@@ -93,6 +96,8 @@ impl Field {
             Field::PromptRightFormat => vec!["prompt", "right_format"],
             Field::PromptCharacter => vec!["prompt", "character"],
             Field::PromptErrorCharacter => vec!["prompt", "error_character"],
+            Field::StatusSymbol => vec!["prompt", "status", "symbol"],
+            Field::StatusSuccessSymbol => vec!["prompt", "status", "success_symbol"],
             Field::HomeSymbol => vec!["prompt", "directory", "home_symbol"],
             Field::GitSymbol => vec!["prompt", "git", "symbol"],
             Field::DirectoryTruncate => vec!["prompt", "directory", "truncate"],
@@ -184,6 +189,7 @@ pub enum SettingsMessage {
     Page(Page),
     ShowFailure(bool),
     Fetch(fetch::FetchMessage),
+    Format(prompt_format::FormatMessage),
     Close,
 }
 
@@ -202,12 +208,14 @@ pub struct SettingsState {
     show_failure: bool,
     prompt_input: perilune_prompt::PromptInput,
     fetch: fetch::FetchPage,
+    format: prompt_format::FormatEditor,
 }
 
 impl SettingsState {
     /// Takes the config as it now is on disk, keeping any edit in progress.
     pub fn refresh(&mut self, config: &Config) {
         self.draft = config.clone();
+        self.format.refresh(&config.prompt.format);
     }
 
     pub fn from_config(config: &Config) -> Self {
@@ -219,6 +227,7 @@ impl SettingsState {
             show_failure: false,
             prompt_input: prompt::sample_input(),
             fetch: fetch::FetchPage::new(&config.fetch),
+            format: prompt_format::FormatEditor::new(&config.prompt.format),
         }
     }
 }
@@ -249,6 +258,8 @@ fn current(config: &Config, field: Field) -> Value {
         Field::PromptRightFormat => Value::Text(prompt.right_format.clone()),
         Field::PromptCharacter => Value::Text(prompt.character.clone()),
         Field::PromptErrorCharacter => Value::Text(prompt.error_character.clone()),
+        Field::StatusSymbol => Value::Text(prompt.status.symbol.clone()),
+        Field::StatusSuccessSymbol => Value::Text(prompt.status.success_symbol.clone()),
         Field::HomeSymbol => Value::Text(prompt.directory.home_symbol.clone()),
         Field::GitSymbol => Value::Text(prompt.git.symbol.clone()),
         Field::DirectoryTruncate => Value::Number(prompt.directory.truncate as f64),
@@ -360,7 +371,9 @@ fn apply_edit(document: &mut DocumentMut, field: Field, value: &Value) -> Result
     let (key, tables) = path.split_last().expect("every field has a path");
     let mut cursor = document.as_table_mut();
     let stored = match value {
-        Value::Text(art) if field == Field::FetchArt => literal_block(art),
+        Value::Text(text) if matches!(field, Field::FetchArt | Field::PromptFormat) => {
+            literal_block(text)
+        }
         value => value.toml(INTEGER_FIELDS.contains(&field)),
     };
     let Some(stored) = stored else {
@@ -500,13 +513,16 @@ impl App {
         let message = match message {
             SettingsMessage::Close => return self.close_settings(),
             SettingsMessage::Fetch(message) => return self.on_fetch_page(message),
+            SettingsMessage::Format(message) => return self.on_format_editor(message),
             message => message,
         };
         let Some(SettingsWindow { state, .. }) = self.settings.as_mut() else {
             return Task::none();
         };
         let edits = match message {
-            SettingsMessage::Close | SettingsMessage::Fetch(_) => Vec::new(),
+            SettingsMessage::Close | SettingsMessage::Fetch(_) | SettingsMessage::Format(_) => {
+                Vec::new()
+            }
             SettingsMessage::Page(page) => {
                 state.page = page;
                 if page == Page::Fetch && state.fetch.start_reading() {
@@ -841,6 +857,17 @@ mod tests {
         assert_eq!(current(&config, hostname), Value::Text(String::new()));
         let text = fs::read_to_string(&paths.config_file).unwrap();
         assert!(!text.contains("colors"), "{text}");
+    }
+
+    #[test]
+    fn a_multi_line_format_is_stored_as_a_readable_block() {
+        let (_dir, paths) = sandbox(None);
+        let format = "[╭ ](bright-black)$user\n╰─ $status $character";
+        let value = Value::Text(format.into());
+        let config = write_setting(&paths, Field::PromptFormat, &value).unwrap();
+        assert_eq!(config.prompt.format, format);
+        let text = fs::read_to_string(&paths.config_file).unwrap();
+        assert!(text.contains("'''\n[╭ ](bright-black)$user\n╰─"), "{text}");
     }
 
     #[test]

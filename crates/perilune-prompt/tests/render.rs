@@ -2,10 +2,10 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use perilune_config::{PromptConfig, PromptLayout, Roles, Style};
+use perilune_config::{PromptConfig, PromptLayout, Roles, StatusSegment, Style};
 use perilune_prompt::{
     ColorMode, GitInfo, Head, NoPlugins, PromptInput, RenderedPrompt, SegmentProvider, StyledText,
-    render, visible_width,
+    render, right_prompt_is_separate, visible_width,
 };
 
 fn input(columns: u16) -> PromptInput {
@@ -261,4 +261,77 @@ fn rendering_is_fast() {
         "{:?}",
         started.elapsed()
     );
+}
+
+fn framed() -> PromptConfig {
+    PromptConfig {
+        format: "[╭ ](red)$user @ $directory\n╰─ ᓚ₍⑅^•⩊•^₎ $status $character".into(),
+        right_format: "$time".into(),
+        status: StatusSegment {
+            success_symbol: "✓".into(),
+            ..StatusSegment::default()
+        },
+        ..PromptConfig::default()
+    }
+}
+
+#[test]
+fn a_framed_prompt_places_its_own_character() {
+    let prompt = draw(&input(40), &framed(), ColorMode::None);
+    assert_eq!(
+        prompt.left,
+        format!(
+            "╭ me @ ~/Coding/perilune{}14:05\n╰─ ᓚ₍⑅^•⩊•^₎ ✓ ❯ ",
+            " ".repeat(11)
+        )
+    );
+    assert_eq!(prompt.right, "");
+    assert!(!right_prompt_is_separate(&framed()));
+    let failed = PromptInput {
+        status: 1,
+        pipestatus: vec![1],
+        ..input(40)
+    };
+    let prompt = draw(&failed, &framed(), ColorMode::None);
+    assert!(
+        prompt.left.ends_with("\n╰─ ᓚ₍⑅^•⩊•^₎ ✘ 1 ❯ "),
+        "{:?}",
+        prompt.left
+    );
+}
+
+#[test]
+fn styled_text_is_painted_in_its_own_style() {
+    let prompt = draw(&input(40), &framed(), ColorMode::Ansi16);
+    assert!(
+        prompt.left.starts_with("\x1b[31m╭ \x1b[0m"),
+        "{:?}",
+        prompt.left
+    );
+}
+
+#[test]
+fn a_one_line_format_with_its_character_keeps_the_right_prompt_apart() {
+    let config = PromptConfig {
+        format: "$directory $character".into(),
+        right_format: "$time".into(),
+        ..PromptConfig::default()
+    };
+    assert!(right_prompt_is_separate(&config));
+    let prompt = draw(&input(80), &config, ColorMode::None);
+    assert_eq!(prompt.left, "~/Coding/perilune ❯ ");
+    assert_eq!(prompt.right, "14:05");
+}
+
+#[test]
+fn single_line_layouts_end_the_last_line_with_the_character() {
+    let config = PromptConfig {
+        layout: PromptLayout::SingleLine,
+        format: "$user\n$directory".into(),
+        ..PromptConfig::default()
+    };
+    assert!(right_prompt_is_separate(&config));
+    let prompt = draw(&input(80), &config, ColorMode::None);
+    assert_eq!(prompt.left, "me\n~/Coding/perilune ❯ ");
+    assert_eq!(prompt.right, "3.2s 14:05");
 }

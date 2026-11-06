@@ -10,7 +10,7 @@ use iced::widget::{
 use iced::{Background, Border, Color, Element, Fill, Font, Length, font};
 use perilune_config::{AnsiColor, ColorRef, Roles, Style};
 use perilune_prompt::{
-    Format, FormatItem, GitInfo, Head, NoPlugins, PromptInput, StyledText, lay_out,
+    Format, FormatItem, GitInfo, Head, NoPlugins, PromptInput, SegmentKind, StyledText, lay_out,
 };
 
 use super::controls::labelled;
@@ -19,7 +19,9 @@ use crate::app::{App, Message};
 use crate::colors::{RenderPalette, mix, to_iced};
 
 const SEGMENTS: &[(&str, &str)] = &[
-    ("host", "User and host"),
+    ("user", "User"),
+    ("hostname", "Host name"),
+    ("host", "User and host (follows the setting above)"),
     ("directory", "Directory"),
     ("git", "Git branch and changes"),
     ("trust", "Project trust"),
@@ -36,6 +38,7 @@ const COLOR_ROLES: &[(&str, &str)] = &[
     ("git_modified", "Modified files"),
     ("git_untracked", "Untracked files"),
     ("status_error", "Exit status"),
+    ("status_success", "Success mark"),
     ("prompt_success", "Prompt character"),
     ("prompt_error", "Prompt after an error"),
     ("duration", "Duration"),
@@ -61,10 +64,8 @@ pub fn page<'a>(
     for (name, label) in SEGMENTS {
         segments.push(segment_row(&order, name, label));
     }
-    if order.has_text {
-        segments.push(controls.note(
-            "Text written between segments in config.toml is left out when you rearrange them here.",
-        ));
+    if !order.valid {
+        segments.push(controls.note("Fix the format above to rearrange segments here."));
     }
     let colors = COLOR_ROLES
         .iter()
@@ -85,12 +86,24 @@ pub fn page<'a>(
                 ),
             ],
         ),
+        controls.section("Format", {
+            let mut rows = super::prompt_format::rows(app, state);
+            rows.push(controls.entry(
+                "Right side",
+                Field::PromptRightFormat,
+                "$duration$time",
+                220.0,
+            ));
+            rows
+        }),
         controls.section("Segments", segments),
         controls.section(
             "Symbols",
             vec![
                 controls.entry("Prompt character", Field::PromptCharacter, "❯", 90.0),
                 controls.entry("After an error", Field::PromptErrorCharacter, "❯", 90.0),
+                controls.entry("Success mark", Field::StatusSuccessSymbol, "✓", 90.0),
+                controls.entry("Error mark", Field::StatusSymbol, "✘", 90.0),
                 controls.entry("Home directory", Field::HomeSymbol, "~", 90.0),
                 controls.entry("Git branch", Field::GitSymbol, "", 90.0),
                 controls.number(
@@ -112,99 +125,152 @@ pub fn page<'a>(
     ]
 }
 
-/// Which segments sit on each side of the prompt, in order.
+/// Both formats as parsed items. Segments are rearranged in place, so text written
+/// around them, such as a frame, stays where it is.
 struct Order {
-    left: Vec<String>,
-    right: Vec<String>,
-    has_text: bool,
+    left: Vec<FormatItem>,
+    right: Vec<FormatItem>,
+    /// Whether both formats parse; one that does not can only be fixed as text.
+    valid: bool,
 }
 
 impl Order {
     fn of(state: &SettingsState) -> Self {
         let prompt = &state.draft.prompt;
-        let (left, text_left) = names(&prompt.format);
-        let (right, text_right) = names(&prompt.right_format);
+        let valid =
+            Format::parse(&prompt.format).is_ok() && Format::parse(&prompt.right_format).is_ok();
         Self {
-            left,
-            right,
-            has_text: text_left || text_right,
+            left: Format::parse_lenient(&prompt.format).items().to_vec(),
+            right: Format::parse_lenient(&prompt.right_format).items().to_vec(),
+            valid,
         }
     }
 
     fn side(&self, name: &str) -> Option<(bool, usize)> {
-        let find = |list: &[String]| list.iter().position(|item| item == name);
+        let find = |list: &[FormatItem]| {
+            list.iter()
+                .position(|item| item_name(item).as_deref() == Some(name))
+        };
         find(&self.left)
             .map(|index| (true, index))
             .or_else(|| find(&self.right).map(|index| (false, index)))
     }
 
-    fn edits(&self) -> SettingsMessage {
-        let format = |names: &[String]| names.iter().map(|name| format!("${name}")).collect();
-        SettingsMessage::SetAll(vec![
-            (Field::PromptFormat, Value::Text(format(&self.left))),
-            (Field::PromptRightFormat, Value::Text(format(&self.right))),
-        ])
+    /// Both formats written back as text, if they still read as these items.
+    fn edits(&self, left: &[FormatItem], right: &[FormatItem]) -> Option<SettingsMessage> {
+        let text = |items: &[FormatItem]| {
+            let text = format_text(items);
+            let reads_back =
+                Format::parse(&text).is_ok_and(|parsed| merged(parsed.items()) == merged(items));
+            reads_back.then_some(text)
+        };
+        let (left, right) = (text(left)?, text(right)?);
+        self.valid.then(|| {
+            SettingsMessage::SetAll(vec![
+                (Field::PromptFormat, Value::Text(left)),
+                (Field::PromptRightFormat, Value::Text(right)),
+            ])
+        })
     }
 
-    fn placed(&self, name: &str, left: Option<bool>) -> SettingsMessage {
-        let mut order = Self {
-            left: self.left.clone(),
-            right: self.right.clone(),
-            has_text: self.has_text,
+    /// Takes the segment off both sides, then adds it to the end of one: on the left,
+    /// just before the prompt character if the format places one.
+    fn placed(&self, name: &str, left: Option<bool>) -> Option<SettingsMessage> {
+        let others = |list: &[FormatItem]| -> Vec<FormatItem> {
+            list.iter()
+                .filter(|item| item_name(item).as_deref() != Some(name))
+                .cloned()
+                .collect()
         };
-        order.left.retain(|item| item != name);
-        order.right.retain(|item| item != name);
+        let (mut on_left, mut on_right) = (others(&self.left), others(&self.right));
         match left {
-            Some(true) => order.left.push(name.to_owned()),
-            Some(false) => order.right.push(name.to_owned()),
+            Some(true) => {
+                let at = on_left
+                    .iter()
+                    .position(|item| *item == FormatItem::Segment(SegmentKind::Character))
+                    .unwrap_or(on_left.len());
+                on_left.insert(at, segment_item(name)?);
+            }
+            Some(false) => on_right.push(segment_item(name)?),
             None => {}
         }
-        order.edits()
+        self.edits(&on_left, &on_right)
     }
 
+    /// Swaps the segment with the one before or after it; text stays in place.
     fn moved(&self, name: &str, earlier: bool) -> Option<SettingsMessage> {
         let (on_left, index) = self.side(name)?;
-        let mut order = Self {
-            left: self.left.clone(),
-            right: self.right.clone(),
-            has_text: self.has_text,
-        };
-        let list = if on_left {
-            &mut order.left
-        } else {
-            &mut order.right
+        let (mut left, mut right) = (self.left.clone(), self.right.clone());
+        let list = if on_left { &mut left } else { &mut right };
+        let movable = |item: &FormatItem| {
+            item_name(item).is_some_and(|name| name != SegmentKind::Character.name())
         };
         let other = if earlier {
-            index.checked_sub(1)?
+            list[..index].iter().rposition(movable)?
         } else {
-            (index + 1 < list.len()).then_some(index + 1)?
+            index + 1 + list[index + 1..].iter().position(movable)?
         };
         list.swap(index, other);
-        Some(order.edits())
+        self.edits(&left, &right)
     }
 }
 
-/// Segment and plugin names in a format, and whether it also holds literal text.
-fn names(format: &str) -> (Vec<String>, bool) {
-    let mut names = Vec::new();
-    let mut has_text = false;
-    for item in Format::parse_lenient(format).items() {
-        match item {
-            FormatItem::Segment(kind) => names.push(kind.name().to_owned()),
-            FormatItem::Plugin { plugin, name } => names.push(format!("{plugin}.{name}")),
-            FormatItem::Literal(text) => {
-                has_text |= !text.trim().is_empty() || text.contains('\n');
+/// The name a segment row knows an item by.
+fn item_name(item: &FormatItem) -> Option<String> {
+    match item {
+        FormatItem::Segment(kind) => Some(kind.name().to_owned()),
+        FormatItem::Plugin { plugin, name } => Some(format!("{plugin}.{name}")),
+        FormatItem::Literal(_) | FormatItem::Styled { .. } => None,
+    }
+}
+
+fn segment_item(name: &str) -> Option<FormatItem> {
+    SegmentKind::from_name(name)
+        .map(FormatItem::Segment)
+        .or_else(|| {
+            let (plugin, name) = name.split_once('.')?;
+            Some(FormatItem::Plugin {
+                plugin: plugin.to_owned(),
+                name: name.to_owned(),
+            })
+        })
+}
+
+/// A format written back as text.
+fn format_text(items: &[FormatItem]) -> String {
+    items
+        .iter()
+        .map(|item| match item {
+            FormatItem::Literal(text) => text.replace('$', "$$"),
+            FormatItem::Styled { text, style } => format!("[{}]({style})", text.replace('$', "$$")),
+            FormatItem::Segment(kind) => format!("${}", kind.name()),
+            FormatItem::Plugin { plugin, name } => format!("${plugin}.{name}"),
+        })
+        .collect()
+}
+
+/// Items with neighbouring plain text joined, as a parse would read them.
+fn merged(items: &[FormatItem]) -> Vec<FormatItem> {
+    let mut out: Vec<FormatItem> = Vec::new();
+    for item in items {
+        match (out.last_mut(), item) {
+            (_, FormatItem::Literal(text)) if text.is_empty() => {}
+            (Some(FormatItem::Literal(previous)), FormatItem::Literal(text)) => {
+                previous.push_str(text)
             }
+            _ => out.push(item.clone()),
         }
     }
-    (names, has_text)
+    out
 }
 
 fn segment_row<'a>(order: &Order, name: &'static str, label: &'a str) -> Element<'a, Message> {
     let side = order.side(name).map(|(left, _)| left);
     let choice = |caption: &'a str, target: Option<bool>| {
         let chosen = side == target;
-        let message = (!chosen).then(|| send(order.placed(name, target)));
+        let message = (!chosen)
+            .then(|| order.placed(name, target).map(send))
+            .flatten();
         button(text(caption).size(12).center())
             .width(Length::Fixed(52.0))
             .padding([4, 6])
@@ -254,7 +320,11 @@ fn segment_row<'a>(order: &Order, name: &'static str, label: &'a str) -> Element
 
 /// The prompt as it would look in a git repository, three seconds after a command.
 fn preview<'a>(app: &App, state: &SettingsState) -> Element<'a, Message> {
-    let config = &state.draft.prompt;
+    let mut config = state.draft.prompt.clone();
+    if let Some(typed) = state.format.preview() {
+        config.format = typed;
+    }
+    let config = &config;
     let roles = config.colors.apply(&app.theme.roles);
     let mut input = state.prompt_input.clone();
     input.status = i32::from(state.show_failure);
@@ -512,11 +582,11 @@ mod tests {
     fn segments_move_between_sides_and_reorder() {
         let order = order("$directory$git", "$time");
         assert_eq!(
-            formats(order.placed("time", Some(true))),
+            formats(order.placed("time", Some(true)).unwrap()),
             ("$directory$git$time".into(), String::new())
         );
         assert_eq!(
-            formats(order.placed("git", None)),
+            formats(order.placed("git", None).unwrap()),
             ("$directory".into(), "$time".into())
         );
         assert_eq!(
@@ -527,12 +597,33 @@ mod tests {
     }
 
     #[test]
-    fn hand_written_text_between_segments_is_noticed() {
-        assert!(order("$directory on $git", "").has_text);
-        assert!(!order("$directory$git", "$time").has_text);
-        assert!(
-            order("$directory\n$git", "").has_text,
-            "a line break is text too"
+    fn rearranging_keeps_the_text_between_segments() {
+        let framed = order(
+            "╭ $user @ $directory\n╰─ [ᓚ](magenta) $status $character",
+            "$time",
         );
+        assert_eq!(
+            formats(framed.placed("git", Some(true)).unwrap()).0,
+            "╭ $user @ $directory\n╰─ [ᓚ](magenta) $status $git$character"
+        );
+        assert_eq!(
+            formats(framed.placed("user", None).unwrap()).0,
+            "╭  @ $directory\n╰─ [ᓚ](magenta) $status $character"
+        );
+        assert_eq!(
+            formats(framed.moved("user", false).unwrap()).0,
+            "╭ $directory @ $user\n╰─ [ᓚ](magenta) $status $character"
+        );
+        assert!(
+            framed.moved("status", false).is_none(),
+            "the character is not a place to swap with"
+        );
+    }
+
+    #[test]
+    fn a_format_that_does_not_parse_cannot_be_rearranged() {
+        let broken = order("$directory$gti", "");
+        assert!(broken.placed("git", Some(true)).is_none());
+        assert!(broken.moved("directory", false).is_none());
     }
 }
