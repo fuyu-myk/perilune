@@ -10,12 +10,22 @@ use anyhow::{Result, bail};
 use perilune_config::{Chord, Config, Paths, PromptLayout, ShellAction};
 
 pub fn run(paths: &Paths, shell: &str) -> Result<ExitCode> {
-    if shell != "fish" {
-        bail!("only fish is supported for now");
-    }
     let config = Config::load(paths).unwrap_or_default();
-    print!("{}", fish_init(&config));
+    match shell {
+        "fish" => print!("{}", fish_init(&config)),
+        "zsh" => print!("{}", zsh_init(&config)),
+        other => bail!("{other:?} is not supported; use fish or zsh"),
+    }
     Ok(ExitCode::SUCCESS)
+}
+
+pub fn zsh_init(config: &Config) -> String {
+    format!(
+        "typeset -g __perilune_transient={}\ntypeset -g __perilune_safety={}\ntypeset -g __perilune_history={}\n",
+        flag(config.prompt.transient),
+        flag(config.safety.enabled),
+        flag(config.history.enabled),
+    )
 }
 
 fn flag(on: bool) -> u8 {

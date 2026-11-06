@@ -21,8 +21,17 @@ pub enum Appearance {
     Light,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum Shell {
+    Fish,
+    Zsh,
+}
+
 #[derive(Debug, Args)]
 pub struct PromptArgs {
+    /// The shell that prints the prompt, which decides how escapes are marked.
+    #[arg(long, value_enum, default_value_t = Shell::Fish)]
+    shell: Shell,
     /// Exit status of the last command.
     #[arg(long, default_value_t = 0, allow_negative_numbers = true)]
     status: i32,
@@ -115,6 +124,29 @@ pub fn run(paths: &Paths, args: PromptArgs) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// zsh measures prompt width itself, so escapes are marked zero-width and `%` is literal.
+fn zsh_escape(prompt: &str) -> String {
+    let mut out = String::with_capacity(prompt.len() + 16);
+    let mut chars = prompt.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '%' => out.push_str("%%"),
+            '\x1b' => {
+                out.push_str("%{\x1b");
+                for next in chars.by_ref() {
+                    out.push(next);
+                    if next.is_ascii_alphabetic() && next != '[' {
+                        break;
+                    }
+                }
+                out.push_str("%}");
+            }
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
 fn parse_pipestatus(text: &str) -> Vec<i32> {
     text.split_whitespace()
         .filter_map(|status| status.parse().ok())
@@ -163,6 +195,14 @@ fn refresh(cache: &PromptCache, repo: &Repo, config: &Config, notify: Option<i32
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zsh_prompts_mark_escapes_and_keep_percent_literal() {
+        assert_eq!(
+            zsh_escape("\x1b[1;36m~/a%b\x1b[0m ❯"),
+            "%{\x1b[1;36m%}~/a%%b%{\x1b[0m%} ❯"
+        );
+    }
 
     #[test]
     fn pipestatus_ignores_junk() {

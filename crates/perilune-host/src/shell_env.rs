@@ -27,6 +27,8 @@ const STRIPPED: &[&str] = &[
     "PERILUNE_ENV_FILE",
     "PERILUNE_BIN",
     "PERILUNE_XDG_DATA_DIRS",
+    "PERILUNE_ZDOTDIR",
+    "PERILUNE_ZSH_PLUGIN",
 ];
 
 pub fn shell_command(config: &HostConfig) -> Result<ShellCommand> {
@@ -51,8 +53,10 @@ pub fn shell_command(config: &HostConfig) -> Result<ShellCommand> {
     if let Some(peri) = sibling_binary("peri") {
         command = command.env("PERILUNE_BIN", peri);
     }
-    if is_fish(program) {
+    if is_shell(program, "fish") {
         command = with_fish_integration(command, &config.paths)?;
+    } else if is_shell(program, "zsh") {
+        command = with_zsh_integration(command, &config.paths)?;
     }
     Ok(command)
 }
@@ -61,8 +65,8 @@ fn is_stripped(key: &OsStr) -> bool {
     STRIPPED.contains(&key.to_string_lossy().as_ref())
 }
 
-fn is_fish(program: &OsStr) -> bool {
-    Path::new(program).file_name() == Some(OsStr::new("fish"))
+fn is_shell(program: &OsStr, name: &str) -> bool {
+    Path::new(program).file_name() == Some(OsStr::new(name))
 }
 
 fn sibling_binary(name: &str) -> Option<PathBuf> {
@@ -86,6 +90,28 @@ fn with_fish_integration(command: ShellCommand, paths: &Paths) -> Result<ShellCo
     Ok(command
         .env("XDG_DATA_DIRS", dirs)
         .env("PERILUNE_XDG_DATA_DIRS", original))
+}
+
+/// Points `ZDOTDIR` at Perilune's `.zshenv`, which restores the user's own `ZDOTDIR`,
+/// sources their files as usual and then loads the plugin.
+fn with_zsh_integration(command: ShellCommand, paths: &Paths) -> Result<ShellCommand> {
+    let root = paths.shell_integration_dir();
+    install(
+        &root,
+        &format!("{}/.zshenv", integration::ZSH_DIR),
+        integration::ZSH_ENV,
+    )?;
+    install(
+        &root,
+        &format!("{}/perilune.zsh", integration::ZSH_DIR),
+        integration::ZSH_PLUGIN,
+    )?;
+    let zsh_dir = root.join(integration::ZSH_DIR);
+    let original = std::env::var_os("ZDOTDIR").unwrap_or_default();
+    Ok(command
+        .env("PERILUNE_ZDOTDIR", original)
+        .env("PERILUNE_ZSH_PLUGIN", zsh_dir.join("perilune.zsh"))
+        .env("ZDOTDIR", zsh_dir))
 }
 
 fn install(root: &Path, relative: &str, contents: &str) -> Result<()> {
@@ -113,10 +139,11 @@ mod tests {
     }
 
     #[test]
-    fn fish_is_detected_by_file_name() {
-        assert!(is_fish(OsStr::new("/opt/homebrew/bin/fish")));
-        assert!(!is_fish(OsStr::new("/bin/zsh")));
-        assert!(!is_fish(OsStr::new("/tmp/fishy")));
+    fn shells_are_detected_by_file_name() {
+        assert!(is_shell(OsStr::new("/opt/homebrew/bin/fish"), "fish"));
+        assert!(!is_shell(OsStr::new("/bin/zsh"), "fish"));
+        assert!(is_shell(OsStr::new("/bin/zsh"), "zsh"));
+        assert!(!is_shell(OsStr::new("/tmp/fishy"), "fish"));
     }
 
     #[test]
