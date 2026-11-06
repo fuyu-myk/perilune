@@ -1,0 +1,286 @@
+//! The terminal core shared by the Perilune app and session host, so a
+//! reattached screen matches exactly what the host recorded.
+
+mod capture;
+mod markers;
+mod snapshot;
+
+use std::time::Instant;
+
+pub use alacritty_terminal;
+pub use capture::OutputCapture;
+pub use markers::{Marker, MarkerScanner};
+pub use snapshot::{SnapshotOptions, snapshot};
+
+use alacritty_terminal::Term;
+use alacritty_terminal::event::EventListener;
+use alacritty_terminal::grid::Dimensions;
+use alacritty_terminal::term::Config;
+use alacritty_terminal::vte::ansi::{Processor, StdSyncHandler};
+
+const MAX_TITLE_CHARS: usize = 256;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TermSize {
+    pub columns: usize,
+    pub lines: usize,
+}
+
+impl TermSize {
+    pub fn new(columns: usize, lines: usize) -> Self {
+        Self {
+            columns: columns.max(2),
+            lines: lines.max(1),
+        }
+    }
+}
+
+impl Dimensions for TermSize {
+    fn total_lines(&self) -> usize {
+        self.lines
+    }
+
+    fn screen_lines(&self) -> usize {
+        self.lines
+    }
+
+    fn columns(&self) -> usize {
+        self.columns
+    }
+}
+
+/// A terminal grid plus the parser state needed to keep feeding it.
+pub struct Screen<L: EventListener> {
+    term: Term<L>,
+    parser: Processor<StdSyncHandler>,
+    markers: MarkerScanner,
+}
+
+impl<L: EventListener> Screen<L> {
+    pub fn new(size: TermSize, config: Config, listener: L) -> Self {
+        Self {
+            term: Term::new(config, &size, listener),
+            parser: Processor::new(),
+            markers: MarkerScanner::default(),
+        }
+    }
+
+    /// Feeds output, calling `on_marker` at the exact point each marker appears
+    /// so callers see the grid as it was when the shell emitted it.
+    pub fn feed(&mut self, bytes: &[u8], mut on_marker: impl FnMut(&mut Term<L>, &Marker, &[u8])) {
+        let mut start = 0;
+        for (end, marker) in self.markers.scan(bytes) {
+            self.parser.advance(&mut self.term, &bytes[start..end]);
+            on_marker(&mut self.term, &marker, &bytes[start..end]);
+            start = end;
+        }
+        self.parser.advance(&mut self.term, &bytes[start..]);
+    }
+
+    /// Flushes a synchronized update whose deadline has passed.
+    pub fn flush_expired_sync(&mut self) -> bool {
+        let expired = self
+            .parser
+            .sync_timeout()
+            .sync_timeout()
+            .is_some_and(|deadline| deadline <= Instant::now());
+        if expired {
+            self.parser.stop_sync(&mut self.term);
+        }
+        expired
+    }
+
+    pub fn sync_deadline(&self) -> Option<Instant> {
+        self.parser.sync_timeout().sync_timeout()
+    }
+
+    pub fn resize(&mut self, size: TermSize) {
+        self.term.resize(size);
+    }
+
+    pub fn term(&self) -> &Term<L> {
+        &self.term
+    }
+
+    pub fn term_mut(&mut self) -> &mut Term<L> {
+        &mut self.term
+    }
+
+    pub fn snapshot(&mut self, options: SnapshotOptions) -> Vec<u8> {
+        snapshot(&mut self.term, options)
+    }
+}
+
+/// Window and tab titles without control characters, bounded in length.
+pub fn sanitize_title(title: &str) -> String {
+    title
+        .chars()
+        .filter(|c| !c.is_control() && !is_bidi_control(*c))
+        .take(MAX_TITLE_CHARS)
+        .collect()
+}
+
+pub fn is_bidi_control(c: char) -> bool {
+    matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{200e}' | '\u{200f}' | '\u{061c}')
+}
+
+#[cfg(test)]
+mod tests {
+    use alacritty_terminal::event::VoidListener;
+    use alacritty_terminal::index::{Column, Line};
+    use alacritty_terminal::term::TermMode;
+    use alacritty_terminal::term::cell::Flags;
+
+    use super::*;
+
+    fn screen(columns: usize, lines: usize) -> Screen<VoidListener> {
+        Screen::new(
+            TermSize::new(columns, lines),
+            Config::default(),
+            VoidListener,
+        )
+    }
+
+    fn text_of(screen: &Screen<VoidListener>) -> Vec<String> {
+        let grid = screen.term().grid();
+        (grid.topmost_line().0..=grid.bottommost_line().0)
+            .map(|line| {
+                let row = &grid[Line(line)];
+                (0..grid.columns())
+                    .map(|col| &row[Column(col)])
+                    .filter(|cell| !cell.flags.contains(Flags::WIDE_CHAR_SPACER))
+                    .map(|cell| cell.c)
+                    .collect::<String>()
+                    .trim_end()
+                    .to_owned()
+            })
+            .collect()
+    }
+
+    fn round_trip(
+        original: &mut Screen<VoidListener>,
+        options: SnapshotOptions,
+    ) -> Screen<VoidListener> {
+        let bytes = original.snapshot(options);
+        let size = TermSize::new(original.term().columns(), original.term().screen_lines());
+        let mut copy = Screen::new(size, Config::default(), VoidListener);
+        copy.feed(&bytes, |_, _, _| {});
+        copy
+    }
+
+    #[test]
+    fn markers_are_reported_with_grid_state_at_that_point() {
+        let mut screen = screen(20, 5);
+        let mut lines_at_marker = Vec::new();
+        screen.feed(b"one\r\ntwo\x1b]133;D;0\x07\r\nthree", |term, marker, _| {
+            lines_at_marker.push((marker.clone(), term.grid().cursor.point.line.0));
+        });
+        assert_eq!(
+            lines_at_marker,
+            vec![(Marker::CommandEnd { exit_code: Some(0) }, 1)]
+        );
+    }
+
+    #[test]
+    fn snapshot_reproduces_text_colors_and_cursor() {
+        let mut original = screen(20, 4);
+        original.feed(
+            b"\x1b[1;31mred\x1b[0m plain\r\n\x1b[38;2;1;2;3mrgb\x1b[0m \xe4\xb8\xad\xe6\x96\x87",
+            |_, _, _| {},
+        );
+        let copy = round_trip(&mut original, SnapshotOptions::default());
+        assert_eq!(text_of(&copy), text_of(&original));
+        let cell = &copy.term().grid()[Line(0)][Column(0)];
+        assert!(cell.flags.contains(Flags::BOLD));
+        assert_eq!(cell.fg, original.term().grid()[Line(0)][Column(0)].fg);
+        assert_eq!(
+            copy.term().grid()[Line(1)][Column(0)].fg,
+            original.term().grid()[Line(1)][Column(0)].fg
+        );
+        assert_eq!(
+            copy.term().grid().cursor.point,
+            original.term().grid().cursor.point
+        );
+    }
+
+    #[test]
+    fn snapshot_preserves_soft_wraps() {
+        let mut original = screen(5, 3);
+        original.feed(b"abcdefgh", |_, _, _| {});
+        let copy = round_trip(&mut original, SnapshotOptions::default());
+        assert!(
+            copy.term().grid()[Line(0)][Column(4)]
+                .flags
+                .contains(Flags::WRAPLINE)
+        );
+        assert_eq!(text_of(&copy), text_of(&original));
+    }
+
+    #[test]
+    fn snapshot_replays_scrollback_when_asked() {
+        let mut original = screen(10, 2);
+        original.feed(b"1\r\n2\r\n3\r\n4", |_, _, _| {});
+        let without = round_trip(&mut original, SnapshotOptions { scrollback: false });
+        assert_eq!(text_of(&without), vec!["3", "4"]);
+        let with = round_trip(&mut original, SnapshotOptions { scrollback: true });
+        assert_eq!(text_of(&with), vec!["1", "2", "3", "4"]);
+    }
+
+    #[test]
+    fn snapshot_restores_modes() {
+        let mut original = screen(10, 3);
+        original.feed(
+            b"\x1b[?2004h\x1b[?1h\x1b[?1000h\x1b[?1006h\x1b[?25l\x1b[5 q",
+            |_, _, _| {},
+        );
+        let copy = round_trip(&mut original, SnapshotOptions::default());
+        let wanted = TermMode::BRACKETED_PASTE
+            | TermMode::APP_CURSOR
+            | TermMode::MOUSE_REPORT_CLICK
+            | TermMode::SGR_MOUSE;
+        assert!(copy.term().mode().contains(wanted));
+        assert!(!copy.term().mode().contains(TermMode::SHOW_CURSOR));
+        assert_eq!(copy.term().cursor_style(), original.term().cursor_style());
+    }
+
+    #[test]
+    fn alternate_screen_and_primary_beneath_it_survive() {
+        let mut original = screen(12, 3);
+        original.feed(b"shell$ vim\r\n\x1b[?1049h\x1b[Hediting", |_, _, _| {});
+        let mut copy = round_trip(&mut original, SnapshotOptions::default());
+        assert!(copy.term().mode().contains(TermMode::ALT_SCREEN));
+        assert_eq!(text_of(&copy)[0], "editing");
+        assert_eq!(
+            text_of(&original)[0],
+            "editing",
+            "the host keeps its own alternate screen"
+        );
+
+        copy.feed(b"\x1b[?1049l", |_, _, _| {});
+        original.feed(b"\x1b[?1049l", |_, _, _| {});
+        assert_eq!(text_of(&copy)[0], "shell$ vim");
+        assert_eq!(text_of(&copy), text_of(&original));
+    }
+
+    #[test]
+    fn hyperlinks_survive() {
+        let mut original = screen(20, 2);
+        original.feed(
+            b"\x1b]8;;https://example.com\x1b\\site\x1b]8;;\x1b\\ x",
+            |_, _, _| {},
+        );
+        let copy = round_trip(&mut original, SnapshotOptions::default());
+        let link = copy.term().grid()[Line(0)][Column(0)].hyperlink().unwrap();
+        assert_eq!(link.uri(), "https://example.com");
+        assert!(copy.term().grid()[Line(0)][Column(5)].hyperlink().is_none());
+    }
+
+    #[test]
+    fn titles_are_sanitized() {
+        assert_eq!(
+            sanitize_title("ok\x1b]0;evil\x07\u{202e}txt"),
+            "ok]0;eviltxt"
+        );
+        assert_eq!(sanitize_title(&"x".repeat(1000)).len(), MAX_TITLE_CHARS);
+    }
+}

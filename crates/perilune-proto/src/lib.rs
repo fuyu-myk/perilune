@@ -1,0 +1,176 @@
+//! Wire protocol shared by session hosts and their clients.
+//!
+//! Every frame is a 4-byte big-endian length followed by a postcard payload.
+//! A connection starts with [`ClientMessage::Hello`]; nothing a client sends
+//! grants more power than typing at the keyboard.
+
+mod frame;
+mod id;
+
+pub use frame::{FrameError, MAX_FRAME_LEN, decode, encode, read_frame, write_frame};
+#[cfg(feature = "tokio")]
+pub use frame::{read_frame_async, write_frame_async};
+pub use id::{InvalidName, InvalidSessionId, SessionId, SessionName};
+
+use serde::{Deserialize, Serialize};
+
+pub const PROTOCOL_VERSION: u16 = 1;
+pub const MAGIC: [u8; 4] = *b"PERI";
+
+/// Environment variables a client may refresh inside a session on attach.
+pub const REFRESHABLE_ENV: &[&str] = &[
+    "SSH_AUTH_SOCK",
+    "SSH_CONNECTION",
+    "SSH_CLIENT",
+    "SSH_TTY",
+    "DISPLAY",
+    "WAYLAND_DISPLAY",
+    "COLORTERM",
+    "TERM_PROGRAM",
+    "TERM_PROGRAM_VERSION",
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WinSize {
+    pub cols: u16,
+    pub rows: u16,
+    pub pixel_width: u16,
+    pub pixel_height: u16,
+}
+
+impl WinSize {
+    pub const fn cells(cols: u16, rows: u16) -> Self {
+        Self {
+            cols,
+            rows,
+            pixel_width: 0,
+            pixel_height: 0,
+        }
+    }
+
+    pub fn clamped(self) -> Self {
+        Self {
+            cols: self.cols.clamp(2, 1000),
+            rows: self.rows.clamp(1, 500),
+            ..self
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttachRequest {
+    pub size: WinSize,
+    pub env: Vec<(String, String)>,
+    pub replay_scrollback: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ClientMessage {
+    Hello { magic: [u8; 4], version: u16 },
+    Attach(AttachRequest),
+    Input(Vec<u8>),
+    Resize(WinSize),
+    Detach,
+    Rename(Option<SessionName>),
+    Kill,
+    QueryInfo,
+    QueryLastOutput,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HostMessage {
+    Welcome { version: u16, info: SessionInfo },
+    Incompatible { version: u16 },
+    Snapshot(Vec<u8>),
+    SnapshotDone,
+    Output(Vec<u8>),
+    Info(SessionInfo),
+    LastOutput(Option<String>),
+    CommandFinished(CommandRecord),
+    AttachedElsewhere,
+    Exited(ExitStatus),
+    Error(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionInfo {
+    pub id: SessionId,
+    pub name: Option<SessionName>,
+    pub host_pid: u32,
+    pub shell_pid: u32,
+    pub cwd: Option<String>,
+    pub title: Option<String>,
+    pub created_unix: u64,
+    pub attached: bool,
+    pub foreground: Option<String>,
+}
+
+impl SessionInfo {
+    pub fn label(&self) -> String {
+        match &self.name {
+            Some(name) => name.to_string(),
+            None => self.id.to_string(),
+        }
+    }
+
+    pub fn is_busy(&self) -> bool {
+        self.foreground.is_some()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommandRecord {
+    pub command: Option<String>,
+    pub exit_code: Option<i32>,
+    pub duration_ms: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExitStatus {
+    pub code: Option<i32>,
+    pub signal: Option<i32>,
+}
+
+impl ClientMessage {
+    pub fn hello() -> Self {
+        Self::Hello {
+            magic: MAGIC,
+            version: PROTOCOL_VERSION,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn messages_round_trip_through_frames() {
+        let messages = vec![
+            ClientMessage::hello(),
+            ClientMessage::Input(b"ls -la\r".to_vec()),
+            ClientMessage::Resize(WinSize::cells(120, 40)),
+            ClientMessage::Rename(Some("build".parse().unwrap())),
+        ];
+        let mut wire = Vec::new();
+        for message in &messages {
+            write_frame(&mut wire, message).unwrap();
+        }
+        let mut reader = wire.as_slice();
+        for expected in &messages {
+            let got: ClientMessage = read_frame(&mut reader).unwrap().unwrap();
+            assert_eq!(&got, expected);
+        }
+        assert!(
+            read_frame::<_, ClientMessage>(&mut reader)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn winsize_is_clamped_to_sane_bounds() {
+        let size = WinSize::cells(0, 9999).clamped();
+        assert_eq!((size.cols, size.rows), (2, 500));
+    }
+}

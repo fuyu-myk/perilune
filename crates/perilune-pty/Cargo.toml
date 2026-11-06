@@ -1,0 +1,14 @@
+[package]
+name = "perilune-pty"
+description = "PTY creation and shell spawning for Perilune session hosts"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+rustix.workspace = true
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }

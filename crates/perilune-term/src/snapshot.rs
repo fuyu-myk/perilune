@@ -1,0 +1,320 @@
+//! Re-serializes a terminal's state as escape sequences so a freshly attached
+//! client can reproduce it exactly.
+
+use alacritty_terminal::Term;
+use alacritty_terminal::event::EventListener;
+use alacritty_terminal::grid::{Dimensions, Grid};
+use alacritty_terminal::index::{Column, Line};
+use alacritty_terminal::term::TermMode;
+use alacritty_terminal::term::cell::{Cell, Flags};
+use alacritty_terminal::vte::ansi::{Color, CursorShape, CursorStyle, NamedColor, Processor};
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SnapshotOptions {
+    pub scrollback: bool,
+}
+
+/// Escape sequences that recreate `term` on a blank terminal of the same size.
+///
+/// While an alternate screen is active the primary screen is serialized first,
+/// which briefly swaps the screens; the alternate screen is restored afterwards.
+pub fn snapshot<L: EventListener>(term: &mut Term<L>, options: SnapshotOptions) -> Vec<u8> {
+    let mut out = String::from("\x1b[0m\x1b[H\x1b[J");
+    if term.mode().contains(TermMode::ALT_SCREEN) {
+        let alt_screen = positioned_screen(term.grid());
+        term.swap_alt();
+        flowing_lines(&mut out, term.grid(), options.scrollback);
+        cursor_position(&mut out, term.grid());
+        out.push_str("\x1b[?1049h");
+        term.swap_alt();
+        let tail = state_tail(term);
+        let mut restore = Processor::<alacritty_terminal::vte::ansi::StdSyncHandler>::new();
+        restore.advance(term, format!("\x1b[?6l\x1b[r{alt_screen}{tail}").as_bytes());
+        out.push_str(&alt_screen);
+        out.push_str(&tail);
+    } else {
+        flowing_lines(&mut out, term.grid(), options.scrollback);
+        out.push_str(&state_tail(term));
+    }
+    out.into_bytes()
+}
+
+/// Lines written top to bottom with natural wrapping, so history scrolls into scrollback.
+fn flowing_lines(out: &mut String, grid: &Grid<Cell>, scrollback: bool) {
+    let first = if scrollback { grid.topmost_line().0 } else { 0 };
+    let last = grid.bottommost_line().0;
+    let mut pen = Pen::default();
+    for line in first..=last {
+        let wraps = row_wraps(grid, Line(line));
+        write_row(out, grid, Line(line), &mut pen, !wraps);
+        if !wraps && line != last {
+            out.push_str("\x1b[0m\r\n");
+            pen = Pen::default();
+        }
+    }
+    out.push_str("\x1b[0m");
+}
+
+fn positioned_screen(grid: &Grid<Cell>) -> String {
+    let mut out = String::new();
+    for line in 0..grid.screen_lines() as i32 {
+        out.push_str(&format!("\x1b[0m\x1b[{};1H\x1b[2K", line + 1));
+        write_row(&mut out, grid, Line(line), &mut Pen::default(), true);
+    }
+    out.push_str("\x1b[0m");
+    out
+}
+
+fn row_wraps(grid: &Grid<Cell>, line: Line) -> bool {
+    let last = Column(grid.columns() - 1);
+    grid[line][last].flags.contains(Flags::WRAPLINE)
+}
+
+fn write_row(out: &mut String, grid: &Grid<Cell>, line: Line, pen: &mut Pen, trim: bool) {
+    let row = &grid[line];
+    let columns = grid.columns();
+    let end = if trim {
+        (0..columns)
+            .rev()
+            .find(|&col| !is_blank(&row[Column(col)]))
+            .map_or(0, |col| col + 1)
+    } else {
+        columns
+    };
+    for col in 0..end {
+        let cell = &row[Column(col)];
+        if cell
+            .flags
+            .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+        {
+            continue;
+        }
+        write_cell(out, cell, pen);
+    }
+}
+
+fn write_cell(out: &mut String, cell: &Cell, pen: &mut Pen) {
+    let wanted = Pen::of(cell);
+    if wanted != *pen {
+        wanted.write_transition(out, pen);
+        *pen = wanted;
+    }
+    out.push(if cell.c == '\0' || cell.c.is_control() {
+        ' '
+    } else {
+        cell.c
+    });
+    if let Some(extra) = cell.zerowidth() {
+        out.extend(extra.iter());
+    }
+}
+
+fn is_blank(cell: &Cell) -> bool {
+    cell.c == ' '
+        && cell.bg == Color::Named(NamedColor::Background)
+        && !cell
+            .flags
+            .intersects(Flags::INVERSE | Flags::ALL_UNDERLINES | Flags::STRIKEOUT)
+        && cell.hyperlink().is_none()
+        && cell.zerowidth().is_none()
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Pen {
+    sgr: String,
+    link: Option<(String, String)>,
+}
+
+impl Pen {
+    fn of(cell: &Cell) -> Self {
+        Self {
+            sgr: sgr_params(cell),
+            link: cell
+                .hyperlink()
+                .map(|link| (link.id().to_owned(), link.uri().to_owned())),
+        }
+    }
+
+    fn write_transition(&self, out: &mut String, from: &Pen) {
+        if self.sgr != from.sgr {
+            out.push_str(&format!("\x1b[0{}m", self.sgr));
+        }
+        if self.link != from.link {
+            match &self.link {
+                Some((id, uri)) => {
+                    out.push_str(&format!("\x1b]8;id={id};{uri}\x1b\\"));
+                }
+                None => out.push_str("\x1b]8;;\x1b\\"),
+            }
+        }
+    }
+}
+
+fn sgr_params(cell: &Cell) -> String {
+    let mut params = String::new();
+    let flags = cell.flags;
+    for (flag, code) in [
+        (Flags::BOLD, ";1"),
+        (Flags::DIM, ";2"),
+        (Flags::ITALIC, ";3"),
+        (Flags::UNDERLINE, ";4"),
+        (Flags::DOUBLE_UNDERLINE, ";4:2"),
+        (Flags::UNDERCURL, ";4:3"),
+        (Flags::DOTTED_UNDERLINE, ";4:4"),
+        (Flags::DASHED_UNDERLINE, ";4:5"),
+        (Flags::INVERSE, ";7"),
+        (Flags::HIDDEN, ";8"),
+        (Flags::STRIKEOUT, ";9"),
+    ] {
+        if flags.contains(flag) {
+            params.push_str(code);
+        }
+    }
+    color_param(&mut params, cell.fg, 30, 90, "38");
+    color_param(&mut params, cell.bg, 40, 100, "48");
+    if let Some(color) = cell.underline_color() {
+        match color {
+            Color::Spec(rgb) => {
+                params.push_str(&format!(";58:2::{}:{}:{}", rgb.r, rgb.g, rgb.b));
+            }
+            Color::Indexed(index) => {
+                params.push_str(&format!(";58:5:{index}"));
+            }
+            Color::Named(named) => {
+                if let Some(index) = palette_index(named) {
+                    params.push_str(&format!(";58:5:{index}"));
+                }
+            }
+        }
+    }
+    params
+}
+
+fn color_param(params: &mut String, color: Color, base: u8, bright_base: u8, extended: &str) {
+    match color {
+        Color::Named(named) => {
+            if let Some(index) = palette_index(named) {
+                let code = if index < 8 {
+                    base + index
+                } else {
+                    bright_base + index - 8
+                };
+                params.push_str(&format!(";{code}"));
+            }
+        }
+        Color::Indexed(index) => {
+            params.push_str(&format!(";{extended};5;{index}"));
+        }
+        Color::Spec(rgb) => {
+            params.push_str(&format!(";{extended};2;{};{};{}", rgb.r, rgb.g, rgb.b));
+        }
+    }
+}
+
+/// Palette slot for the 16 ANSI colors, folding dim variants onto their base color.
+fn palette_index(named: NamedColor) -> Option<u8> {
+    let raw = named as usize;
+    if raw < 16 {
+        return Some(raw as u8);
+    }
+    let dim_black = NamedColor::DimBlack as usize;
+    (dim_black..dim_black + 8)
+        .contains(&raw)
+        .then(|| (raw - dim_black) as u8)
+}
+
+fn cursor_position(out: &mut String, grid: &Grid<Cell>) {
+    let point = grid.cursor.point;
+    out.push_str(&format!(
+        "\x1b[{};{}H",
+        point.line.0 + 1,
+        point.column.0 + 1
+    ));
+}
+
+fn state_tail<L>(term: &Term<L>) -> String {
+    let mut out = String::new();
+    let mode = *term.mode();
+    let toggles: [(TermMode, &str, &str); 14] = [
+        (TermMode::APP_CURSOR, "\x1b[?1h", ""),
+        (TermMode::APP_KEYPAD, "\x1b=", ""),
+        (TermMode::MOUSE_REPORT_CLICK, "\x1b[?1000h", ""),
+        (TermMode::MOUSE_DRAG, "\x1b[?1002h", ""),
+        (TermMode::MOUSE_MOTION, "\x1b[?1003h", ""),
+        (TermMode::UTF8_MOUSE, "\x1b[?1005h", ""),
+        (TermMode::SGR_MOUSE, "\x1b[?1006h", ""),
+        (TermMode::BRACKETED_PASTE, "\x1b[?2004h", ""),
+        (TermMode::FOCUS_IN_OUT, "\x1b[?1004h", ""),
+        (TermMode::INSERT, "\x1b[4h", ""),
+        (TermMode::LINE_FEED_NEW_LINE, "\x1b[20h", ""),
+        (TermMode::ALTERNATE_SCROLL, "", "\x1b[?1007l"),
+        (TermMode::LINE_WRAP, "", "\x1b[?7l"),
+        (TermMode::SHOW_CURSOR, "", "\x1b[?25l"),
+    ];
+    for (flag, when_set, when_clear) in toggles {
+        out.push_str(if mode.contains(flag) {
+            when_set
+        } else {
+            when_clear
+        });
+    }
+    let kitty = kitty_flags(mode);
+    if kitty != 0 {
+        out.push_str(&format!("\x1b[>{kitty}u"));
+    }
+    write_cursor_style(&mut out, term.cursor_style());
+
+    let grid = term.grid();
+    let cursor = &grid.cursor;
+    if cursor.input_needs_wrap {
+        let point = cursor.point;
+        out.push_str(&format!(
+            "\x1b[{};{}H",
+            point.line.0 + 1,
+            point.column.0 + 1
+        ));
+        write_cell(
+            &mut out,
+            &grid[point.line][point.column],
+            &mut Pen::default(),
+        );
+    } else {
+        cursor_position(&mut out, grid);
+    }
+    let template = Pen::of(&cursor.template);
+    out.push_str(&format!("\x1b[0{}m", template.sgr));
+    if mode.contains(TermMode::ORIGIN) {
+        out.push_str("\x1b[?6h");
+    }
+    out
+}
+
+fn kitty_flags(mode: TermMode) -> u8 {
+    [
+        TermMode::DISAMBIGUATE_ESC_CODES,
+        TermMode::REPORT_EVENT_TYPES,
+        TermMode::REPORT_ALTERNATE_KEYS,
+        TermMode::REPORT_ALL_KEYS_AS_ESC,
+        TermMode::REPORT_ASSOCIATED_TEXT,
+    ]
+    .iter()
+    .enumerate()
+    .filter(|(_, flag)| mode.contains(**flag))
+    .fold(0, |bits, (bit, _)| bits | (1 << bit))
+}
+
+fn write_cursor_style(out: &mut String, style: CursorStyle) {
+    if style == CursorStyle::default() {
+        out.push_str("\x1b[0 q");
+        return;
+    }
+    let steady = match style.shape {
+        CursorShape::Underline => 4,
+        CursorShape::Beam => 6,
+        CursorShape::Block | CursorShape::HollowBlock | CursorShape::Hidden => 2,
+    };
+    out.push_str(&format!(
+        "\x1b[{} q",
+        if style.blinking { steady - 1 } else { steady }
+    ));
+}

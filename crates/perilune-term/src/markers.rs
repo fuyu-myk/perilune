@@ -1,0 +1,227 @@
+//! Streaming detection of shell integration sequences (OSC 133 and OSC 7),
+//! which the terminal core itself ignores.
+
+const MAX_OSC_LEN: usize = 8192;
+const ESC: u8 = 0x1b;
+const BEL: u8 = 0x07;
+const CAN: u8 = 0x18;
+const SUB: u8 = 0x1a;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Marker {
+    PromptStart,
+    InputStart,
+    CommandStart { command: Option<String> },
+    CommandEnd { exit_code: Option<i32> },
+    WorkingDirectory { host: String, path: String },
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum State {
+    #[default]
+    Ground,
+    Escape,
+    Osc,
+    OscEscape,
+}
+
+#[derive(Debug, Default)]
+pub struct MarkerScanner {
+    state: State,
+    payload: Vec<u8>,
+    overflowed: bool,
+}
+
+impl MarkerScanner {
+    /// Returns each marker completed inside `bytes`, paired with the offset just past it.
+    pub fn scan(&mut self, bytes: &[u8]) -> Vec<(usize, Marker)> {
+        let mut found = Vec::new();
+        for (index, &byte) in bytes.iter().enumerate() {
+            if self.state == State::OscEscape {
+                self.state = State::Escape;
+                let marker = self.finish();
+                if byte == b'\\' {
+                    self.state = State::Ground;
+                    found.extend(marker.map(|marker| (index + 1, marker)));
+                    continue;
+                }
+                found.extend(marker.map(|marker| (index, marker)));
+            }
+            if let Some(marker) = self.step(byte) {
+                found.push((index + 1, marker));
+            }
+        }
+        found
+    }
+
+    fn step(&mut self, byte: u8) -> Option<Marker> {
+        match (self.state, byte) {
+            (State::OscEscape, _) => unreachable!("handled by scan before stepping"),
+            (State::Ground, ESC) => self.state = State::Escape,
+            (State::Ground, _) => {}
+            (State::Escape, b']') => {
+                self.state = State::Osc;
+                self.payload.clear();
+                self.overflowed = false;
+            }
+            (State::Escape, ESC) => {}
+            (State::Escape, _) => self.state = State::Ground,
+            (State::Osc, BEL) => {
+                self.state = State::Ground;
+                return self.finish();
+            }
+            (State::Osc, ESC) => self.state = State::OscEscape,
+            (State::Osc, CAN | SUB) => self.state = State::Ground,
+            (State::Osc, _) => {
+                if self.payload.len() < MAX_OSC_LEN {
+                    self.payload.push(byte);
+                } else {
+                    self.overflowed = true;
+                }
+            }
+        }
+        None
+    }
+
+    fn finish(&mut self) -> Option<Marker> {
+        if self.overflowed {
+            return None;
+        }
+        parse_osc(&self.payload)
+    }
+}
+
+fn parse_osc(payload: &[u8]) -> Option<Marker> {
+    let text = std::str::from_utf8(payload).ok()?;
+    if let Some(rest) = text.strip_prefix("133;") {
+        return parse_semantic_prompt(rest);
+    }
+    let url = text.strip_prefix("7;")?;
+    let after_scheme = url.strip_prefix("file://")?;
+    let slash = after_scheme.find('/')?;
+    let (host, path) = after_scheme.split_at(slash);
+    Some(Marker::WorkingDirectory {
+        host: host.to_owned(),
+        path: percent_decode(path)?,
+    })
+}
+
+fn parse_semantic_prompt(rest: &str) -> Option<Marker> {
+    let mut fields = rest.split(';');
+    let kind = fields.next()?;
+    match kind {
+        "A" => Some(Marker::PromptStart),
+        "B" => Some(Marker::InputStart),
+        "C" => {
+            let command = fields
+                .find_map(|field| field.strip_prefix("cmdline_url="))
+                .and_then(percent_decode);
+            Some(Marker::CommandStart { command })
+        }
+        "D" => Some(Marker::CommandEnd {
+            exit_code: fields.next().and_then(|code| code.parse().ok()),
+        }),
+        _ => None,
+    }
+}
+
+fn percent_decode(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            let hex = text.get(index + 1..index + 3)?;
+            decoded.push(u8::from_str_radix(hex, 16).ok()?);
+            index += 3;
+        } else {
+            decoded.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8(decoded).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scan_all(input: &[u8]) -> Vec<Marker> {
+        MarkerScanner::default()
+            .scan(input)
+            .into_iter()
+            .map(|(_, marker)| marker)
+            .collect()
+    }
+
+    #[test]
+    fn detects_fish_style_prompt_markers() {
+        let input = b"\x1b]133;A;click_events=1\x1b\\$ \x1b]133;B\x1b\\";
+        assert_eq!(
+            scan_all(input),
+            vec![Marker::PromptStart, Marker::InputStart]
+        );
+    }
+
+    #[test]
+    fn decodes_command_line_and_exit_code() {
+        let input = b"\x1b]133;C;cmdline_url=cargo%20build\x07out\x1b]133;D;101\x07";
+        assert_eq!(
+            scan_all(input),
+            vec![
+                Marker::CommandStart {
+                    command: Some("cargo build".into())
+                },
+                Marker::CommandEnd {
+                    exit_code: Some(101)
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn decodes_working_directory() {
+        let input = b"\x1b]7;file://mac.local/Users/me/My%20Code\x1b\\";
+        assert_eq!(
+            scan_all(input),
+            vec![Marker::WorkingDirectory {
+                host: "mac.local".into(),
+                path: "/Users/me/My Code".into()
+            }]
+        );
+    }
+
+    #[test]
+    fn markers_split_across_chunks_are_found() {
+        let mut scanner = MarkerScanner::default();
+        assert!(scanner.scan(b"text\x1b]13").is_empty());
+        let found = scanner.scan(b"3;D;0\x1b\\more");
+        assert_eq!(found, vec![(7, Marker::CommandEnd { exit_code: Some(0) })]);
+    }
+
+    #[test]
+    fn offsets_point_past_each_marker() {
+        let input = b"ab\x1b]133;A\x07cd";
+        let found = MarkerScanner::default().scan(input);
+        assert_eq!(found[0].0, 10);
+        assert_eq!(&input[found[0].0..], b"cd");
+    }
+
+    #[test]
+    fn unrelated_and_aborted_sequences_are_ignored() {
+        assert!(scan_all(b"\x1b]0;title\x07\x1b[31m\x1b]133;A\x18").is_empty());
+    }
+
+    #[test]
+    fn overlong_payload_is_dropped() {
+        let mut input = b"\x1b]7;file:///".to_vec();
+        input.extend(std::iter::repeat_n(b'a', MAX_OSC_LEN + 10));
+        input.extend_from_slice(b"\x07");
+        assert!(scan_all(&input).is_empty());
+    }
+
+    #[test]
+    fn bad_percent_escapes_are_rejected() {
+        assert!(scan_all(b"\x1b]7;file:///a%zz\x07").is_empty());
+    }
+}
