@@ -8,6 +8,16 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+perilune-config.workspace = true
+perilune-safety.workspace = true
+thiserror.workspace = true
+crossterm.workspace = true
+nucleo = "0.5"
+ignore = "0.4"
+unicode-width = "0.2"
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true
