@@ -1,6 +1,7 @@
 //! GPU renderer for terminal grids: a glyph atlas and one instanced draw per pane.
 
 mod atlas;
+mod builtin;
 mod font;
 mod frame;
 mod images;

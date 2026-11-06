@@ -1,10 +1,14 @@
 //! Font metrics and glyph rasterization on iced's shared font system.
 
+use std::collections::HashSet;
+
 use iced::advanced::graphics::text::cosmic_text::{
-    Attrs, Buffer, Family, FontSystem, Metrics, Shaping, Style, SwashCache, SwashContent,
-    SwashImage, Weight,
+    Attrs, Buffer, Family, FontSystem, LayoutGlyph, Metrics, Shaping, Style, SwashCache,
+    SwashContent, SwashImage, Weight, fontdb,
 };
 use iced::advanced::graphics::text::font_system;
+
+use crate::builtin;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct FontSpec {
@@ -108,6 +112,8 @@ pub struct Rasterizer {
     spec: Option<(FontSpec, f32)>,
     family_found: bool,
     metrics: Option<CellMetrics>,
+    /// Faces of the grid's own family. Glyphs from any other face are fallbacks.
+    primary: HashSet<fontdb::ID>,
 }
 
 impl Default for Rasterizer {
@@ -117,6 +123,7 @@ impl Default for Rasterizer {
             spec: None,
             family_found: false,
             metrics: None,
+            primary: HashSet::new(),
         }
     }
 }
@@ -141,6 +148,8 @@ impl Rasterizer {
             .expect("the font system lock is never poisoned");
         let system = system.raw();
         self.family_found = has_family(system, &spec.family);
+        let family = self.family_found.then_some(spec.family.as_str());
+        self.primary = primary_faces(system, spec, scale, family);
         self.metrics = Some(measure(system, spec, scale));
         self.spec = Some((spec.clone(), scale));
         font_changed
@@ -150,9 +159,25 @@ impl Rasterizer {
         self.metrics
     }
 
-    /// Rasterizes one cell. Fallback fonts for scripts such as CJK rarely have italic
-    /// or bold faces, so a missing glyph is retried with plainer attributes.
-    pub fn rasterize(&mut self, text: &str, bold: bool, italic: bool) -> Option<GlyphImage> {
+    /// Rasterizes one cell, two columns wide when `wide`. Box drawing and block elements
+    /// are drawn to fill the cells, and a fallback glyph wider than its cells shrinks to
+    /// fit. Fallback fonts for scripts such as CJK rarely have italic or bold faces, so a
+    /// missing glyph is retried with plainer attributes.
+    pub fn rasterize(
+        &mut self,
+        text: &str,
+        bold: bool,
+        italic: bool,
+        wide: bool,
+    ) -> Option<GlyphImage> {
+        let metrics = self.metrics?;
+        let columns = if wide { 2 } else { 1 };
+        let mut chars = text.chars();
+        if let (Some(ch), None) = (chars.next(), chars.next())
+            && builtin::covers(ch)
+        {
+            return builtin::glyph(ch, metrics, columns);
+        }
         let (spec, scale) = self.spec.clone()?;
         let mut system = font_system()
             .write()
@@ -166,18 +191,91 @@ impl Rasterizer {
             .find(|buffer| !has_missing_glyph(buffer))
             .unwrap_or_else(|| shape(system, &spec, scale, text, &attrs(family, bold, italic)));
         let run = buffer.layout_runs().next()?;
-        let pieces: Vec<_> = run
+        let image = render(&mut self.swash, system, run.glyphs, 1.0)?;
+        let span = metrics.width as u32 * columns;
+        let fallback = run
             .glyphs
             .iter()
-            .filter_map(|glyph| {
-                let physical = glyph.physical((0.0, 0.0), 1.0);
-                let image = self.swash.get_image_uncached(system, physical.cache_key)?;
-                (image.placement.width > 0 && image.placement.height > 0)
-                    .then_some((physical.x, physical.y, image))
-            })
-            .collect();
-        composite(&pieces)
+            .all(|glyph| !self.primary.contains(&glyph.font_id));
+        let Some(factor) = shrink_factor(&image, span, metrics.height as u32).filter(|_| fallback)
+        else {
+            return Some(image);
+        };
+        let shrunk = shrink(&mut self.swash, system, run.glyphs, factor, span)?;
+        Some(place(shrunk, &image, metrics, span))
     }
+}
+
+/// Every face of the family that draws the measuring "M": the configured family, or
+/// the default monospace font when that is missing.
+fn primary_faces(
+    system: &mut FontSystem,
+    spec: &FontSpec,
+    scale: f32,
+    family: Option<&str>,
+) -> HashSet<fontdb::ID> {
+    let buffer = shape(system, spec, scale, "M", &attrs(family, false, false));
+    let Some(id) = buffer
+        .layout_runs()
+        .next()
+        .and_then(|run| run.glyphs.first().map(|glyph| glyph.font_id))
+    else {
+        return HashSet::new();
+    };
+    let db = system.db();
+    let Some(primary) = db.face(id) else {
+        return HashSet::from([id]);
+    };
+    db.faces()
+        .filter(|face| {
+            face.families
+                .iter()
+                .any(|(name, _)| primary.families.iter().any(|(own, _)| own == name))
+        })
+        .map(|face| face.id)
+        .collect()
+}
+
+fn render(
+    swash: &mut SwashCache,
+    system: &mut FontSystem,
+    glyphs: &[LayoutGlyph],
+    scale: f32,
+) -> Option<GlyphImage> {
+    let pieces: Vec<_> = glyphs
+        .iter()
+        .filter_map(|glyph| {
+            let physical = glyph.physical((0.0, 0.0), scale);
+            let image = swash.get_image_uncached(system, physical.cache_key)?;
+            (image.placement.width > 0 && image.placement.height > 0)
+                .then_some((physical.x, physical.y, image))
+        })
+        .collect();
+    composite(&pieces)
+}
+
+/// Extra attempts when rounding leaves a shrunk glyph wider than its cells.
+const SHRINK_RETRIES: usize = 2;
+
+/// Renders `glyphs` scaled by `factor`, shrinking a little more while rounding leaves
+/// them wider than `span`.
+fn shrink(
+    swash: &mut SwashCache,
+    system: &mut FontSystem,
+    glyphs: &[LayoutGlyph],
+    factor: f32,
+    span: u32,
+) -> Option<GlyphImage> {
+    let mut factor = factor;
+    let mut image = render(swash, system, glyphs, factor)?;
+    for _ in 0..SHRINK_RETRIES {
+        if image.width <= span {
+            break;
+        }
+        factor *= span as f32 / image.width as f32;
+        image = render(swash, system, glyphs, factor)?;
+    }
+    Some(image)
 }
 
 fn has_missing_glyph(buffer: &Buffer) -> bool {
@@ -189,7 +287,7 @@ fn has_missing_glyph(buffer: &Buffer) -> bool {
 type Piece = (i32, i32, SwashImage);
 
 /// Larger cells, such as a pile of combining marks, are not drawn.
-const MAX_GLYPH_EXTENT: u32 = 512;
+pub(crate) const MAX_GLYPH_EXTENT: u32 = 512;
 
 /// Merges the glyphs of one cell (a base character plus combining marks) into one image.
 /// `left` and `top` place the image relative to the cell's pen position on the baseline.
@@ -261,5 +359,184 @@ fn blit(target: &mut [u8], target_width: u32, image: &SwashImage, x: u32, y: u32
                 *channel = (u16::from(value) + under).min(255) as u8;
             }
         }
+    }
+}
+
+/// How much a glyph wider than `span` must shrink to fit it, also keeping it within
+/// the cell's `height`.
+fn shrink_factor(image: &GlyphImage, span: u32, height: u32) -> Option<f32> {
+    (image.width > span)
+        .then(|| (span as f32 / image.width as f32).min(height as f32 / image.height as f32))
+}
+
+/// Centres a shrunk glyph across its cells and on the original's vertical centre,
+/// kept inside the cell.
+fn place(image: GlyphImage, original: &GlyphImage, metrics: CellMetrics, span: u32) -> GlyphImage {
+    let image = crop(image, span);
+    let height = image.height as i32;
+    let doubled_centre = 2 * original.top - original.height as i32;
+    let ceiling = metrics.baseline as i32;
+    let floor = ceiling - metrics.height as i32 + height;
+    GlyphImage {
+        left: (span - image.width) as i32 / 2,
+        top: (doubled_centre + height)
+            .div_euclid(2)
+            .min(ceiling)
+            .max(floor),
+        ..image
+    }
+}
+
+/// Keeps the middle `width` columns of a wider image.
+fn crop(image: GlyphImage, width: u32) -> GlyphImage {
+    if image.width <= width {
+        return image;
+    }
+    let skip = ((image.width - width) / 2 * 4) as usize;
+    let rgba = image
+        .rgba
+        .chunks_exact(image.width as usize * 4)
+        .flat_map(|row| &row[skip..skip + width as usize * 4])
+        .copied()
+        .collect();
+    GlyphImage {
+        width,
+        rgba,
+        ..image
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const RETINA: CellMetrics = CellMetrics {
+        width: 16.0,
+        height: 31.0,
+        baseline: 24.0,
+        stroke: 2.0,
+    };
+
+    fn ink(width: u32, height: u32, left: i32, top: i32) -> GlyphImage {
+        GlyphImage {
+            width,
+            height,
+            left,
+            top,
+            color: false,
+            rgba: vec![255; (width * height * 4) as usize],
+        }
+    }
+
+    fn menlo() -> FontSpec {
+        FontSpec {
+            family: "Menlo".into(),
+            size: 13.0,
+            line_height: 1.2,
+        }
+    }
+
+    fn configured() -> Rasterizer {
+        let mut rasterizer = Rasterizer::default();
+        rasterizer.configure(&menlo(), 2.0);
+        rasterizer
+    }
+
+    #[test]
+    fn glyphs_that_fit_their_cells_are_left_alone() {
+        assert_eq!(shrink_factor(&ink(16, 20, 0, 20), 16, 31), None);
+        assert_eq!(shrink_factor(&ink(30, 20, 0, 20), 32, 31), None);
+    }
+
+    #[test]
+    fn wider_glyphs_shrink_to_the_span_and_stay_within_the_height() {
+        assert_eq!(shrink_factor(&ink(20, 20, 0, 20), 16, 31), Some(0.8));
+        assert_eq!(shrink_factor(&ink(40, 40, 0, 30), 32, 31), Some(0.775));
+    }
+
+    #[test]
+    fn shrunk_glyphs_are_centred_across_their_cells() {
+        let original = ink(20, 20, -2, 20);
+        let placed = place(ink(12, 12, 1, 16), &original, RETINA, 16);
+        assert_eq!(placed.left, 2);
+        assert_eq!(placed.top, 16, "keeps the original's vertical centre");
+        let placed = place(ink(12, 12, 1, 16), &original, RETINA, 32);
+        assert_eq!(placed.left, 10);
+    }
+
+    #[test]
+    fn shrunk_glyphs_stay_inside_the_cell() {
+        let high = place(ink(14, 10, 0, 40), &ink(20, 10, 0, 40), RETINA, 16);
+        assert_eq!(high.top, 24, "top at the cell's top");
+        let low = place(ink(14, 10, 0, -10), &ink(20, 10, 0, -10), RETINA, 16);
+        assert_eq!(low.top, 24 - 31 + 10, "bottom at the cell's bottom");
+    }
+
+    #[test]
+    fn glyphs_still_too_wide_after_shrinking_are_cropped() {
+        let placed = place(ink(18, 10, 0, 10), &ink(20, 10, 0, 10), RETINA, 16);
+        assert_eq!((placed.width, placed.left), (16, 0));
+        assert_eq!(placed.rgba.len(), 16 * 10 * 4);
+    }
+
+    #[test]
+    fn box_drawing_fills_the_cell_whatever_the_style() {
+        let mut rasterizer = configured();
+        let metrics = rasterizer.metrics().expect("configured");
+        let plain = rasterizer
+            .rasterize("─", false, false, false)
+            .expect("built in");
+        assert_eq!(
+            (plain.width, plain.height),
+            (metrics.width as u32, metrics.height as u32)
+        );
+        assert_eq!(rasterizer.rasterize("─", true, true, false), Some(plain));
+        let wide = rasterizer
+            .rasterize("─", false, false, true)
+            .expect("built in");
+        assert_eq!(wide.width, 2 * metrics.width as u32);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn fallback_glyphs_wider_than_their_cell_shrink_to_fit() {
+        let mut rasterizer = configured();
+        let metrics = rasterizer.metrics().expect("configured");
+        let image = rasterizer
+            .rasterize("ᓚ", false, false, false)
+            .expect("a fallback font draws it");
+        assert!(image.left >= 0, "{image:?}");
+        assert!(image.left as f32 + image.width as f32 <= metrics.width);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn emoji_in_wide_cells_still_fill_both() {
+        let mut rasterizer = configured();
+        let metrics = rasterizer.metrics().expect("configured");
+        let image = rasterizer
+            .rasterize("🚀", false, false, true)
+            .expect("an emoji font draws it");
+        assert!(image.color);
+        assert!(image.width as f32 > metrics.width * 1.5, "{}", image.width);
+        assert!(image.width as f32 <= metrics.width * 2.0, "{}", image.width);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn only_faces_of_the_configured_family_are_primary() {
+        let spec = menlo();
+        let mut system = font_system()
+            .write()
+            .expect("the font system lock is never poisoned");
+        let system = system.raw();
+        let faces = primary_faces(system, &spec, 2.0, Some("Menlo"));
+        let mut face = |text: &str| {
+            let buffer = shape(system, &spec, 2.0, text, &attrs(Some("Menlo"), true, true));
+            let run = buffer.layout_runs().next().expect("one line");
+            run.glyphs[0].font_id
+        };
+        assert!(faces.contains(&face("W")), "bold italic Menlo is primary");
+        assert!(!faces.contains(&face("ᓚ")));
     }
 }

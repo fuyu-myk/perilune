@@ -7,6 +7,7 @@ use iced::wgpu;
 use iced::widget::shader::{self, Viewport};
 
 use crate::atlas::{ATLAS_SIZE, Atlas};
+use crate::builtin;
 use crate::font::{CellMetrics, Rasterizer};
 use crate::frame::{CursorShape, FrameCell, GridFrame, Srgb, Underline};
 use crate::images::{ImageCache, quads};
@@ -40,6 +41,8 @@ struct GlyphKey {
     combining: Option<Box<str>>,
     bold: bool,
     italic: bool,
+    /// Built-in glyphs span the cells, and fallback glyphs shrink to fit them.
+    wide: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -535,12 +538,15 @@ impl GridPipeline {
     }
 
     fn glyph(&mut self, cell: &FrameCell) -> Option<AtlasGlyph> {
+        // Built-in glyphs look the same in every style, so they share one entry.
+        let styled = cell.combining.is_some() || !builtin::covers(cell.ch);
         let key = GlyphKey {
             scale: self.scale.to_bits(),
             ch: cell.ch,
             combining: cell.combining.clone(),
-            bold: cell.style.bold,
-            italic: cell.style.italic,
+            bold: cell.style.bold && styled,
+            italic: cell.style.italic && styled,
+            wide: cell.style.wide,
         };
         if let Some(entry) = self.glyphs.get(&key) {
             return *entry;
@@ -550,7 +556,10 @@ impl GridPipeline {
         }
         let mut text = String::from(cell.ch);
         text.push_str(cell.combining.as_deref().unwrap_or(""));
-        let Some(image) = self.rasterizer.rasterize(&text, key.bold, key.italic) else {
+        let Some(image) = self
+            .rasterizer
+            .rasterize(&text, key.bold, key.italic, key.wide)
+        else {
             self.glyphs.insert(key, None);
             return None;
         };
