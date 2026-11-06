@@ -119,6 +119,39 @@ function __perilune_history_widget
     commandline -f repaint
 end
 
+# History: secret-looking commands never reach fish's history or Perilune's store.
+function fish_should_add_to_history
+    string match -q -- ' *' $argv[1]; and return 1
+    test "$__perilune_history" = 1; or return 0
+    command $__perilune_peri history check -- $argv[1]
+end
+
+function __perilune_record_history --on-event fish_postexec
+    set -l last_status $status
+    test "$__perilune_history" = 1; or return
+    string match -q -- ' *' $argv[1]; and return
+    test -n (string trim -- $argv[1]); or return
+    set -l duration 0
+    set -q CMD_DURATION; and set duration $CMD_DURATION
+    command $__perilune_peri history record --status $last_status --duration $duration --cwd $PWD -- $argv[1]
+end
+
+function forget-last --description 'Remove the previous command from history'
+    command $__perilune_peri history forget-last
+end
+
+# Project settings from a trusted .perilune.toml, undone when you leave the directory.
+set -g __perilune_env_keys
+function __perilune_apply_env --on-variable PWD
+    command $__perilune_peri env --shell fish --applied $__perilune_env_keys | source
+end
+__perilune_apply_env
+
+function trust --description 'Trust project settings and repositories'
+    command $__perilune_peri trust $argv
+    and __perilune_apply_env
+end
+
 function fish_command_not_found
     __fish_default_command_not_found_handler $argv
     command $__perilune_peri suggest -- $argv[1] (functions --all --names) 2>/dev/null

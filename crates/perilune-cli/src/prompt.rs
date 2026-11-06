@@ -8,8 +8,7 @@ use anyhow::Result;
 use clap::{Args, ValueEnum};
 use perilune_config::{Config, Paths, Variant};
 use perilune_prompt::{
-    ColorMode, GitInfo, NoPlugins, PromptCache, PromptInput, Repo, find_repo, full_status,
-    read_head, render,
+    ColorMode, GitInfo, PromptCache, PromptInput, Repo, find_repo, full_status, read_head, render,
 };
 use rustix::process::{Pid, Signal};
 
@@ -106,12 +105,18 @@ pub fn run(paths: &Paths, args: PromptArgs) -> Result<ExitCode> {
         .theme_for(variant, paths)
         .unwrap_or_else(|_| perilune_config::Theme::default_dark());
     let colors = ColorMode::detect(|key: &str| std::env::var_os(key));
+    let request = perilune_plugin::SegmentRequest {
+        cwd: input.cwd.clone(),
+        status: Some(input.status),
+        duration: input.duration_ms.map(std::time::Duration::from_millis),
+    };
+    let plugins = crate::plugin_cmd::PluginSegments::load(paths, &config, request, &theme.roles);
     let rendered = render(
         &input,
         &config.prompt,
         &theme.roles,
         git.as_ref(),
-        &NoPlugins,
+        &plugins,
         colors,
     );
     let text = if args.right {

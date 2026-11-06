@@ -4,7 +4,10 @@ mod attach;
 mod config_cmd;
 mod dirs;
 mod doctor;
+mod history;
 mod pick;
+mod plugin_cmd;
+mod project_env;
 mod prompt;
 mod secrets;
 mod sessions;
@@ -113,6 +116,23 @@ enum Command {
     /// Store or remove keychain secrets used by with-secret.
     #[command(subcommand)]
     Secret(secrets::SecretCommand),
+    /// The shared command history.
+    #[command(subcommand)]
+    History(history::HistoryCommand),
+    /// Trust decisions for project settings and repositories.
+    #[command(subcommand)]
+    Trust(trust::TrustCommand),
+    /// Shell code applying a trusted directory's environment (used by the shell plugin).
+    Env {
+        #[arg(long, value_enum)]
+        shell: project_env::Shell,
+        /// Variables the previous directory set, to undo.
+        #[arg(long, num_args = 0..)]
+        applied: Vec<String>,
+    },
+    /// Sandboxed WASM plugins.
+    #[command(subcommand)]
+    Plugin(plugin_cmd::PluginCommand),
 }
 
 fn main() -> ExitCode {
@@ -160,5 +180,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
         } => doctor::run(&paths, path_only, quiet, brief),
         Command::WithSecret { name, command } => secrets::run_with(&name, &command),
         Command::Secret(command) => secrets::manage(command),
+        Command::History(command) => history::run(&paths, command),
+        Command::Trust(command) => trust::run(&paths, command),
+        Command::Env { shell, applied } => project_env::run(&paths, shell, &applied),
+        Command::Plugin(command) => plugin_cmd::run(&paths, command),
     }
 }

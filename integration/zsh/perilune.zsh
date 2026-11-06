@@ -17,7 +17,8 @@ fi
 autoload -Uz add-zsh-hook add-zle-hook-widget
 eval "$("$__perilune_peri" init zsh)"
 typeset -g __perilune_status=0 __perilune_started=0 __perilune_duration=0 __perilune_ran=0
-typeset -g __perilune_env_mtime=""
+typeset -g __perilune_env_mtime="" __perilune_command=""
+typeset -ga __perilune_env_keys=()
 zmodload zsh/datetime 2>/dev/null
 zmodload -F zsh/stat b:zstat 2>/dev/null
 
@@ -48,6 +49,10 @@ __perilune_precmd() {
         __perilune_duration=$(( (EPOCHREALTIME - __perilune_started) * 1000 ))
         __perilune_duration=${__perilune_duration%.*}
         __perilune_ran=0
+        if (( __perilune_history )) && [[ "$__perilune_command" != " "* && -n "${__perilune_command// }" ]]; then
+            "$__perilune_peri" history record --status $__perilune_status --duration $__perilune_duration \
+                --cwd "$PWD" -- "$__perilune_command"
+        fi
     else
         __perilune_duration=0
     fi
@@ -60,6 +65,7 @@ __perilune_precmd() {
 __perilune_preexec() {
     __perilune_started=$EPOCHREALTIME
     __perilune_ran=1
+    __perilune_command="$1"
     print -n "\e]133;C;cmdline_url=$(__perilune_urlencode "$1")\e\\"
 }
 
@@ -84,9 +90,23 @@ __perilune_refresh_env() {
     done
 }
 
+__perilune_apply_env() {
+    eval "$("$__perilune_peri" env --shell zsh --applied "${__perilune_env_keys[@]}")"
+}
+
 __perilune_chpwd() {
     ( "$__perilune_peri" dir add -- "$PWD" &>/dev/null & )
+    __perilune_apply_env
 }
+
+zshaddhistory() {
+    (( __perilune_history )) || return 0
+    [[ "$1" == " "* ]] && return 1
+    "$__perilune_peri" history check -- "${1%$'\n'}"
+}
+
+trust() { "$__perilune_peri" trust "$@" && __perilune_apply_env }
+forget-last() { "$__perilune_peri" history forget-last }
 
 z() {
     local target
@@ -130,6 +150,7 @@ add-zsh-hook precmd __perilune_precmd
 add-zsh-hook preexec __perilune_preexec
 add-zsh-hook chpwd __perilune_chpwd
 
+__perilune_apply_env
 session() { "$__perilune_peri" "$@" }
 with-secret() { "$__perilune_peri" with-secret "$@" }
 "$__perilune_peri" doctor --brief

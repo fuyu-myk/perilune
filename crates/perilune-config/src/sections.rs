@@ -513,7 +513,8 @@ impl Default for ClipboardConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, default)]
 pub struct TrustConfig {
-    /// Directories whose contents are trusted without `peri trust allow`, for example your own projects folder.
+    /// Repositories under these directories get full git status without `peri trust allow`.
+    /// Project settings files still need an explicit allow.
     pub trusted_roots: Vec<PathBuf>,
 }
 

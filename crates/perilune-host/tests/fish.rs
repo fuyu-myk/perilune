@@ -53,3 +53,61 @@ fn z_jumps_to_a_recently_visited_directory() {
     terminal.wait_for("target-dir\n");
     terminal.type_line("exit");
 }
+
+#[test]
+fn secrets_stay_out_of_history_and_ordinary_commands_are_kept() {
+    let (root, paths) = sandbox();
+    let Some(id) = start_fish(&paths, root.path()) else {
+        return;
+    };
+    let mut terminal = VirtualTerminal::attach(&paths, id);
+    terminal.wait_for("❯");
+
+    let token = format!("ghp_{}", "a1B2".repeat(9));
+    terminal.type_line(&format!("echo {token} > /dev/null"));
+    terminal.wait_for("kept out of history");
+    terminal.type_line("echo ordinary-command");
+    terminal.wait_for("ordinary-command\n");
+    std::thread::sleep(Duration::from_millis(300));
+    terminal.type_line("session history list --limit 5; echo end-of-(echo history)");
+    let screen = terminal.wait_for("end-of-history\n");
+    assert!(
+        screen.lines().any(|line| line == "echo ordinary-command"),
+        "{screen}"
+    );
+    assert_eq!(
+        screen.matches(&token).count(),
+        1,
+        "only the typed line shows the token:\n{screen}"
+    );
+    terminal.type_line("exit");
+}
+
+#[test]
+fn project_settings_apply_only_after_trust_and_undo_on_leave() {
+    let (root, paths) = sandbox();
+    let project = root.path().join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(
+        project.join(".perilune.toml"),
+        "[env]\nDEMO_GREETING = \"hello there\"\n",
+    )
+    .unwrap();
+    let Some(id) = start_fish(&paths, root.path()) else {
+        return;
+    };
+    let mut terminal = VirtualTerminal::attach(&paths, id);
+    terminal.wait_for("❯");
+
+    terminal.type_line(&format!("cd {}", project.display()));
+    terminal.wait_for("untrusted");
+    terminal.type_line("echo \"greeting=[$DEMO_GREETING]\"");
+    terminal.wait_for("greeting=[]");
+    terminal.type_line("trust allow --yes");
+    terminal.wait_for("Trusted");
+    terminal.type_line("echo \"greeting=[$DEMO_GREETING]\"");
+    terminal.wait_for("greeting=[hello there]");
+    terminal.type_line("cd ..; echo \"after=[$DEMO_GREETING]\"");
+    terminal.wait_for("after=[]");
+    terminal.type_line("exit");
+}

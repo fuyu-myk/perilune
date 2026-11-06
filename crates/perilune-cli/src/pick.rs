@@ -28,6 +28,11 @@ pub enum PickSource {
     },
     /// Running sessions, with a new session first.
     Sessions,
+    /// Commands from the shared history.
+    History {
+        #[arg(long, default_value = "")]
+        query: String,
+    },
 }
 
 pub fn run(paths: &Paths, source: PickSource) -> Result<ExitCode> {
@@ -46,6 +51,7 @@ pub fn run(paths: &Paths, source: PickSource) -> Result<ExitCode> {
             )?
         }
         PickSource::Sessions => pick_session(paths)?,
+        PickSource::History { query } => return crate::history::pick_command(paths, query),
     };
     Ok(match chosen {
         Some(value) => {
