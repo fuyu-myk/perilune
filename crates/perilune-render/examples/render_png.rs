@@ -7,8 +7,8 @@ use std::sync::Arc;
 use iced::widget::shader::{Pipeline, Primitive, Viewport};
 use iced::{Point, Rectangle, Size, wgpu};
 use perilune_render::{
-    CellStyle, CursorFrame, CursorShape, FontSpec, FrameCell, GridFrame, GridPipeline,
-    TerminalPrimitive, Underline,
+    CellStyle, CursorFrame, CursorShape, FontSpec, FrameCell, FrameImage, GridFrame, GridPipeline,
+    ImageSpan, TerminalPrimitive, Underline,
 };
 
 const SCALE: f32 = 2.0;
@@ -125,6 +125,34 @@ fn sample() -> GridFrame {
             text_color: [0x14, 0x15, 0x1f],
             wide: false,
         }),
+        images: vec![gradient_image()],
+    }
+}
+
+/// A gradient in a box of cells, as an image placed by a program would appear.
+fn gradient_image() -> FrameImage {
+    let (width, height) = (160u32, 90u32);
+    let rgba: Vec<u8> = (0..height)
+        .flat_map(|y| (0..width).map(move |x| (x, y)))
+        .flat_map(|(x, y)| [(x * 255 / width) as u8, (y * 255 / height) as u8, 200, 255])
+        .collect();
+    FrameImage {
+        key: 1,
+        width,
+        height,
+        rgba: rgba.into(),
+        columns: 12,
+        rows: 4,
+        stretch: false,
+        spans: (0..4)
+            .map(|row| ImageSpan {
+                row: 3 + row,
+                column: 44,
+                length: 12,
+                image_row: row,
+                image_column: 0,
+            })
+            .collect(),
     }
 }
 

@@ -48,6 +48,15 @@ impl WinSize {
         }
     }
 
+    /// Pixels per cell, or zero when the terminal did not report its pixel size.
+    pub fn cell_pixels(&self) -> (u32, u32) {
+        let per = |pixels: u16, cells: u16| u32::from(pixels.checked_div(cells).unwrap_or(0));
+        (
+            per(self.pixel_width, self.cols),
+            per(self.pixel_height, self.rows),
+        )
+    }
+
     pub fn clamped(self) -> Self {
         Self {
             cols: self.cols.clamp(2, 1000),

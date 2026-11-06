@@ -335,7 +335,9 @@ impl Widget<Message, iced::Theme, iced::Renderer> for TerminalView<'_> {
             opacity: self.opacity,
             search_matches: self.search_matches,
         };
-        let frame = build_frame(self.pane.screen().term(), &options);
+        let screen = self.pane.screen();
+        let frame = build_frame(screen.term(), screen.images(), &options);
+        drop(screen);
         let primitive = TerminalPrimitive {
             id: self.pane.id,
             frame: Arc::new(frame),

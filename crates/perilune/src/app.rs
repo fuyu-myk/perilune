@@ -319,12 +319,25 @@ impl App {
                 bounds,
             } => {
                 let scale = self.scale_of_pane(pane);
+                let cell = crate::workspace::find_window(self.windows.iter(), pane)
+                    .and_then(|(window, _)| self.windows.get(&window))
+                    .map_or_else(
+                        || {
+                            Size::new(
+                                bounds.width / f32::from(columns.max(1)),
+                                bounds.height / f32::from(rows.max(1)),
+                            )
+                        },
+                        |state| state.cell,
+                    );
+                let pixels =
+                    |cells: u16, size: f32| (f32::from(cells) * size * scale).round() as u16;
                 if let Some(pane) = self.panes.get_mut(&pane) {
                     pane.resize(WinSize {
                         cols: columns,
                         rows,
-                        pixel_width: (bounds.width * scale) as u16,
-                        pixel_height: (bounds.height * scale) as u16,
+                        pixel_width: pixels(columns, cell.width),
+                        pixel_height: pixels(rows, cell.height),
                     });
                 }
                 Task::none()

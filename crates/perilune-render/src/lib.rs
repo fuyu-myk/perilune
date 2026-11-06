@@ -3,10 +3,14 @@
 mod atlas;
 mod font;
 mod frame;
+mod images;
 mod pipeline;
 mod primitive;
 
 pub use font::{CellMetrics, FontSpec, cell_metrics};
-pub use frame::{CellStyle, CursorFrame, CursorShape, FrameCell, GridFrame, Srgb, Underline};
+pub use frame::{
+    CellStyle, CursorFrame, CursorShape, FrameCell, FrameImage, GridFrame, ImageSpan, Srgb,
+    Underline,
+};
 pub use pipeline::GridPipeline;
 pub use primitive::TerminalPrimitive;

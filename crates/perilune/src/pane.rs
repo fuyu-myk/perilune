@@ -83,6 +83,7 @@ pub struct Pane {
     pub scroll_remainder: f32,
     pub new_session: bool,
     released: Arc<AtomicBool>,
+    reported_size: Arc<Mutex<WinSize>>,
 }
 
 pub struct StartOptions<'a> {
@@ -106,6 +107,7 @@ impl Pane {
         let marks = Arc::new(Mutex::new(PromptMarks::default()));
         let released = Arc::new(AtomicBool::new(false));
         let new_session = matches!(origin, Origin::New(_));
+        let reported_size = Arc::new(Mutex::new(size));
         let reader = Reader {
             id,
             screen: Arc::clone(&screen),
@@ -113,7 +115,7 @@ impl Pane {
             listener,
             dirty: Arc::clone(&dirty),
             palette: options.palette,
-            size,
+            size: Arc::clone(&reported_size),
             released: Arc::clone(&released),
             sync_timer: Arc::default(),
         };
@@ -135,6 +137,7 @@ impl Pane {
             scroll_remainder: 0.0,
             new_session,
             released,
+            reported_size,
         }
     }
 
@@ -167,8 +170,15 @@ impl Pane {
             return;
         }
         self.size = size;
-        self.screen()
-            .resize(TermSize::new(size.cols.into(), size.rows.into()));
+        *self
+            .reported_size
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = size;
+        let mut screen = self.screen();
+        screen.resize(TermSize::new(size.cols.into(), size.rows.into()));
+        let (cell_width, cell_height) = size.cell_pixels();
+        screen.set_cell_size(cell_width, cell_height);
+        drop(screen);
         if let Some(sender) = &self.sender
             && sender.resize(size).is_err()
         {
@@ -217,7 +227,7 @@ struct Reader {
     listener: PaneListener,
     dirty: Arc<AtomicBool>,
     palette: Arc<RwLock<RenderPalette>>,
-    size: WinSize,
+    size: Arc<Mutex<WinSize>>,
     released: Arc<AtomicBool>,
     sync_timer: Arc<AtomicBool>,
 }
@@ -284,7 +294,7 @@ impl Reader {
         };
         let info = connection.info().clone();
         let (sender, receiver) = connection.attach(AttachRequest {
-            size: self.size,
+            size: self.current_size(),
             env: refreshable_env(),
             replay_scrollback,
         })?;
@@ -358,6 +368,13 @@ impl Reader {
         }
     }
 
+    fn current_size(&self) -> WinSize {
+        *self
+            .size
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
     /// A synchronized update the program never ends still shows once its deadline passes.
     fn flush_sync_at(&self, deadline: Instant) {
         if self.sync_timer.swap(true, Ordering::AcqRel) {
@@ -407,12 +424,16 @@ impl Reader {
                     let [r, g, b] = palette.query(index, screen.term().colors());
                     Some(format(Rgb { r, g, b }))
                 }
-                TermEvent::TextAreaSizeRequest(format) => Some(format(WindowSize {
-                    num_lines: self.size.rows,
-                    num_cols: self.size.cols,
-                    cell_width: 0,
-                    cell_height: 0,
-                })),
+                TermEvent::TextAreaSizeRequest(format) => {
+                    let size = self.current_size();
+                    let (cell_width, cell_height) = size.cell_pixels();
+                    Some(format(WindowSize {
+                        num_lines: size.rows,
+                        num_cols: size.cols,
+                        cell_width: cell_width as u16,
+                        cell_height: cell_height as u16,
+                    }))
+                }
                 TermEvent::Title(title) => {
                     events::send(AppEvent::Title {
                         pane: self.id,

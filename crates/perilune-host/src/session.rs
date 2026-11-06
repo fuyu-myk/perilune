@@ -468,6 +468,8 @@ impl Session {
         }
         self.screen
             .resize(TermSize::new(size.cols.into(), size.rows.into()));
+        let (cell_width, cell_height) = size.cell_pixels();
+        self.screen.set_cell_size(cell_width, cell_height);
     }
 
     fn window_size(&self) -> WindowSize {

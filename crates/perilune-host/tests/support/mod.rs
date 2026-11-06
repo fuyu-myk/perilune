@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use perilune_client::{Connection, SessionSender, SpawnOptions, spawn_host};
 use perilune_config::Paths;
 use perilune_proto::{AttachRequest, HostMessage, SessionId, WinSize};
-use perilune_term::alacritty_terminal::event::{Event, EventListener};
+use perilune_term::alacritty_terminal::event::{Event, EventListener, WindowSize};
 use perilune_term::alacritty_terminal::grid::Dimensions;
 use perilune_term::alacritty_terminal::index::{Column, Line};
 use perilune_term::alacritty_terminal::term::Config;
@@ -19,6 +19,8 @@ use perilune_term::{Screen, TermSize};
 
 pub const COLUMNS: u16 = 100;
 pub const ROWS: u16 = 30;
+pub const CELL_WIDTH: u16 = 10;
+pub const CELL_HEIGHT: u16 = 20;
 const WAIT: Duration = Duration::from_secs(15);
 
 #[derive(Clone, Default)]
@@ -51,7 +53,12 @@ impl Drop for VirtualTerminal {
 impl VirtualTerminal {
     pub fn attach(paths: &Paths, id: SessionId) -> Self {
         let request = AttachRequest {
-            size: WinSize::cells(COLUMNS, ROWS),
+            size: WinSize {
+                cols: COLUMNS,
+                rows: ROWS,
+                pixel_width: COLUMNS * CELL_WIDTH,
+                pixel_height: ROWS * CELL_HEIGHT,
+            },
             env: Vec::new(),
             replay_scrollback: false,
         };
@@ -72,11 +79,12 @@ impl VirtualTerminal {
             kitty_keyboard: true,
             ..Config::default()
         };
-        let screen = Screen::new(
+        let mut screen = Screen::new(
             TermSize::new(COLUMNS.into(), ROWS.into()),
             config,
             replies.clone(),
         );
+        screen.set_cell_size(CELL_WIDTH.into(), CELL_HEIGHT.into());
         Self {
             screen,
             replies,
@@ -100,6 +108,12 @@ impl VirtualTerminal {
             for event in events {
                 let reply = match event {
                     Event::PtyWrite(text) => text,
+                    Event::TextAreaSizeRequest(format) => format(WindowSize {
+                        num_lines: ROWS,
+                        num_cols: COLUMNS,
+                        cell_width: CELL_WIDTH,
+                        cell_height: CELL_HEIGHT,
+                    }),
                     Event::ColorRequest(_, format) => format(Rgb {
                         r: 0x14,
                         g: 0x15,
@@ -140,6 +154,33 @@ impl VirtualTerminal {
             );
             self.pump(Duration::from_millis(50));
         }
+    }
+
+    /// Images the screen holds, with how many cells show each.
+    pub fn images(&self) -> Vec<(u32, usize)> {
+        let term = self.screen.term();
+        self.screen
+            .images()
+            .iter()
+            .map(|(id, _)| {
+                let shown = (0..term.screen_lines() as i32)
+                    .map(|line| {
+                        let row = &term.grid()[Line(line)];
+                        let mut previous = None;
+                        (0..term.columns())
+                            .filter(|column| {
+                                previous = perilune_term::placeholder::read(
+                                    &row[Column(*column)],
+                                    previous,
+                                );
+                                previous.is_some_and(|slot| slot.image == id)
+                            })
+                            .count()
+                    })
+                    .sum();
+                (id, shown)
+            })
+            .collect()
     }
 
     pub fn send(&mut self, bytes: &[u8]) {

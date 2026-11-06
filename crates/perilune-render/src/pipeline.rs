@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::ops::Range;
 
 use bytemuck::{Pod, Zeroable};
 use iced::Rectangle;
@@ -8,6 +9,7 @@ use iced::widget::shader::{self, Viewport};
 use crate::atlas::{ATLAS_SIZE, Atlas};
 use crate::font::{CellMetrics, Rasterizer};
 use crate::frame::{CursorShape, FrameCell, GridFrame, Srgb, Underline};
+use crate::images::{ImageCache, quads};
 use crate::primitive::TerminalPrimitive;
 
 const KIND_RECT: u32 = 0;
@@ -56,6 +58,9 @@ struct PaneGpu {
     globals: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
     unused_trims: u32,
+    /// Instances after the grid's, drawn with each image's own texture.
+    image_draws: Vec<(u64, Range<u32>)>,
+    image_groups: HashMap<u64, wgpu::BindGroup>,
 }
 
 pub struct GridPipeline {
@@ -71,6 +76,7 @@ pub struct GridPipeline {
     rasterizer: Rasterizer,
     to_linear: Option<[f32; 256]>,
     panes: HashMap<u64, PaneGpu>,
+    images: ImageCache,
     scratch: Vec<Instance>,
 }
 
@@ -187,6 +193,7 @@ impl shader::Pipeline for GridPipeline {
             rasterizer: Rasterizer::default(),
             to_linear: srgb.then(linear_table),
             panes: HashMap::new(),
+            images: ImageCache::new(device, srgb),
             scratch: Vec::new(),
         }
     }
@@ -197,8 +204,10 @@ impl shader::Pipeline for GridPipeline {
             self.atlas.clear();
             self.glyphs.clear();
         }
+        let dropped = self.images.trim();
         for pane in self.panes.values_mut() {
             pane.unused_trims += 1;
+            pane.image_groups.retain(|key, _| !dropped.contains(key));
         }
         self.panes
             .retain(|_, pane| pane.unused_trims < UNUSED_TRIMS_BEFORE_DROP);
@@ -231,9 +240,62 @@ impl GridPipeline {
         let mut instances = std::mem::take(&mut self.scratch);
         instances.clear();
         self.build(&mut instances, &primitive.frame, metrics, scale, target);
+        let pad = (primitive.frame.padding * scale).round();
+        let mut image_draws = Vec::new();
+        for image in &primitive.frame.images {
+            self.images.ensure(device, queue, image);
+            let start = instances.len() as u32;
+            instances.extend(quads(image, (metrics.width, metrics.height), pad).map(
+                |(rect, uv)| Instance {
+                    rect,
+                    uv,
+                    color: [1.0; 4],
+                    kind: KIND_COLOR,
+                },
+            ));
+            let end = instances.len() as u32;
+            if end > start {
+                image_draws.push((image.key, start..end));
+            }
+        }
         self.upload_atlas(queue);
         self.upload_pane(device, queue, primitive.id, &instances, target);
+        self.bind_images(device, primitive.id, image_draws);
         self.scratch = instances;
+    }
+
+    fn bind_images(&mut self, device: &wgpu::Device, id: u64, draws: Vec<(u64, Range<u32>)>) {
+        let Some(pane) = self.panes.get_mut(&id) else {
+            return;
+        };
+        for (key, _) in &draws {
+            if pane.image_groups.contains_key(key) {
+                continue;
+            }
+            let Some(view) = self.images.view(*key) else {
+                continue;
+            };
+            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("perilune image"),
+                layout: &self.bind_group_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: pane.globals.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::Sampler(self.images.sampler()),
+                    },
+                ],
+            });
+            pane.image_groups.insert(*key, group);
+        }
+        pane.image_draws = draws;
     }
 
     pub(crate) fn draw(&self, id: u64, pass: &mut wgpu::RenderPass<'_>) {
@@ -246,7 +308,17 @@ impl GridPipeline {
         pass.set_pipeline(&self.render_pipeline);
         pass.set_bind_group(0, &pane.bind_group, &[]);
         pass.set_vertex_buffer(0, pane.instances.slice(..));
-        pass.draw(0..4, 0..pane.count);
+        let grid_end = pane
+            .image_draws
+            .first()
+            .map_or(pane.count, |(_, range)| range.start);
+        pass.draw(0..4, 0..grid_end);
+        for (key, range) in &pane.image_draws {
+            if let Some(group) = pane.image_groups.get(key) {
+                pass.set_bind_group(0, group, &[]);
+                pass.draw(0..4, range.clone());
+            }
+        }
     }
 
     fn color(&self, rgb: Srgb, alpha: f32) -> [f32; 4] {
@@ -601,6 +673,8 @@ impl GridPipeline {
             globals,
             bind_group,
             unused_trims: 0,
+            image_draws: Vec::new(),
+            image_groups: HashMap::new(),
         }
     }
 }

@@ -3,6 +3,7 @@
 
 mod capture;
 mod filter;
+mod graphics;
 mod markers;
 mod snapshot;
 
@@ -11,11 +12,13 @@ use std::time::Instant;
 pub use alacritty_terminal;
 pub use capture::OutputCapture;
 pub use filter::ClipboardReadFilter;
+pub use graphics::placeholder;
+pub use graphics::{ImageData, ImageStore, StoredImage};
 pub use markers::{Marker, MarkerScanner};
 pub use snapshot::{SnapshotOptions, snapshot};
 
 use alacritty_terminal::Term;
-use alacritty_terminal::event::EventListener;
+use alacritty_terminal::event::{Event, EventListener};
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::term::Config;
@@ -66,16 +69,31 @@ pub struct Screen<L: EventListener> {
     parser: Processor<StdSyncHandler>,
     markers: MarkerScanner,
     prompt: Option<Prompt>,
+    extractor: graphics::Extractor,
+    graphics: graphics::Graphics,
+    listener: L,
 }
 
-impl<L: EventListener> Screen<L> {
+impl<L: EventListener + Clone> Screen<L> {
     pub fn new(size: TermSize, config: Config, listener: L) -> Self {
         Self {
-            term: Term::new(config, &size, listener),
+            term: Term::new(config, &size, listener.clone()),
             parser: Processor::new(),
             markers: MarkerScanner::default(),
             prompt: None,
+            extractor: graphics::Extractor::default(),
+            graphics: graphics::Graphics::default(),
+            listener,
         }
+    }
+
+    pub fn images(&self) -> &ImageStore {
+        &self.graphics.store
+    }
+
+    /// Pixels per cell, which turn an image's size into the cells it covers.
+    pub fn set_cell_size(&mut self, width: u32, height: u32) {
+        self.graphics.set_cell_size(width, height);
     }
 
     /// Feeds output in segments that each end at a marker (the last segment may
@@ -84,6 +102,60 @@ impl<L: EventListener> Screen<L> {
         &mut self,
         bytes: &[u8],
         mut on_segment: impl FnMut(&mut Term<L>, &[u8], Option<&Marker>),
+    ) {
+        let (data, pieces) = self.extractor.split(bytes);
+        for piece in pieces {
+            match piece {
+                graphics::Piece::Text(range) => self.feed_text(&data[range], &mut on_segment),
+                graphics::Piece::Kitty(body) => {
+                    let outcome = self.graphics.kitty(&body, self.room());
+                    self.apply(outcome);
+                }
+                graphics::Piece::Iterm(body) => {
+                    let outcome = self.graphics.iterm(&body, self.room());
+                    self.apply(outcome);
+                }
+                graphics::Piece::CellSizeQuery => {
+                    if let Some((width, height)) = self.graphics.known_cell_size() {
+                        let reply = format!("\x1b[6;{height};{width}t");
+                        self.listener.send_event(Event::PtyWrite(reply));
+                    }
+                }
+            }
+        }
+    }
+
+    fn room(&self) -> graphics::Room {
+        graphics::Room {
+            column: self.term.grid().cursor.point.column.0,
+            columns: self.term.columns(),
+            lines: self.term.screen_lines(),
+        }
+    }
+
+    /// Answers the program and writes the placeholders that show a placed image.
+    fn apply(&mut self, outcome: graphics::Outcome) {
+        if let Some(reply) = outcome.reply {
+            self.listener.send_event(Event::PtyWrite(reply));
+        }
+        let Some(place) = outcome.place else {
+            return;
+        };
+        let foreground = sgr_foreground(self.term.grid().cursor.template.fg);
+        let start = self.term.grid().cursor.point.column.0;
+        let cells =
+            graphics::placeholder::draw(place.image, place.columns, place.rows, start, &foreground);
+        if place.keep_cursor {
+            self.advance(format!("\x1b7{cells}\x1b8").as_bytes());
+        } else {
+            self.advance(cells.as_bytes());
+        }
+    }
+
+    fn feed_text(
+        &mut self,
+        bytes: &[u8],
+        on_segment: &mut impl FnMut(&mut Term<L>, &[u8], Option<&Marker>),
     ) {
         let mut start = 0;
         for (end, marker) in self.markers.scan(bytes) {
@@ -207,8 +279,23 @@ impl<L: EventListener> Screen<L> {
         &mut self.term
     }
 
+    /// Images still on screen are sent ahead of the grid, so their placeholders draw.
     pub fn snapshot(&mut self, options: SnapshotOptions) -> Vec<u8> {
-        snapshot(&mut self.term, options)
+        let mut out = graphics::transmissions(&self.graphics.store, &self.term);
+        out.extend(snapshot(&mut self.term, options));
+        out
+    }
+}
+
+/// The SGR parameters that restore a foreground colour.
+fn sgr_foreground(color: alacritty_terminal::vte::ansi::Color) -> String {
+    use alacritty_terminal::vte::ansi::{Color, NamedColor};
+    match color {
+        Color::Spec(rgb) => format!("38;2;{};{};{}", rgb.r, rgb.g, rgb.b),
+        Color::Indexed(index) => format!("38;5;{index}"),
+        Color::Named(named) if (named as usize) < 8 => format!("{}", 30 + named as usize),
+        Color::Named(named) if (named as usize) < 16 => format!("{}", 82 + named as usize),
+        Color::Named(NamedColor::Foreground) | Color::Named(_) => "39".to_owned(),
     }
 }
 
@@ -227,18 +314,29 @@ pub fn is_bidi_control(c: char) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use alacritty_terminal::event::VoidListener;
     use alacritty_terminal::index::{Column, Line};
     use alacritty_terminal::term::TermMode;
     use alacritty_terminal::term::cell::Flags;
 
     use super::*;
 
+    /// Collects what the screen would write back to the program.
+    #[derive(Clone, Default)]
+    struct VoidListener(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+
+    impl EventListener for VoidListener {
+        fn send_event(&self, event: Event) {
+            if let Event::PtyWrite(text) = event {
+                self.0.lock().unwrap().push(text);
+            }
+        }
+    }
+
     fn screen(columns: usize, lines: usize) -> Screen<VoidListener> {
         Screen::new(
             TermSize::new(columns, lines),
             Config::default(),
-            VoidListener,
+            VoidListener::default(),
         )
     }
 
@@ -256,6 +354,102 @@ mod tests {
                     .to_owned()
             })
             .collect()
+    }
+
+    fn kitty_png(width: u32, height: u32) -> Vec<u8> {
+        use base64::Engine as _;
+        let png = graphics::encode_test_png(width, height);
+        let data = base64::engine::general_purpose::STANDARD.encode(png);
+        format!("\x1b_Ga=T,f=100;{data}\x1b\\").into_bytes()
+    }
+
+    fn placeholder_slots(screen: &Screen<VoidListener>) -> Vec<placeholder::Slot> {
+        let grid = screen.term().grid();
+        let mut slots = Vec::new();
+        for line in 0..grid.screen_lines() as i32 {
+            let mut previous = None;
+            for column in 0..grid.columns() {
+                previous = placeholder::read(&grid[Line(line)][Column(column)], previous);
+                slots.extend(previous);
+            }
+        }
+        slots
+    }
+
+    #[test]
+    fn placed_images_become_placeholder_cells_and_text_continues_after_them() {
+        let mut screen = screen(20, 6);
+        screen.set_cell_size(10, 20);
+        screen.feed(b"> ", |_, _, _| {});
+        screen.feed(&kitty_png(30, 40), |_, _, _| {});
+        screen.feed(b"after", |_, _, _| {});
+        let slots = placeholder_slots(&screen);
+        assert_eq!(slots.len(), 6, "3 columns by 2 rows");
+        assert_eq!((slots[5].row, slots[5].column), (1, 2));
+        let text = text_of(&screen);
+        assert!(text[1].ends_with("after"), "{text:?}");
+        assert!(screen.images().get(slots[0].image).is_some());
+    }
+
+    /// The pattern ratatui-image uses: a virtual placement, then one marked placeholder
+    /// per row followed by bare ones, with the id's high byte only on the first.
+    #[test]
+    fn virtual_placements_draw_where_the_program_puts_placeholders() {
+        let mut screen = screen(20, 4);
+        screen.set_cell_size(10, 20);
+        let id: u32 = 0x3700_0009;
+        let white = "/////////////////////w==";
+        let transmit = format!("\x1b_Gq=2,i={id},a=T,U=1,f=32,t=d,s=2,v=2;{white}\x1b\\");
+        screen.feed(transmit.as_bytes(), |_, _, _| {});
+        let marks: String = [0, 0, 0x37]
+            .map(|index| placeholder::diacritic(index).unwrap())
+            .iter()
+            .collect();
+        let row = format!(
+            "\x1b[38;2;0;0;9m{}{marks}{}\x1b[39m",
+            placeholder::PLACEHOLDER,
+            placeholder::PLACEHOLDER.to_string().repeat(3)
+        );
+        screen.feed(row.as_bytes(), |_, _, _| {});
+        let slots = placeholder_slots(&screen);
+        assert_eq!(slots.len(), 4);
+        assert!(slots.iter().all(|slot| slot.image == id));
+        assert_eq!(slots[3].column, 3);
+        assert!(screen.images().get(id).is_some());
+    }
+
+    #[test]
+    fn cell_size_queries_are_answered_once_the_size_is_known() {
+        let listener = VoidListener::default();
+        let mut screen = Screen::new(TermSize::new(20, 4), Config::default(), listener.clone());
+        screen.feed(b"\x1b[16t", |_, _, _| {});
+        assert!(listener.0.lock().unwrap().is_empty());
+        screen.set_cell_size(9, 18);
+        screen.feed(b"\x1b[16t", |_, _, _| {});
+        assert_eq!(*listener.0.lock().unwrap(), ["\x1b[6;18;9t"]);
+    }
+
+    #[test]
+    fn graphics_queries_are_answered_through_the_listener() {
+        let listener = VoidListener::default();
+        let mut screen = Screen::new(TermSize::new(20, 4), Config::default(), listener.clone());
+        screen.feed(b"\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\", |_, _, _| {});
+        assert_eq!(*listener.0.lock().unwrap(), ["\x1b_Gi=31;OK\x1b\\"]);
+    }
+
+    #[test]
+    fn snapshots_carry_the_images_their_placeholders_show() {
+        let mut original = screen(20, 6);
+        original.set_cell_size(10, 20);
+        original.feed(&kitty_png(30, 40), |_, _, _| {});
+        let copy = round_trip(&mut original, SnapshotOptions { scrollback: false });
+        let slots = placeholder_slots(&copy);
+        assert_eq!(slots.len(), 6);
+        let image = copy
+            .images()
+            .get(slots[0].image)
+            .expect("the image came along");
+        assert_eq!((image.data.width, image.columns, image.rows), (30, 3, 2));
     }
 
     /// Draws a two-line prompt the way fish does, with the clock padded to the right edge.
@@ -305,7 +499,7 @@ mod tests {
     ) -> Screen<VoidListener> {
         let bytes = original.snapshot(options);
         let size = TermSize::new(original.term().columns(), original.term().screen_lines());
-        let mut copy = Screen::new(size, Config::default(), VoidListener);
+        let mut copy = Screen::new(size, Config::default(), VoidListener::default());
         copy.feed(&bytes, |_, _, _| {});
         copy
     }

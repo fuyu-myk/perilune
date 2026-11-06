@@ -1,6 +1,12 @@
 //! Turns the visible part of a terminal into a renderer frame.
 
-use perilune_render::{CellStyle, CursorFrame, CursorShape, FrameCell, GridFrame, Srgb, Underline};
+use std::collections::BTreeMap;
+
+use perilune_render::{
+    CellStyle, CursorFrame, CursorShape, FrameCell, FrameImage, GridFrame, ImageSpan, Srgb,
+    Underline,
+};
+use perilune_term::ImageStore;
 use perilune_term::alacritty_terminal::Term;
 use perilune_term::alacritty_terminal::event::EventListener;
 use perilune_term::alacritty_terminal::grid::Dimensions;
@@ -9,6 +15,7 @@ use perilune_term::alacritty_terminal::term::cell::{Cell, Flags};
 use perilune_term::alacritty_terminal::vte::ansi::{
     Color, CursorShape as TermCursorShape, NamedColor,
 };
+use perilune_term::placeholder::{self, Slot};
 
 use crate::colors::{RenderPalette, dim};
 
@@ -21,15 +28,23 @@ pub struct FrameOptions<'a> {
     pub search_matches: &'a [(Point, Point)],
 }
 
-pub fn build_frame<L: EventListener>(term: &Term<L>, options: &FrameOptions<'_>) -> GridFrame {
+pub fn build_frame<L: EventListener>(
+    term: &Term<L>,
+    images: &ImageStore,
+    options: &FrameOptions<'_>,
+) -> GridFrame {
     let content = term.renderable_content();
     let palette = options.palette;
     let offset = content.display_offset as i32;
     let selection = content.selection;
     let mut cells = Vec::with_capacity(term.columns() * term.screen_lines() / 2);
+    let mut spans = ImageSpans::default();
 
     for indexed in content.display_iter {
         let cell = &indexed.cell;
+        if spans.add(indexed.point.line.0 + offset, indexed.point.column.0, cell) {
+            continue;
+        }
         if cell
             .flags
             .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
@@ -74,6 +89,70 @@ pub fn build_frame<L: EventListener>(term: &Term<L>, options: &FrameOptions<'_>)
         padding: options.padding,
         cursor: cursor_frame(term, &content.cursor, offset, options, content.colors),
         cells,
+        images: spans.into_images(images),
+    }
+}
+
+/// Runs of placeholder cells, grouped by the image they show.
+#[derive(Default)]
+struct ImageSpans {
+    previous: Option<(i32, usize, Slot)>,
+    by_image: BTreeMap<u32, Vec<ImageSpan>>,
+}
+
+impl ImageSpans {
+    /// Records the cell when it is a placeholder; such cells draw no text.
+    fn add(&mut self, row: i32, column: usize, cell: &Cell) -> bool {
+        let follows = self
+            .previous
+            .filter(|(line, last, _)| *line == row && last + 1 == column)
+            .map(|(_, _, slot)| slot);
+        let Some(slot) = placeholder::read(cell, follows) else {
+            self.previous = None;
+            return false;
+        };
+        self.previous = Some((row, column, slot));
+        let (Ok(row), Ok(column)) = (u16::try_from(row), u16::try_from(column)) else {
+            return true;
+        };
+        let runs = self.by_image.entry(slot.image).or_default();
+        match runs.last_mut() {
+            Some(run)
+                if run.row == row
+                    && run.column + run.length == column
+                    && run.image_row == slot.row
+                    && run.image_column + run.length == slot.column =>
+            {
+                run.length += 1;
+            }
+            _ => runs.push(ImageSpan {
+                row,
+                column,
+                length: 1,
+                image_row: slot.row,
+                image_column: slot.column,
+            }),
+        }
+        true
+    }
+
+    fn into_images(self, store: &ImageStore) -> Vec<FrameImage> {
+        self.by_image
+            .into_iter()
+            .filter_map(|(id, spans)| {
+                let stored = store.get(id)?;
+                Some(FrameImage {
+                    key: stored.data.key,
+                    width: stored.data.width,
+                    height: stored.data.height,
+                    rgba: stored.data.rgba.clone(),
+                    columns: stored.columns,
+                    rows: stored.rows,
+                    stretch: stored.stretch,
+                    spans,
+                })
+            })
+            .collect()
     }
 }
 
@@ -172,15 +251,19 @@ fn cursor_frame<L>(
 
 #[cfg(test)]
 mod tests {
+    use crate::pane::PaneListener;
     use perilune_config::Theme;
-    use perilune_term::alacritty_terminal::event::VoidListener;
     use perilune_term::alacritty_terminal::term::Config;
     use perilune_term::{Screen, TermSize};
 
     use super::*;
 
     fn frame_for(bytes: &[u8]) -> GridFrame {
-        let mut screen = Screen::new(TermSize::new(10, 3), Config::default(), VoidListener);
+        let mut screen = Screen::new(
+            TermSize::new(10, 3),
+            Config::default(),
+            PaneListener::default(),
+        );
         screen.feed(bytes, |_, _, _| {});
         let palette = RenderPalette::from_theme(&Theme::default_dark());
         let options = FrameOptions {
@@ -191,7 +274,7 @@ mod tests {
             opacity: 1.0,
             search_matches: &[],
         };
-        build_frame(screen.term(), &options)
+        build_frame(screen.term(), screen.images(), &options)
     }
 
     #[test]

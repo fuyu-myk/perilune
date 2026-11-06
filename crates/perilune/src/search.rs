@@ -167,7 +167,7 @@ pub fn bar<'a>(app: &'a App, window: window::Id, state: &'a SearchState) -> Elem
 
 #[cfg(test)]
 mod tests {
-    use perilune_term::alacritty_terminal::event::VoidListener;
+    use crate::pane::PaneListener;
     use perilune_term::alacritty_terminal::term::Config;
     use perilune_term::{Screen, TermSize};
 
@@ -180,7 +180,11 @@ mod tests {
 
     #[test]
     fn search_walks_from_newest_to_oldest_and_stops() {
-        let mut screen = Screen::new(TermSize::new(20, 3), Config::default(), VoidListener);
+        let mut screen = Screen::new(
+            TermSize::new(20, 3),
+            Config::default(),
+            PaneListener::default(),
+        );
         screen.feed(b"error one\r\nok\r\nerror two\r\nok\r\nok", |_, _, _| {});
         let term = screen.term();
         let newest = find(term, "error", None, true).unwrap();

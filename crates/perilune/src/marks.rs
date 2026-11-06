@@ -105,14 +105,18 @@ impl PromptMarks {
 
 #[cfg(test)]
 mod tests {
-    use perilune_term::alacritty_terminal::event::VoidListener;
+    use crate::pane::PaneListener;
     use perilune_term::alacritty_terminal::term::Config;
     use perilune_term::{Marker, Screen, TermSize};
 
     use super::*;
 
-    fn session(marks: &mut PromptMarks, commands: usize) -> Screen<VoidListener> {
-        let mut screen = Screen::new(TermSize::new(20, 4), Config::default(), VoidListener);
+    fn session(marks: &mut PromptMarks, commands: usize) -> Screen<PaneListener> {
+        let mut screen = Screen::new(
+            TermSize::new(20, 4),
+            Config::default(),
+            PaneListener::default(),
+        );
         for index in 0..commands {
             let chunk = format!(
                 "\x1b]133;A\x07$ cmd{index}\x1b]133;B\x07\r\nout{index}\r\nmore{index}\r\n"
@@ -126,7 +130,7 @@ mod tests {
         screen
     }
 
-    fn top_row(screen: &Screen<VoidListener>) -> String {
+    fn top_row(screen: &Screen<PaneListener>) -> String {
         let term = screen.term();
         let line = -(term.grid().display_offset() as i32);
         (0..term.columns())
@@ -157,7 +161,7 @@ mod tests {
                 scrolling_history: 6,
                 ..Config::default()
             },
-            VoidListener,
+            PaneListener::default(),
         );
         for index in 0..6 {
             let chunk = format!("\x1b]133;A\x07$ cmd{index}\x1b]133;B\x07\r\nout{index}\r\n");
