@@ -70,7 +70,8 @@ fn is_shell(program: &OsStr, name: &str) -> bool {
 }
 
 fn sibling_binary(name: &str) -> Option<PathBuf> {
-    let candidate = std::env::current_exe().ok()?.parent()?.join(name);
+    let exe = std::fs::canonicalize(std::env::current_exe().ok()?).ok()?;
+    let candidate = exe.parent()?.join(name);
     candidate.is_file().then_some(candidate)
 }
 

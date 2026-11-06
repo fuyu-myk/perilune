@@ -164,10 +164,7 @@ fn check_sessions(report: &mut Report, paths: &Paths) {
 }
 
 fn check_binaries(report: &mut Report) {
-    let host = std::env::current_exe()
-        .ok()
-        .and_then(|exe| exe.parent().map(|dir| dir.join("perilune-host")));
-    match host.filter(|path| path.is_file()) {
+    match perilune_client::sibling_binary("perilune-host") {
         Some(path) => report.add(Level::Ok, format!("session host found: {}", path.display())),
         None => report.add(
             Level::Warn,

@@ -18,6 +18,12 @@ cargo build --release
 
 This builds three binaries in `target/release`: `perilune` (the app), `peri` (the CLI) and `perilune-host` (started by the other two, never by hand). Keep them in the same directory. On macOS, `scripts/bundle-macos.sh` assembles `Perilune.app`.
 
+To run `peri` from any shell, symlink it into a directory on your PATH that you own; `/usr/local/bin` belongs to root on macOS.
+
+```bash
+ln -sf "$PWD/target/release/peri" ~/.local/bin/peri
+```
+
 ## Sessions
 
 | Command | What it does |

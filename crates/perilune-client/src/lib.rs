@@ -15,7 +15,7 @@ use perilune_proto::{
 };
 
 pub use discovery::{SessionEntry, list_sessions, live_sessions, prune_stale};
-pub use spawn::{SpawnOptions, default_shell, spawn_host};
+pub use spawn::{SpawnOptions, default_shell, sibling_binary, spawn_host};
 
 const QUERY_TIMEOUT: Duration = Duration::from_secs(3);
 

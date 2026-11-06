@@ -140,11 +140,17 @@ fn host_binary() -> Option<PathBuf> {
     if let Some(explicit) = std::env::var_os("PERILUNE_HOST_BIN") {
         return Some(explicit.into());
     }
-    std::env::current_exe()
-        .ok()
-        .and_then(|exe| exe.parent().map(|dir| dir.join("perilune-host")))
-        .filter(|path| path.is_file())
-        .or_else(|| find_in_path("perilune-host"))
+    sibling_binary("perilune-host").or_else(|| find_in_path("perilune-host"))
+}
+
+/// A binary installed beside this one. A symlink to `peri` resolves to the real install first.
+pub fn sibling_binary(name: &str) -> Option<PathBuf> {
+    sibling_of(&std::env::current_exe().ok()?, name)
+}
+
+fn sibling_of(exe: &Path, name: &str) -> Option<PathBuf> {
+    let candidate = std::fs::canonicalize(exe).ok()?.parent()?.join(name);
+    candidate.is_file().then_some(candidate)
 }
 
 fn find_in_path(name: &str) -> Option<PathBuf> {
@@ -159,4 +165,26 @@ fn is_executable(path: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     path.metadata()
         .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+}
+
+#[cfg(test)]
+mod sibling_tests {
+    use super::*;
+
+    #[test]
+    fn siblings_are_found_beside_the_real_binary_behind_a_symlink() {
+        let dir = tempfile::tempdir().unwrap();
+        let install = dir.path().join("install");
+        let bin = dir.path().join("bin");
+        std::fs::create_dir_all(&install).unwrap();
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(install.join("peri"), "").unwrap();
+        std::fs::write(install.join("perilune-host"), "").unwrap();
+        std::os::unix::fs::symlink(install.join("peri"), bin.join("peri")).unwrap();
+
+        let found = sibling_of(&bin.join("peri"), "perilune-host").unwrap();
+        let expected = std::fs::canonicalize(install.join("perilune-host")).unwrap();
+        assert_eq!(found, expected);
+        assert_eq!(sibling_of(&bin.join("peri"), "missing"), None);
+    }
 }
