@@ -37,6 +37,13 @@ pub enum HistoryCommand {
     ForgetLast,
     /// Pick a command and delete every copy of it.
     Delete,
+    /// Import another shell's history, keeping secrets out.
+    Import {
+        #[arg(value_enum)]
+        shell: crate::import::Source,
+        /// The history file; defaults to the shell's usual location.
+        file: Option<PathBuf>,
+    },
 }
 
 pub fn run(paths: &Paths, command: HistoryCommand) -> Result<ExitCode> {
@@ -68,6 +75,7 @@ pub fn run(paths: &Paths, command: HistoryCommand) -> Result<ExitCode> {
                 None => bail!("there is nothing to forget"),
             }
         }
+        HistoryCommand::Import { shell, file } => return crate::import::run(paths, shell, file),
         HistoryCommand::Delete => {
             let store = HistoryStore::open_in(paths)?;
             let Some(choice) = pick_entry(&store, String::new())? else {

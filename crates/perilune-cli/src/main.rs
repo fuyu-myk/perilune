@@ -6,6 +6,7 @@ mod config_cmd;
 mod dirs;
 mod doctor;
 mod history;
+mod import;
 mod pick;
 mod plugin_cmd;
 mod project_env;
