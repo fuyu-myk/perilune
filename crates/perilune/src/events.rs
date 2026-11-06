@@ -1,0 +1,109 @@
+//! Events from background threads (pane readers, config watcher) into the app.
+
+use std::fmt;
+use std::sync::{Mutex, OnceLock};
+
+use iced::Subscription;
+use iced::futures::stream::{self, Stream};
+use perilune_client::SessionSender;
+use perilune_config::Config;
+use perilune_proto::{CommandRecord, ExitStatus, SessionInfo};
+use tokio::sync::mpsc;
+
+use crate::pane::PaneId;
+
+#[derive(Clone)]
+pub enum AppEvent {
+    Connected {
+        pane: PaneId,
+        sender: SessionSender,
+        info: Box<SessionInfo>,
+    },
+    Failed {
+        pane: PaneId,
+        error: String,
+    },
+    Dirty(PaneId),
+    Title {
+        pane: PaneId,
+        title: Option<String>,
+    },
+    WorkingDirectory {
+        pane: PaneId,
+        path: String,
+    },
+    ClipboardWrite {
+        pane: PaneId,
+        text: String,
+    },
+    Bell(PaneId),
+    CommandFinished {
+        pane: PaneId,
+        record: CommandRecord,
+    },
+    Exited {
+        pane: PaneId,
+        status: ExitStatus,
+    },
+    AttachedElsewhere(PaneId),
+    Disconnected(PaneId),
+    ConfigChanged(Result<Box<Config>, String>),
+}
+
+impl fmt::Debug for AppEvent {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Connected { pane, info, .. } => write!(f, "Connected({pane}, {})", info.id),
+            Self::Failed { pane, error } => write!(f, "Failed({pane}, {error})"),
+            Self::Dirty(pane) => write!(f, "Dirty({pane})"),
+            Self::Title { pane, .. } => write!(f, "Title({pane})"),
+            Self::WorkingDirectory { pane, .. } => write!(f, "WorkingDirectory({pane})"),
+            Self::ClipboardWrite { pane, .. } => write!(f, "ClipboardWrite({pane})"),
+            Self::Bell(pane) => write!(f, "Bell({pane})"),
+            Self::CommandFinished { pane, .. } => write!(f, "CommandFinished({pane})"),
+            Self::Exited { pane, status } => write!(f, "Exited({pane}, {status:?})"),
+            Self::AttachedElsewhere(pane) => write!(f, "AttachedElsewhere({pane})"),
+            Self::Disconnected(pane) => write!(f, "Disconnected({pane})"),
+            Self::ConfigChanged(result) => write!(f, "ConfigChanged(ok: {})", result.is_ok()),
+        }
+    }
+}
+
+struct Channel {
+    sender: mpsc::UnboundedSender<AppEvent>,
+    receiver: Mutex<Option<mpsc::UnboundedReceiver<AppEvent>>>,
+}
+
+fn channel() -> &'static Channel {
+    static CHANNEL: OnceLock<Channel> = OnceLock::new();
+    CHANNEL.get_or_init(|| {
+        let (sender, receiver) = mpsc::unbounded_channel();
+        Channel {
+            sender,
+            receiver: Mutex::new(Some(receiver)),
+        }
+    })
+}
+
+pub fn send(event: AppEvent) {
+    if channel().sender.send(event).is_err() {
+        eprintln!("perilune: the app stopped listening for events");
+    }
+}
+
+pub fn subscription() -> Subscription<AppEvent> {
+    Subscription::run(event_stream)
+}
+
+fn event_stream() -> impl Stream<Item = AppEvent> {
+    let receiver = channel()
+        .receiver
+        .lock()
+        .ok()
+        .and_then(|mut slot| slot.take());
+    stream::unfold(receiver, |receiver| async move {
+        let mut receiver = receiver?;
+        let event = receiver.recv().await?;
+        Some((event, Some(receiver)))
+    })
+}

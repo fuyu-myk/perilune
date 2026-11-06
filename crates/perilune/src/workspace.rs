@@ -1,0 +1,212 @@
+//! Windows, their tabs and the split layout inside each tab.
+
+use iced::widget::pane_grid::{self, Axis, Direction};
+use iced::{Size, window};
+
+use crate::pane::PaneId;
+
+pub struct Tab {
+    pub grid: pane_grid::State<PaneId>,
+    pub focus: pane_grid::Pane,
+}
+
+impl Tab {
+    pub fn new(pane: PaneId) -> Self {
+        let (grid, focus) = pane_grid::State::new(pane);
+        Self { grid, focus }
+    }
+
+    pub fn from_configuration(configuration: pane_grid::Configuration<PaneId>) -> Option<Self> {
+        let grid = pane_grid::State::with_configuration(configuration);
+        let focus = *grid.iter().next()?.0;
+        Some(Self { grid, focus })
+    }
+
+    pub fn focused_pane(&self) -> Option<PaneId> {
+        self.grid.get(self.focus).copied()
+    }
+
+    pub fn panes(&self) -> impl Iterator<Item = PaneId> + '_ {
+        self.grid.iter().map(|(_, id)| *id)
+    }
+
+    pub fn split(&mut self, axis: Axis, pane: PaneId) -> Option<pane_grid::Pane> {
+        let (created, _) = self.grid.split(axis, self.focus, pane)?;
+        self.grid.restore();
+        self.focus = created;
+        Some(created)
+    }
+
+    /// Removes a pane; returns false when it was the last one and the tab should close.
+    pub fn remove(&mut self, pane: PaneId) -> bool {
+        let Some(handle) = self.handle_of(pane) else {
+            return true;
+        };
+        if self.grid.len() == 1 {
+            return false;
+        }
+        if let Some((_, sibling)) = self.grid.close(handle)
+            && self.focus == handle
+        {
+            self.focus = sibling;
+        }
+        true
+    }
+
+    pub fn handle_of(&self, pane: PaneId) -> Option<pane_grid::Pane> {
+        self.grid
+            .iter()
+            .find(|(_, id)| **id == pane)
+            .map(|(handle, _)| *handle)
+    }
+
+    pub fn focus_towards(&mut self, direction: Direction) {
+        if let Some(next) = self.grid.adjacent(self.focus, direction) {
+            self.focus = next;
+        }
+    }
+
+    pub fn toggle_zoom(&mut self) {
+        if self.grid.maximized().is_some() {
+            self.grid.restore();
+        } else if self.grid.len() > 1 {
+            self.grid.maximize(self.focus);
+        }
+    }
+}
+
+pub struct WindowState {
+    pub tabs: Vec<Tab>,
+    pub active: usize,
+    pub scale: f32,
+    pub focused: bool,
+    pub size: Size,
+    pub cell: Size,
+}
+
+impl WindowState {
+    pub fn new() -> Self {
+        Self {
+            tabs: Vec::new(),
+            active: 0,
+            scale: 1.0,
+            focused: true,
+            size: Size::new(960.0, 640.0),
+            cell: Size::new(8.0, 16.0),
+        }
+    }
+
+    pub fn active_tab(&self) -> Option<&Tab> {
+        self.tabs.get(self.active)
+    }
+
+    pub fn active_tab_mut(&mut self) -> Option<&mut Tab> {
+        self.tabs.get_mut(self.active)
+    }
+
+    pub fn focused_pane(&self) -> Option<PaneId> {
+        self.active_tab().and_then(Tab::focused_pane)
+    }
+
+    pub fn panes(&self) -> impl Iterator<Item = PaneId> + '_ {
+        self.tabs.iter().flat_map(Tab::panes)
+    }
+
+    pub fn locate(&self, pane: PaneId) -> Option<usize> {
+        self.tabs
+            .iter()
+            .position(|tab| tab.handle_of(pane).is_some())
+    }
+
+    pub fn add_tab(&mut self, pane: PaneId) {
+        let at = (self.active + 1).min(self.tabs.len());
+        self.tabs.insert(at, Tab::new(pane));
+        self.active = at;
+    }
+
+    pub fn close_tab(&mut self, index: usize) -> Option<Tab> {
+        (index < self.tabs.len()).then(|| {
+            let tab = self.tabs.remove(index);
+            if self.active >= self.tabs.len() {
+                self.active = self.tabs.len().saturating_sub(1);
+            } else if index < self.active {
+                self.active -= 1;
+            }
+            tab
+        })
+    }
+
+    pub fn select(&mut self, index: usize) {
+        if index < self.tabs.len() {
+            self.active = index;
+        }
+    }
+
+    pub fn cycle(&mut self, forward: bool) {
+        let count = self.tabs.len();
+        if count > 1 {
+            self.active = if forward {
+                (self.active + 1) % count
+            } else {
+                (self.active + count - 1) % count
+            };
+        }
+    }
+}
+
+pub fn axis_for_split_right() -> Axis {
+    Axis::Vertical
+}
+
+pub fn axis_for_split_down() -> Axis {
+    Axis::Horizontal
+}
+
+pub fn find_window<'a>(
+    windows: impl Iterator<Item = (&'a window::Id, &'a WindowState)>,
+    pane: PaneId,
+) -> Option<(window::Id, usize)> {
+    windows
+        .into_iter()
+        .find_map(|(id, state)| state.locate(pane).map(|tab| (*id, tab)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn splitting_focuses_the_new_pane_and_closing_refocuses_a_sibling() {
+        let mut tab = Tab::new(1);
+        tab.split(axis_for_split_right(), 2).unwrap();
+        assert_eq!(tab.focused_pane(), Some(2));
+        assert!(tab.remove(2));
+        assert_eq!(tab.focused_pane(), Some(1));
+        assert!(!tab.remove(1), "the last pane closes its tab");
+    }
+
+    #[test]
+    fn closing_tabs_keeps_a_valid_selection() {
+        let mut window = WindowState::new();
+        window.add_tab(1);
+        window.add_tab(2);
+        window.add_tab(3);
+        assert_eq!(window.active, 2);
+        window.close_tab(2);
+        assert_eq!(window.active, 1);
+        window.close_tab(0);
+        assert_eq!(window.active, 0);
+        assert_eq!(window.focused_pane(), Some(2));
+    }
+
+    #[test]
+    fn cycling_wraps_around() {
+        let mut window = WindowState::new();
+        window.add_tab(1);
+        window.add_tab(2);
+        window.cycle(true);
+        assert_eq!(window.active, 0);
+        window.cycle(false);
+        assert_eq!(window.active, 1);
+    }
+}

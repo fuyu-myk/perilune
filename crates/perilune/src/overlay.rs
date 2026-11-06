@@ -1,0 +1,101 @@
+//! Modal prompts drawn over a window: paste and clipboard confirmations, ending
+//! a busy session, the command palette and settings.
+
+use iced::keyboard::Key;
+use iced::keyboard::key::Named;
+use iced::{Task, window};
+
+use crate::app::{App, Message};
+use crate::lifecycle::Closing;
+use crate::palette::{PaletteMessage, PaletteState};
+use crate::pane::{ClipboardPermission, PaneId};
+use crate::settings::{SettingsMessage, SettingsState};
+
+pub enum Overlay {
+    Paste {
+        pane: PaneId,
+        text: String,
+        lines: usize,
+        hidden: usize,
+    },
+    Clipboard {
+        pane: PaneId,
+        text: String,
+    },
+    ConfirmEnd {
+        pane: PaneId,
+        job: String,
+    },
+    Palette(PaletteState),
+    Settings(Box<SettingsState>),
+}
+
+#[derive(Debug, Clone)]
+pub enum OverlayMessage {
+    Confirm,
+    Cancel,
+    Palette(PaletteMessage),
+    Settings(SettingsMessage),
+}
+
+impl App {
+    pub fn on_overlay(&mut self, window: window::Id, message: OverlayMessage) -> Task<Message> {
+        match message {
+            OverlayMessage::Confirm => self.confirm_overlay(window),
+            OverlayMessage::Cancel => {
+                if let Some(Overlay::Clipboard { pane, .. }) = self.overlays.remove(&window)
+                    && let Some(pane) = self.panes.get_mut(&pane)
+                {
+                    pane.clipboard = ClipboardPermission::Denied;
+                }
+                Task::none()
+            }
+            OverlayMessage::Palette(message) => self.on_palette(window, message),
+            OverlayMessage::Settings(message) => self.on_settings(window, message),
+        }
+    }
+
+    fn confirm_overlay(&mut self, window: window::Id) -> Task<Message> {
+        match self.overlays.remove(&window) {
+            Some(Overlay::Paste { pane, text, .. }) => {
+                self.send_paste(pane, &text);
+                Task::none()
+            }
+            Some(Overlay::Clipboard { pane, text }) => {
+                if let Some(pane) = self.panes.get_mut(&pane) {
+                    pane.clipboard = ClipboardPermission::Allowed;
+                }
+                iced::clipboard::write(text)
+            }
+            Some(Overlay::ConfirmEnd { pane, .. }) => self.close_pane(pane, Closing::End),
+            Some(Overlay::Palette(state)) => self.run_palette_choice(window, state),
+            Some(other @ Overlay::Settings(_)) => {
+                self.overlays.insert(window, other);
+                Task::none()
+            }
+            None => Task::none(),
+        }
+    }
+
+    pub fn overlay_key(&mut self, window: window::Id, key: &Key) -> Task<Message> {
+        let is_palette = matches!(self.overlays.get(&window), Some(Overlay::Palette(_)));
+        match key {
+            Key::Named(Named::Escape) => {
+                self.overlays.remove(&window);
+                Task::none()
+            }
+            Key::Named(Named::Enter)
+                if !matches!(self.overlays.get(&window), Some(Overlay::Settings(_))) =>
+            {
+                self.confirm_overlay(window)
+            }
+            Key::Named(Named::ArrowDown) if is_palette => {
+                self.on_palette(window, PaletteMessage::Move(1))
+            }
+            Key::Named(Named::ArrowUp) if is_palette => {
+                self.on_palette(window, PaletteMessage::Move(-1))
+            }
+            _ => Task::none(),
+        }
+    }
+}

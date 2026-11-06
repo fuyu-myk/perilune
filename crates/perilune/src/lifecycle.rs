@@ -1,0 +1,367 @@
+//! Session events, closing panes, tabs and windows, and layout restore.
+
+use iced::{Task, window};
+use perilune_client::{Connection, live_sessions};
+use perilune_config::{ClipboardWrites, CloseBehavior};
+use perilune_proto::SessionId;
+
+use crate::app::{App, Message};
+use crate::events::AppEvent;
+use crate::layout::{PaneSeed, SavedLayout, capture};
+use crate::overlay::Overlay;
+use crate::pane::{ClipboardPermission, PaneId, PaneState};
+use crate::workspace::WindowState;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Closing {
+    Detach,
+    End,
+}
+
+impl App {
+    pub fn restore_or_start(&mut self, window: window::Id) -> Task<Message> {
+        let saved = self.pending_restore.pop_front();
+        let mut tabs = Vec::new();
+        let mut active = 0;
+        if let Some(saved) = saved {
+            active = saved.active;
+            for node in saved.tabs {
+                let mut start = |seed: PaneSeed| self.pane_from_seed(window, seed);
+                if let Some(tab) = node.into_tab(&mut start) {
+                    tabs.push(tab);
+                }
+            }
+        }
+        if tabs.is_empty() {
+            let pane = self.new_session_pane(window, None);
+            tabs.push(crate::workspace::Tab::new(pane));
+        }
+        if let Some(state) = self.windows.get_mut(&window) {
+            state.tabs = tabs;
+            state.active = active.min(state.tabs.len() - 1);
+        }
+        if self.pending_restore.is_empty() {
+            Task::none()
+        } else {
+            self.open_window()
+        }
+    }
+
+    fn pane_from_seed(&mut self, window: window::Id, seed: PaneSeed) -> PaneId {
+        match seed.session.filter(|id| self.live_at_launch.contains(id)) {
+            Some(session) => self.attach_pane(window, session),
+            None => self.new_session_pane(window, seed.cwd),
+        }
+    }
+
+    /// Reads the saved layout and notes detached sessions that are not part of it.
+    pub fn load_layout(&mut self) {
+        let live = live_sessions(&self.paths).unwrap_or_default();
+        self.live_at_launch = live.iter().map(|info| info.id).collect();
+        if let Some(layout) = SavedLayout::load(&self.paths.layout_file()) {
+            let restored: Vec<SessionId> = layout.sessions().collect();
+            let others = live
+                .iter()
+                .filter(|info| !info.attached && !restored.contains(&info.id))
+                .count();
+            if others > 0 {
+                self.notice = Some(format!(
+                    "{others} detached session{} running. Open the session list with Cmd-Shift-S.",
+                    if others == 1 { " is" } else { "s are" }
+                ));
+            }
+            self.pending_restore = layout.windows.into();
+        }
+    }
+
+    pub fn save_layout(&self) {
+        let seed = |id: PaneId| {
+            let pane = self.panes.get(&id);
+            PaneSeed {
+                session: pane.and_then(|pane| pane.session_id()),
+                cwd: pane.and_then(|pane| pane.cwd.clone()),
+            }
+        };
+        let windows = self
+            .windows
+            .values()
+            .filter(|window| !window.tabs.is_empty())
+            .map(|window| capture(window, &seed))
+            .collect();
+        let layout = SavedLayout {
+            version: 1,
+            windows,
+        };
+        if let Err(err) = self
+            .paths
+            .private_data_dir()
+            .map_err(std::io::Error::other)
+            .and_then(|_| layout.save(&self.paths.layout_file()))
+        {
+            eprintln!("perilune: could not save the window layout: {err}");
+        }
+    }
+
+    pub fn on_event(&mut self, event: AppEvent) -> Task<Message> {
+        match event {
+            AppEvent::Connected { pane, sender, info } => {
+                if let Some(pane) = self.panes.get_mut(&pane) {
+                    if sender.resize(pane.size).is_err() {
+                        eprintln!("perilune: could not size the new session");
+                    }
+                    pane.cwd = pane.cwd.take().or_else(|| info.cwd.clone());
+                    pane.info = Some(*info);
+                    pane.sender = Some(sender);
+                    pane.state = PaneState::Running;
+                }
+                self.save_layout();
+            }
+            AppEvent::Failed { pane, error } => {
+                if let Some(pane) = self.panes.get_mut(&pane) {
+                    pane.state = PaneState::Failed(error.clone());
+                }
+                self.notice = Some(format!("Could not start a session: {error}"));
+            }
+            AppEvent::Dirty(pane) => {
+                if let Some(pane) = self.panes.get(&pane) {
+                    pane.dirty
+                        .store(false, std::sync::atomic::Ordering::Release);
+                }
+            }
+            AppEvent::Title { pane, title } => {
+                if let Some(pane) = self.panes.get_mut(&pane) {
+                    pane.title = title;
+                }
+            }
+            AppEvent::WorkingDirectory { pane, path } => {
+                if let Some(pane) = self.panes.get_mut(&pane) {
+                    pane.cwd = Some(path);
+                }
+            }
+            AppEvent::ClipboardWrite { pane, text } => return self.on_clipboard_write(pane, text),
+            AppEvent::Bell(pane) => return self.attention_for(pane),
+            AppEvent::CommandFinished { pane, record } => self.maybe_notify(pane, &record),
+            AppEvent::Exited { pane, .. } => return self.close_pane(pane, Closing::Detach),
+            AppEvent::AttachedElsewhere(pane) => {
+                if let Some(pane) = self.panes.get_mut(&pane) {
+                    pane.sender = None;
+                    pane.state = PaneState::Elsewhere;
+                }
+            }
+            AppEvent::Disconnected(pane) => {
+                if let Some(pane) = self.panes.get_mut(&pane)
+                    && pane.state == PaneState::Running
+                {
+                    pane.sender = None;
+                    pane.state = PaneState::Lost;
+                }
+            }
+            AppEvent::ConfigChanged(Ok(config)) => {
+                self.apply_config(*config);
+                self.notice = None;
+            }
+            AppEvent::ConfigChanged(Err(err)) => {
+                self.notice = Some(format!("Kept the previous settings: {err}"))
+            }
+        }
+        Task::none()
+    }
+
+    fn on_clipboard_write(&mut self, pane: PaneId, text: String) -> Task<Message> {
+        let policy = self.config.clipboard.osc52;
+        let Some(state) = self.panes.get(&pane) else {
+            return Task::none();
+        };
+        match (policy, state.clipboard) {
+            (ClipboardWrites::Allow, _) | (ClipboardWrites::Ask, ClipboardPermission::Allowed) => {
+                iced::clipboard::write(text)
+            }
+            (ClipboardWrites::Deny, _) | (ClipboardWrites::Ask, ClipboardPermission::Denied) => {
+                Task::none()
+            }
+            (ClipboardWrites::Ask, ClipboardPermission::Ask) => {
+                if let Some((window, _)) = crate::workspace::find_window(self.windows.iter(), pane)
+                {
+                    self.overlays
+                        .insert(window, Overlay::Clipboard { pane, text });
+                }
+                Task::none()
+            }
+        }
+    }
+
+    fn attention_for(&self, pane: PaneId) -> Task<Message> {
+        match crate::workspace::find_window(self.windows.iter(), pane) {
+            Some((window, _)) if !self.windows.get(&window).is_some_and(|state| state.focused) => {
+                window::request_user_attention(window, Some(window::UserAttention::Informational))
+            }
+            _ => Task::none(),
+        }
+    }
+
+    pub fn on_window_event(&mut self, window: window::Id, event: window::Event) -> Task<Message> {
+        match event {
+            window::Event::CloseRequested => return self.close_window(window),
+            window::Event::Focused | window::Event::Unfocused => {
+                let focused = matches!(event, window::Event::Focused);
+                if let Some(state) = self.windows.get_mut(&window) {
+                    state.focused = focused;
+                }
+                self.blink_on = true;
+                self.report_focus(window, focused);
+            }
+            window::Event::Resized(size) => {
+                if let Some(state) = self.windows.get_mut(&window) {
+                    state.size = size;
+                }
+            }
+            window::Event::Rescaled(scale) => {
+                if let Some(state) = self.windows.get_mut(&window) {
+                    state.scale = scale;
+                }
+                self.refresh_cells();
+            }
+            window::Event::Opened { size, .. } => {
+                if let Some(state) = self.windows.get_mut(&window) {
+                    state.size = size;
+                }
+            }
+            _ => {}
+        }
+        Task::none()
+    }
+
+    fn report_focus(&self, window: window::Id, focused: bool) {
+        use perilune_term::alacritty_terminal::term::TermMode;
+        let Some(pane) = self
+            .windows
+            .get(&window)
+            .and_then(WindowState::focused_pane)
+            .and_then(|id| self.panes.get(&id))
+        else {
+            return;
+        };
+        if pane.screen().term().mode().contains(TermMode::FOCUS_IN_OUT) {
+            pane.send(if focused { b"\x1b[I" } else { b"\x1b[O" });
+        }
+    }
+
+    pub fn close_pane(&mut self, pane: PaneId, closing: Closing) -> Task<Message> {
+        let Some((window, tab_index)) = crate::workspace::find_window(self.windows.iter(), pane)
+        else {
+            self.drop_pane(pane, closing);
+            return Task::none();
+        };
+        let keeps_tab = self
+            .windows
+            .get_mut(&window)
+            .and_then(|state| state.tabs.get_mut(tab_index))
+            .is_some_and(|tab| tab.remove(pane));
+        self.drop_pane(pane, closing);
+        let task = if keeps_tab {
+            Task::none()
+        } else {
+            self.close_tab(window, tab_index)
+        };
+        self.save_layout();
+        task
+    }
+
+    pub fn close_focused(&mut self, window: window::Id) -> Task<Message> {
+        let Some(pane) = self
+            .windows
+            .get(&window)
+            .and_then(WindowState::focused_pane)
+        else {
+            return Task::none();
+        };
+        let closing = match self.config.app.close {
+            CloseBehavior::Detach => Closing::Detach,
+            CloseBehavior::End => Closing::End,
+        };
+        if closing == Closing::End {
+            return self.confirm_end(window, pane);
+        }
+        self.close_pane(pane, closing)
+    }
+
+    pub fn confirm_end(&mut self, window: window::Id, pane: PaneId) -> Task<Message> {
+        let busy = self
+            .panes
+            .get(&pane)
+            .and_then(|pane| pane.session_id())
+            .and_then(|id| Connection::open(&self.paths, id).ok()?.query_info().ok())
+            .and_then(|info| info.foreground);
+        match busy {
+            Some(job) => {
+                self.overlays
+                    .insert(window, Overlay::ConfirmEnd { pane, job });
+                Task::none()
+            }
+            None => self.close_pane(pane, Closing::End),
+        }
+    }
+
+    fn drop_pane(&mut self, pane: PaneId, closing: Closing) {
+        let Some(mut pane) = self.panes.remove(&pane) else {
+            return;
+        };
+        if closing == Closing::End
+            && let Some(id) = pane.session_id()
+        {
+            let paths = self.paths.clone();
+            std::thread::spawn(move || {
+                if let Err(err) = Connection::open(&paths, id).and_then(Connection::kill) {
+                    eprintln!("perilune: could not end session {id}: {err}");
+                }
+            });
+        }
+        pane.detach();
+    }
+
+    pub fn close_tab(&mut self, window: window::Id, index: usize) -> Task<Message> {
+        let Some(tab) = self
+            .windows
+            .get_mut(&window)
+            .and_then(|state| state.close_tab(index))
+        else {
+            return Task::none();
+        };
+        for pane in tab.panes().collect::<Vec<_>>() {
+            self.drop_pane(pane, Closing::Detach);
+        }
+        let empty = self
+            .windows
+            .get(&window)
+            .is_some_and(|state| state.tabs.is_empty());
+        self.save_layout();
+        if empty {
+            self.close_window(window)
+        } else {
+            Task::none()
+        }
+    }
+
+    pub fn close_window(&mut self, window: window::Id) -> Task<Message> {
+        if let Some(state) = self.windows.remove(&window) {
+            for pane in state.panes().collect::<Vec<_>>() {
+                self.drop_pane(pane, Closing::Detach);
+            }
+        }
+        self.overlays.remove(&window);
+        self.save_layout();
+        if self.windows.is_empty() {
+            return Task::batch([window::close(window), iced::exit()]);
+        }
+        window::close(window)
+    }
+
+    /// Quitting keeps the layout so every pane reattaches on the next launch.
+    pub fn quit(&mut self) -> Task<Message> {
+        self.save_layout();
+        for pane in self.panes.values_mut() {
+            pane.detach();
+        }
+        iced::exit()
+    }
+}

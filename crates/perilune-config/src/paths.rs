@@ -150,21 +150,17 @@ impl PlatformDirs {
     }
 }
 
-/// Creates `dir` with mode 0700 when missing, then refuses to continue unless it is a real
-/// directory owned by the current user that nobody else can enter.
+/// Creates `dir` (and any missing parents) with mode 0700, then refuses to continue unless
+/// it is a real directory owned by the current user that nobody else can enter.
 pub fn ensure_private_dir(dir: &Path) -> Result<(), PathError> {
-    let io_error = |source| PathError::Io {
-        path: dir.display().to_string(),
-        source,
-    };
-    if let Some(parent) = dir.parent() {
-        fs::create_dir_all(parent).map_err(io_error)?;
-    }
-    match fs::DirBuilder::new().mode(0o700).create(dir) {
-        Ok(()) => {}
-        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
-        Err(err) => return Err(io_error(err)),
-    }
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)
+        .map_err(|source| PathError::Io {
+            path: dir.display().to_string(),
+            source,
+        })?;
     verify_private(dir, true)
 }
 
@@ -255,6 +251,19 @@ mod tests {
         ensure_private_dir(&dir).unwrap();
         let mode = fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o700);
+    }
+
+    #[test]
+    fn missing_parents_are_private_too() {
+        let root = tempfile::tempdir().unwrap();
+        ensure_private_dir(&root.path().join("data/shell")).unwrap();
+        let mode = fs::metadata(root.path().join("data"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o700);
+        ensure_private_dir(&root.path().join("data")).unwrap();
     }
 
     #[test]

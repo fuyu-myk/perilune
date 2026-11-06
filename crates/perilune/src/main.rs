@@ -1,0 +1,29 @@
+//! Perilune: a native terminal whose panes are persistent sessions.
+
+mod actions;
+mod app;
+mod chrome;
+mod colors;
+mod events;
+mod grid;
+mod input;
+mod keys;
+mod layout;
+mod lifecycle;
+mod mouse;
+mod notify;
+mod overlay;
+mod palette;
+mod pane;
+mod settings;
+mod terminal_view;
+mod workspace;
+
+fn main() -> iced::Result {
+    iced::daemon(app::boot, app::App::update, app::App::view)
+        .title(app::App::title)
+        .theme(app::App::theme)
+        .subscription(app::App::subscription)
+        .antialiasing(false)
+        .run()
+}

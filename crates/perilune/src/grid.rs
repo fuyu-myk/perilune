@@ -1,0 +1,217 @@
+//! Turns the visible part of a terminal into a renderer frame.
+
+use perilune_render::{CellStyle, CursorFrame, CursorShape, FrameCell, GridFrame, Srgb, Underline};
+use perilune_term::alacritty_terminal::Term;
+use perilune_term::alacritty_terminal::event::EventListener;
+use perilune_term::alacritty_terminal::grid::Dimensions;
+use perilune_term::alacritty_terminal::index::Point;
+use perilune_term::alacritty_terminal::term::cell::{Cell, Flags};
+use perilune_term::alacritty_terminal::vte::ansi::{
+    Color, CursorShape as TermCursorShape, NamedColor,
+};
+
+use crate::colors::{RenderPalette, dim};
+
+pub struct FrameOptions<'a> {
+    pub palette: &'a RenderPalette,
+    pub focused: bool,
+    pub cursor_visible: bool,
+    pub padding: f32,
+    pub opacity: f32,
+    pub search_matches: &'a [(Point, Point)],
+}
+
+pub fn build_frame<L: EventListener>(term: &Term<L>, options: &FrameOptions<'_>) -> GridFrame {
+    let content = term.renderable_content();
+    let palette = options.palette;
+    let offset = content.display_offset as i32;
+    let selection = content.selection;
+    let mut cells = Vec::with_capacity(term.columns() * term.screen_lines() / 2);
+
+    for indexed in content.display_iter {
+        let cell = &indexed.cell;
+        if cell
+            .flags
+            .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+        {
+            continue;
+        }
+        let row = indexed.point.line.0 + offset;
+        if row < 0 {
+            continue;
+        }
+        let selected = selection.is_some_and(|range| range.contains(indexed.point));
+        let matched = options
+            .search_matches
+            .iter()
+            .any(|(start, end)| *start <= indexed.point && indexed.point <= *end);
+        let style = style_of(cell, palette, content.colors, selected, matched);
+        let blank = cell.c == ' ' || cell.c == '\0';
+        let decorated = style.underline != Underline::None || style.strikethrough;
+        if blank && style.bg.is_none() && !decorated && cell.zerowidth().is_none() {
+            continue;
+        }
+        cells.push(FrameCell {
+            row: row as u16,
+            column: indexed.point.column.0 as u16,
+            ch: if blank || cell.flags.contains(Flags::HIDDEN) {
+                ' '
+            } else {
+                cell.c
+            },
+            combining: cell
+                .zerowidth()
+                .map(|chars| chars.iter().collect::<String>().into_boxed_str()),
+            style,
+        });
+    }
+
+    GridFrame {
+        columns: term.columns() as u16,
+        rows: term.screen_lines() as u16,
+        background: palette.resolve(Color::Named(NamedColor::Background), content.colors),
+        opacity: options.opacity,
+        padding: options.padding,
+        cursor: cursor_frame(term, &content.cursor, offset, options, content.colors),
+        cells,
+    }
+}
+
+fn style_of(
+    cell: &Cell,
+    palette: &RenderPalette,
+    overrides: &perilune_term::alacritty_terminal::term::color::Colors,
+    selected: bool,
+    matched: bool,
+) -> CellStyle {
+    let flags = cell.flags;
+    let default_bg = palette.resolve(Color::Named(NamedColor::Background), overrides);
+    let mut fg = palette.resolve(cell.fg, overrides);
+    let mut bg = palette.resolve(cell.bg, overrides);
+    if flags.contains(Flags::DIM) {
+        fg = dim(fg);
+    }
+    if flags.contains(Flags::INVERSE) {
+        std::mem::swap(&mut fg, &mut bg);
+    }
+    if flags.contains(Flags::HIDDEN) {
+        fg = bg;
+    }
+    if matched {
+        bg = palette.indexed[3];
+        fg = palette.background;
+    }
+    if selected {
+        bg = palette.selection_background;
+        fg = palette.selection_foreground.unwrap_or(fg);
+    }
+    let underline = if flags.contains(Flags::DOUBLE_UNDERLINE) {
+        Underline::Double
+    } else if flags.contains(Flags::UNDERCURL) {
+        Underline::Curly
+    } else if flags.contains(Flags::DOTTED_UNDERLINE) {
+        Underline::Dotted
+    } else if flags.contains(Flags::DASHED_UNDERLINE) {
+        Underline::Dashed
+    } else if flags.contains(Flags::UNDERLINE) {
+        Underline::Single
+    } else {
+        Underline::None
+    };
+    CellStyle {
+        fg,
+        bg: (bg != default_bg || selected || matched).then_some(bg),
+        bold: flags.contains(Flags::BOLD),
+        italic: flags.contains(Flags::ITALIC),
+        underline,
+        underline_color: cell
+            .underline_color()
+            .map(|color| palette.resolve(color, overrides)),
+        strikethrough: flags.contains(Flags::STRIKEOUT),
+        wide: flags.contains(Flags::WIDE_CHAR),
+    }
+}
+
+fn cursor_frame<L>(
+    term: &Term<L>,
+    cursor: &perilune_term::alacritty_terminal::term::RenderableCursor,
+    offset: i32,
+    options: &FrameOptions<'_>,
+    overrides: &perilune_term::alacritty_terminal::term::color::Colors,
+) -> Option<CursorFrame> {
+    let row = cursor.point.line.0 + offset;
+    if row < 0 || row >= term.screen_lines() as i32 || cursor.shape == TermCursorShape::Hidden {
+        return None;
+    }
+    if options.focused && !options.cursor_visible {
+        return None;
+    }
+    let shape = if !options.focused {
+        CursorShape::HollowBlock
+    } else {
+        match cursor.shape {
+            TermCursorShape::Beam => CursorShape::Beam,
+            TermCursorShape::Underline => CursorShape::Underline,
+            TermCursorShape::HollowBlock => CursorShape::HollowBlock,
+            TermCursorShape::Block | TermCursorShape::Hidden => CursorShape::Block,
+        }
+    };
+    let cell = &term.grid()[cursor.point];
+    let color: Srgb = overrides[NamedColor::Cursor]
+        .map(|rgb| [rgb.r, rgb.g, rgb.b])
+        .unwrap_or(options.palette.cursor);
+    Some(CursorFrame {
+        row: row as u16,
+        column: cursor.point.column.0 as u16,
+        shape,
+        color,
+        text_color: options.palette.cursor_text,
+        wide: cell.flags.contains(Flags::WIDE_CHAR),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use perilune_config::Theme;
+    use perilune_term::alacritty_terminal::event::VoidListener;
+    use perilune_term::alacritty_terminal::term::Config;
+    use perilune_term::{Screen, TermSize};
+
+    use super::*;
+
+    fn frame_for(bytes: &[u8]) -> GridFrame {
+        let mut screen = Screen::new(TermSize::new(10, 3), Config::default(), VoidListener);
+        screen.feed(bytes, |_, _, _| {});
+        let palette = RenderPalette::from_theme(&Theme::default_dark());
+        let options = FrameOptions {
+            palette: &palette,
+            focused: true,
+            cursor_visible: true,
+            padding: 0.0,
+            opacity: 1.0,
+            search_matches: &[],
+        };
+        build_frame(screen.term(), &options)
+    }
+
+    #[test]
+    fn blank_cells_are_skipped_and_text_is_kept() {
+        let frame = frame_for(b"hi");
+        let text: String = frame.cells.iter().map(|cell| cell.ch).collect();
+        assert_eq!(text, "hi");
+        assert_eq!(frame.cursor.unwrap().column, 2);
+    }
+
+    #[test]
+    fn inverse_swaps_colors_and_wide_chars_take_one_cell() {
+        let frame = frame_for("\x1b[7mx\x1b[0m中".as_bytes());
+        assert!(frame.cells[0].style.bg.is_some());
+        assert!(frame.cells[1].style.wide);
+        assert_eq!(frame.cells.len(), 2);
+    }
+
+    #[test]
+    fn hidden_cursor_is_not_drawn() {
+        assert!(frame_for(b"\x1b[?25l").cursor.is_none());
+    }
+}

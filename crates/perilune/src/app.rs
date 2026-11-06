@@ -1,0 +1,449 @@
+//! Application state and the message loop.
+
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::sync::{Arc, RwLock};
+use std::time::Duration;
+
+use iced::widget::pane_grid;
+use iced::{Element, Size, Subscription, Task, event, keyboard, time, window};
+use perilune_client::{SpawnOptions, default_shell};
+use perilune_config::{
+    AppAction, Chord, Config, ConfigWatcher, CursorShape, Paths, Theme, Variant,
+};
+use perilune_proto::{SessionId, WinSize};
+use perilune_render::FontSpec;
+use perilune_term::alacritty_terminal::term::{Config as TermConfig, Osc52};
+use perilune_term::alacritty_terminal::vte::ansi::{CursorShape as TermCursorShape, CursorStyle};
+
+use crate::colors::RenderPalette;
+use crate::events::{self, AppEvent};
+use crate::layout::SavedWindow;
+use crate::overlay::Overlay;
+use crate::pane::{Origin, Pane, PaneId, StartOptions};
+use crate::terminal_view::Pointer;
+use crate::workspace::WindowState;
+
+const BLINK_INTERVAL: Duration = Duration::from_millis(530);
+
+#[derive(Debug, Clone)]
+pub enum Message {
+    Event(AppEvent),
+    Keyboard(window::Id, keyboard::Event),
+    Window(window::Id, window::Event),
+    WindowOpened(window::Id),
+    ScaleFactor(window::Id, f32),
+    SystemTheme(iced::theme::Mode),
+    PaneClicked(window::Id, pane_grid::Pane),
+    PaneResized(window::Id, pane_grid::ResizeEvent),
+    PaneDragged(window::Id, pane_grid::DragEvent),
+    SelectTab(window::Id, usize),
+    CloseTab(window::Id, usize),
+    Action(window::Id, AppAction),
+    GridResized {
+        pane: PaneId,
+        columns: u16,
+        rows: u16,
+        bounds: Size,
+    },
+    Pointer(PaneId, Pointer),
+    TypeText(PaneId, String),
+    Composing(PaneId, bool),
+    Paste(PaneId, Option<String>),
+    Overlay(window::Id, crate::overlay::OverlayMessage),
+    LastOutput(window::Id, Result<Option<String>, String>),
+    Blink,
+    DismissNotice,
+}
+
+pub struct App {
+    pub paths: Paths,
+    pub config: Config,
+    pub theme: Theme,
+    pub palette: RenderPalette,
+    pub shared_palette: Arc<RwLock<RenderPalette>>,
+    pub iced_theme: iced::Theme,
+    pub system_variant: Variant,
+    pub font: FontSpec,
+    pub font_delta: f32,
+    pub bindings: BTreeMap<Chord, AppAction>,
+    pub windows: BTreeMap<window::Id, WindowState>,
+    pub panes: HashMap<PaneId, Pane>,
+    pub next_pane: PaneId,
+    pub overlays: HashMap<window::Id, Overlay>,
+    pub notice: Option<String>,
+    pub blink_on: bool,
+    pub composing: Option<PaneId>,
+    pub option_held: (bool, bool),
+    pub pending_restore: VecDeque<SavedWindow>,
+    pub live_at_launch: Vec<SessionId>,
+    pub last_notification: Option<std::time::Instant>,
+    _watcher: Option<ConfigWatcher>,
+}
+
+pub fn boot() -> (App, Task<Message>) {
+    let paths = match Paths::discover() {
+        Ok(paths) => paths,
+        Err(err) => {
+            eprintln!("perilune: {err}");
+            std::process::exit(1);
+        }
+    };
+    let (config, notice) = match Config::load(&paths) {
+        Ok(config) => (config, None),
+        Err(err) => (
+            Config::default(),
+            Some(format!("Using default settings: {err}")),
+        ),
+    };
+    let watcher = ConfigWatcher::spawn(paths.clone(), |result| {
+        events::send(AppEvent::ConfigChanged(
+            result.map(Box::new).map_err(|err| err.to_string()),
+        ));
+    });
+    let theme = config
+        .theme_for(Variant::Dark, &paths)
+        .unwrap_or_else(|_| Theme::default_dark());
+    let palette = RenderPalette::from_theme(&theme);
+    let mut app = App {
+        font: font_spec(&config, 0.0),
+        bindings: config.keys.app_bindings(),
+        iced_theme: crate::chrome::iced_theme(&theme),
+        shared_palette: Arc::new(RwLock::new(palette.clone())),
+        palette,
+        theme,
+        system_variant: Variant::Dark,
+        font_delta: 0.0,
+        windows: BTreeMap::new(),
+        panes: HashMap::new(),
+        next_pane: 1,
+        overlays: HashMap::new(),
+        notice,
+        blink_on: true,
+        composing: None,
+        option_held: (false, false),
+        pending_restore: VecDeque::new(),
+        live_at_launch: Vec::new(),
+        last_notification: None,
+        _watcher: watcher
+            .map_err(|err| eprintln!("perilune: config changes will need a restart: {err}"))
+            .ok(),
+        paths,
+        config,
+    };
+    app.load_layout();
+    let open = app.open_window();
+    (
+        app,
+        Task::batch([open, iced::system::theme().map(Message::SystemTheme)]),
+    )
+}
+
+fn font_spec(config: &Config, delta: f32) -> FontSpec {
+    FontSpec {
+        family: config.app.font_family.clone(),
+        size: (config.app.font_size + delta).clamp(6.0, 72.0),
+        line_height: config.app.line_height,
+    }
+}
+
+impl App {
+    pub fn open_window(&mut self) -> Task<Message> {
+        let (id, opened) = window::open(window::Settings {
+            size: Size::new(960.0, 640.0),
+            min_size: Some(Size::new(320.0, 200.0)),
+            exit_on_close_request: false,
+            transparent: self.config.app.opacity < 1.0,
+            ..window::Settings::default()
+        });
+        self.windows.insert(id, WindowState::new());
+        self.refresh_cells();
+        opened.map(Message::WindowOpened)
+    }
+
+    pub fn title(&self, window: window::Id) -> String {
+        let label = self
+            .windows
+            .get(&window)
+            .and_then(WindowState::focused_pane)
+            .and_then(|pane| self.panes.get(&pane))
+            .map(Pane::label);
+        match label {
+            Some(label) => format!("{label} · Perilune"),
+            None => "Perilune".to_owned(),
+        }
+    }
+
+    pub fn theme(&self, _window: window::Id) -> iced::Theme {
+        self.iced_theme.clone()
+    }
+
+    pub fn subscription(&self) -> Subscription<Message> {
+        let mut subscriptions = vec![
+            events::subscription().map(Message::Event),
+            event::listen_with(|event, status, window| match (event, status) {
+                (iced::Event::Keyboard(event), event::Status::Ignored) => {
+                    Some(Message::Keyboard(window, event))
+                }
+                (iced::Event::Keyboard(event @ keyboard::Event::KeyReleased { .. }), _) => {
+                    Some(Message::Keyboard(window, event))
+                }
+                _ => None,
+            }),
+            window::events().map(|(id, event)| Message::Window(id, event)),
+            iced::system::theme_changes().map(Message::SystemTheme),
+        ];
+        if self.config.app.cursor.blink && self.windows.values().any(|window| window.focused) {
+            subscriptions.push(time::every(BLINK_INTERVAL).map(|_| Message::Blink));
+        }
+        Subscription::batch(subscriptions)
+    }
+
+    pub fn view(&self, window: window::Id) -> Element<'_, Message> {
+        crate::chrome::window_view(self, window)
+    }
+
+    pub fn update(&mut self, message: Message) -> Task<Message> {
+        match message {
+            Message::Event(event) => self.on_event(event),
+            Message::Keyboard(window, event) => self.on_keyboard(window, event),
+            Message::Window(window, event) => self.on_window_event(window, event),
+            Message::WindowOpened(window) => {
+                let scale = window::scale_factor(window)
+                    .map(move |scale| Message::ScaleFactor(window, scale));
+                Task::batch([scale, self.restore_or_start(window)])
+            }
+            Message::ScaleFactor(window, scale) => {
+                if let Some(state) = self.windows.get_mut(&window) {
+                    state.scale = scale;
+                }
+                self.refresh_cells();
+                Task::none()
+            }
+            Message::SystemTheme(mode) => {
+                self.system_variant = if mode == iced::theme::Mode::Light {
+                    Variant::Light
+                } else {
+                    Variant::Dark
+                };
+                self.apply_theme();
+                Task::none()
+            }
+            Message::PaneClicked(window, handle) => {
+                if let Some(tab) = self
+                    .windows
+                    .get_mut(&window)
+                    .and_then(WindowState::active_tab_mut)
+                {
+                    tab.focus = handle;
+                }
+                Task::none()
+            }
+            Message::PaneResized(window, event) => {
+                if let Some(tab) = self
+                    .windows
+                    .get_mut(&window)
+                    .and_then(WindowState::active_tab_mut)
+                {
+                    tab.grid.resize(event.split, event.ratio);
+                }
+                self.save_layout();
+                Task::none()
+            }
+            Message::PaneDragged(window, event) => {
+                if let (Some(tab), pane_grid::DragEvent::Dropped { pane, target }) = (
+                    self.windows
+                        .get_mut(&window)
+                        .and_then(WindowState::active_tab_mut),
+                    event,
+                ) {
+                    tab.grid.drop(pane, target);
+                    self.save_layout();
+                }
+                Task::none()
+            }
+            Message::SelectTab(window, index) => {
+                if let Some(state) = self.windows.get_mut(&window) {
+                    state.select(index);
+                }
+                Task::none()
+            }
+            Message::CloseTab(window, index) => self.close_tab(window, index),
+            Message::Action(window, action) => self.perform(window, action),
+            Message::GridResized {
+                pane,
+                columns,
+                rows,
+                bounds,
+            } => {
+                let scale = self.scale_of_pane(pane);
+                if let Some(pane) = self.panes.get_mut(&pane) {
+                    pane.resize(WinSize {
+                        cols: columns,
+                        rows,
+                        pixel_width: (bounds.width * scale) as u16,
+                        pixel_height: (bounds.height * scale) as u16,
+                    });
+                }
+                Task::none()
+            }
+            Message::Pointer(pane, pointer) => self.on_pointer(pane, pointer),
+            Message::TypeText(pane, text) => {
+                self.type_text(pane, &text);
+                Task::none()
+            }
+            Message::Composing(pane, active) => {
+                self.composing = active.then_some(pane);
+                Task::none()
+            }
+            Message::Paste(pane, text) => self.on_paste(pane, text),
+            Message::Overlay(window, message) => self.on_overlay(window, message),
+            Message::LastOutput(_, Ok(Some(text))) => iced::clipboard::write(text),
+            Message::LastOutput(_, Ok(None)) => {
+                self.notice = Some("No command has finished in this pane yet.".into());
+                Task::none()
+            }
+            Message::LastOutput(_, Err(err)) => {
+                self.notice = Some(format!("Could not read the last output: {err}"));
+                Task::none()
+            }
+            Message::Blink => {
+                self.blink_on = !self.blink_on;
+                Task::none()
+            }
+            Message::DismissNotice => {
+                self.notice = None;
+                Task::none()
+            }
+        }
+    }
+
+    pub fn term_config(&self) -> TermConfig {
+        let shape = match self.config.app.cursor.shape {
+            CursorShape::Block => TermCursorShape::Block,
+            CursorShape::Beam => TermCursorShape::Beam,
+            CursorShape::Underline => TermCursorShape::Underline,
+        };
+        TermConfig {
+            scrolling_history: self.config.session.scrollback,
+            default_cursor_style: CursorStyle {
+                shape,
+                blinking: self.config.app.cursor.blink,
+            },
+            kitty_keyboard: true,
+            osc52: Osc52::OnlyCopy,
+            ..TermConfig::default()
+        }
+    }
+
+    pub fn spawn_options(&self, cwd: Option<String>) -> SpawnOptions {
+        let session = &self.config.session;
+        let shell = if session.shell.trim().is_empty() {
+            default_shell()
+        } else {
+            resolve_program(&session.shell)
+        };
+        let mut command = vec![shell.into_os_string()];
+        command.extend(session.shell_args.iter().map(Into::into));
+        let mut options = SpawnOptions::new(WinSize::cells(80, 24));
+        options.command = command;
+        options.login = session.login;
+        options.scrollback = session.scrollback;
+        options.cwd = cwd
+            .map(Into::into)
+            .or_else(|| std::env::var_os("HOME").map(Into::into));
+        options.foreground = Some(self.theme.palette.foreground.to_hex());
+        options.background = Some(self.theme.palette.background.to_hex());
+        options
+    }
+
+    pub fn start_pane(&mut self, origin: Origin, window: Option<window::Id>) -> PaneId {
+        let id = self.next_pane;
+        self.next_pane += 1;
+        let size = window
+            .and_then(|window| self.estimated_grid(window))
+            .unwrap_or(WinSize::cells(80, 24));
+        let options = StartOptions {
+            paths: &self.paths,
+            size,
+            term_config: self.term_config(),
+            palette: Arc::clone(&self.shared_palette),
+            replay_scrollback: self.config.session.replay_scrollback,
+        };
+        let pane = Pane::start(id, origin, options);
+        self.panes.insert(id, pane);
+        id
+    }
+
+    pub fn new_session_pane(&mut self, window: window::Id, cwd: Option<String>) -> PaneId {
+        let origin = Origin::New(self.spawn_options(cwd));
+        self.start_pane(origin, Some(window))
+    }
+
+    pub fn attach_pane(&mut self, window: window::Id, session: SessionId) -> PaneId {
+        self.start_pane(Origin::Attach(session), Some(window))
+    }
+
+    fn estimated_grid(&self, window: window::Id) -> Option<WinSize> {
+        let state = self.windows.get(&window)?;
+        let cell = state.cell;
+        let padding = f32::from(self.config.app.padding) * 2.0;
+        let columns = ((state.size.width - padding) / cell.width).floor().max(2.0) as u16;
+        let rows = ((state.size.height - padding - crate::chrome::TAB_BAR_HEIGHT) / cell.height)
+            .floor()
+            .max(1.0) as u16;
+        Some(WinSize::cells(columns, rows))
+    }
+
+    pub fn scale_of_pane(&self, pane: PaneId) -> f32 {
+        crate::workspace::find_window(self.windows.iter(), pane)
+            .and_then(|(window, _)| self.windows.get(&window))
+            .map_or(1.0, |state| state.scale)
+    }
+
+    /// Recomputes each window's cell size after a font or scale change.
+    pub fn refresh_cells(&mut self) {
+        let font = self.font.clone();
+        for state in self.windows.values_mut() {
+            let (width, height) =
+                perilune_render::cell_metrics(&font, state.scale).logical(state.scale);
+            state.cell = Size::new(width, height);
+        }
+    }
+
+    pub fn apply_theme(&mut self) {
+        match self.config.theme_for(self.system_variant, &self.paths) {
+            Ok(theme) => {
+                self.palette = RenderPalette::from_theme(&theme);
+                if let Ok(mut shared) = self.shared_palette.write() {
+                    *shared = self.palette.clone();
+                }
+                self.iced_theme = crate::chrome::iced_theme(&theme);
+                self.theme = theme;
+            }
+            Err(err) => self.notice = Some(err.to_string()),
+        }
+    }
+
+    pub fn apply_config(&mut self, config: Config) {
+        self.config = config;
+        self.bindings = self.config.keys.app_bindings();
+        self.font = font_spec(&self.config, self.font_delta);
+        self.refresh_cells();
+        self.apply_theme();
+    }
+}
+
+fn resolve_program(name: &str) -> std::path::PathBuf {
+    let path = std::path::Path::new(name);
+    if path.is_absolute() {
+        return path.to_path_buf();
+    }
+    std::env::var_os("PATH")
+        .and_then(|paths| {
+            std::env::split_paths(&paths)
+                .filter(|dir| dir.is_absolute())
+                .map(|dir| dir.join(name))
+                .find(|candidate| candidate.is_file())
+        })
+        .unwrap_or_else(|| path.to_path_buf())
+}

@@ -1,0 +1,20 @@
+[package]
+name = "perilune-render"
+description = "GPU terminal grid renderer for Perilune"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+iced = { version = "0.14", features = ["wgpu", "advanced"] }
+etagere = "0.2"
+bytemuck = { version = "1", features = ["derive"] }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+pollster = "0.4"
+png = "0.17"

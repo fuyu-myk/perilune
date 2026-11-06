@@ -214,6 +214,7 @@ impl Session {
         let listener = Listener::default();
         let term_config = TermConfig {
             scrolling_history: config.scrollback,
+            kitty_keyboard: true,
             ..TermConfig::default()
         };
         let size = TermSize::new(config.size.cols.into(), config.size.rows.into());

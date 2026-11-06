@@ -1,0 +1,143 @@
+//! The active theme resolved into the colors the grid and chrome need.
+
+use perilune_config::{Rgb, Theme, Variant};
+use perilune_render::Srgb;
+use perilune_term::alacritty_terminal::term::color::Colors;
+use perilune_term::alacritty_terminal::vte::ansi::{Color, NamedColor};
+
+const DIM_FACTOR: f32 = 0.66;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RenderPalette {
+    pub variant: Variant,
+    pub foreground: Srgb,
+    pub background: Srgb,
+    pub cursor: Srgb,
+    pub cursor_text: Srgb,
+    pub selection_background: Srgb,
+    pub selection_foreground: Option<Srgb>,
+    pub indexed: [Srgb; 256],
+}
+
+fn srgb(rgb: Rgb) -> Srgb {
+    [rgb.0, rgb.1, rgb.2]
+}
+
+impl RenderPalette {
+    pub fn from_theme(theme: &Theme) -> Self {
+        let palette = &theme.palette;
+        let ansi = palette.ansi();
+        let indexed = std::array::from_fn(|index| match index {
+            0..16 => srgb(ansi[index]),
+            16..232 => {
+                let cube = index - 16;
+                let level = |value: usize| {
+                    if value == 0 {
+                        0
+                    } else {
+                        (55 + value * 40) as u8
+                    }
+                };
+                [level(cube / 36), level((cube / 6) % 6), level(cube % 6)]
+            }
+            _ => {
+                let gray = (8 + (index - 232) * 10) as u8;
+                [gray, gray, gray]
+            }
+        });
+        Self {
+            variant: theme.variant,
+            foreground: srgb(palette.foreground),
+            background: srgb(palette.background),
+            cursor: srgb(palette.cursor),
+            cursor_text: srgb(palette.cursor_text),
+            selection_background: srgb(palette.selection_background),
+            selection_foreground: palette.selection_foreground.map(srgb),
+            indexed,
+        }
+    }
+
+    /// Resolves a cell color, honouring colors a program changed with OSC 4, 10 or 11.
+    pub fn resolve(&self, color: Color, overrides: &Colors) -> Srgb {
+        match color {
+            Color::Spec(rgb) => [rgb.r, rgb.g, rgb.b],
+            Color::Indexed(index) => overrides[usize::from(index)]
+                .map(|rgb| [rgb.r, rgb.g, rgb.b])
+                .unwrap_or(self.indexed[usize::from(index)]),
+            Color::Named(named) => overrides[named]
+                .map(|rgb| [rgb.r, rgb.g, rgb.b])
+                .unwrap_or_else(|| self.named(named)),
+        }
+    }
+
+    pub fn named(&self, named: NamedColor) -> Srgb {
+        let raw = named as usize;
+        match named {
+            NamedColor::Foreground | NamedColor::BrightForeground => self.foreground,
+            NamedColor::Background => self.background,
+            NamedColor::Cursor => self.cursor,
+            NamedColor::DimForeground => dim(self.foreground),
+            _ if raw < 16 => self.indexed[raw],
+            _ => {
+                let base = raw - NamedColor::DimBlack as usize;
+                dim(self.indexed[base.min(7)])
+            }
+        }
+    }
+
+    /// The color answered to OSC 10, 11 and 12 queries.
+    pub fn query(&self, index: usize, overrides: &Colors) -> Srgb {
+        let named = match index {
+            11 => NamedColor::Background,
+            12 => NamedColor::Cursor,
+            0..=255 => return self.resolve(Color::Indexed(index as u8), overrides),
+            _ => NamedColor::Foreground,
+        };
+        self.resolve(Color::Named(named), overrides)
+    }
+}
+
+pub fn dim(color: Srgb) -> Srgb {
+    color.map(|channel| (f32::from(channel) * DIM_FACTOR) as u8)
+}
+
+pub fn to_iced(color: Srgb) -> iced::Color {
+    iced::Color::from_rgb8(color[0], color[1], color[2])
+}
+
+pub fn mix(a: Srgb, b: Srgb, amount: f32) -> Srgb {
+    let blended = Rgb(a[0], a[1], a[2]).mix(Rgb(b[0], b[1], b[2]), amount);
+    [blended.0, blended.1, blended.2]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_256_color_cube_and_grays_match_xterm() {
+        let palette = RenderPalette::from_theme(&Theme::default_dark());
+        assert_eq!(palette.indexed[16], [0, 0, 0]);
+        assert_eq!(palette.indexed[196], [255, 0, 0]);
+        assert_eq!(palette.indexed[231], [255, 255, 255]);
+        assert_eq!(palette.indexed[232], [8, 8, 8]);
+        assert_eq!(palette.indexed[255], [238, 238, 238]);
+    }
+
+    #[test]
+    fn program_overrides_win_over_the_theme() {
+        let palette = RenderPalette::from_theme(&Theme::default_dark());
+        let mut overrides = Colors::default();
+        overrides[NamedColor::Background] =
+            Some(perilune_term::alacritty_terminal::vte::ansi::Rgb { r: 1, g: 2, b: 3 });
+        assert_eq!(
+            palette.resolve(Color::Named(NamedColor::Background), &overrides),
+            [1, 2, 3]
+        );
+        assert_eq!(palette.query(11, &overrides), [1, 2, 3]);
+        assert_eq!(
+            palette.resolve(Color::Named(NamedColor::Foreground), &overrides),
+            palette.foreground
+        );
+    }
+}
