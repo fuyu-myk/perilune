@@ -73,7 +73,9 @@ fn show(title: &str, body: &str) {
             .stderr(Stdio::null())
             .spawn()
     } else {
-        Command::new("notify-send").args([title, body]).spawn()
+        Command::new("notify-send")
+            .args(["--", title, body])
+            .spawn()
     };
     if let Err(err) = spawned {
         eprintln!("perilune: could not show a notification: {err}");

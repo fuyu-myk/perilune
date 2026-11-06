@@ -50,7 +50,13 @@ impl SpawnOptions {
 pub fn spawn_host(paths: &Paths, options: &SpawnOptions) -> Result<SessionId> {
     paths.private_run_dir()?;
     let id = SessionId::random();
-    let host = options.host_binary.clone().unwrap_or_else(host_binary);
+    let host = options
+        .host_binary
+        .clone()
+        .or_else(host_binary)
+        .ok_or_else(|| {
+            ClientError::Spawn("perilune-host was not found next to this program or on PATH".into())
+        })?;
     let mut command = Command::new(host);
     command
         .arg("--id")
@@ -130,16 +136,15 @@ pub fn default_shell() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("/bin/sh"))
 }
 
-fn host_binary() -> PathBuf {
+fn host_binary() -> Option<PathBuf> {
     if let Some(explicit) = std::env::var_os("PERILUNE_HOST_BIN") {
-        return explicit.into();
+        return Some(explicit.into());
     }
     std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().map(|dir| dir.join("perilune-host")))
         .filter(|path| path.is_file())
         .or_else(|| find_in_path("perilune-host"))
-        .unwrap_or_else(|| PathBuf::from("perilune-host"))
 }
 
 fn find_in_path(name: &str) -> Option<PathBuf> {

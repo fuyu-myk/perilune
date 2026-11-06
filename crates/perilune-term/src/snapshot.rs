@@ -7,7 +7,7 @@ use alacritty_terminal::grid::{Dimensions, Grid};
 use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::term::TermMode;
 use alacritty_terminal::term::cell::{Cell, Flags};
-use alacritty_terminal::vte::ansi::{Color, CursorShape, CursorStyle, NamedColor, Processor};
+use alacritty_terminal::vte::ansi::{Color, CursorShape, CursorStyle, NamedColor};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SnapshotOptions {
@@ -16,22 +16,21 @@ pub struct SnapshotOptions {
 
 /// Escape sequences that recreate `term` on a blank terminal of the same size.
 ///
-/// While an alternate screen is active the primary screen is serialized first,
-/// which briefly swaps the screens; the alternate screen is restored afterwards.
+/// While an alternate screen is active the primary screen is serialized first, which
+/// briefly swaps the screens; the alternate grid is then put back exactly as it was.
 pub fn snapshot<L: EventListener>(term: &mut Term<L>, options: SnapshotOptions) -> Vec<u8> {
     let mut out = String::from("\x1b[0m\x1b[H\x1b[J");
     if term.mode().contains(TermMode::ALT_SCREEN) {
         let alt_screen = positioned_screen(term.grid());
+        let alt_grid = term.grid().clone();
         term.swap_alt();
         flowing_lines(&mut out, term.grid(), options.scrollback);
         cursor_position(&mut out, term.grid());
         out.push_str("\x1b[?1049h");
         term.swap_alt();
-        let tail = state_tail(term);
-        let mut restore = Processor::<alacritty_terminal::vte::ansi::StdSyncHandler>::new();
-        restore.advance(term, format!("\x1b[?6l\x1b[r{alt_screen}{tail}").as_bytes());
+        *term.grid_mut() = alt_grid;
         out.push_str(&alt_screen);
-        out.push_str(&tail);
+        out.push_str(&state_tail(term));
     } else {
         flowing_lines(&mut out, term.grid(), options.scrollback);
         out.push_str(&state_tail(term));
@@ -48,20 +47,31 @@ fn flowing_lines(out: &mut String, grid: &Grid<Cell>, scrollback: bool) {
         let wraps = row_wraps(grid, Line(line));
         write_row(out, grid, Line(line), &mut pen, !wraps);
         if !wraps && line != last {
-            out.push_str("\x1b[0m\r\n");
-            pen = Pen::default();
+            finish(out, &mut pen);
+            out.push_str("\r\n");
         }
     }
+    finish(out, &mut pen);
+}
+
+/// Ends a run of styled cells, closing any open hyperlink so it cannot spill onto
+/// whatever is written next.
+fn finish(out: &mut String, pen: &mut Pen) {
+    if pen.link.is_some() {
+        out.push_str("\x1b]8;;\x1b\\");
+    }
     out.push_str("\x1b[0m");
+    *pen = Pen::default();
 }
 
 fn positioned_screen(grid: &Grid<Cell>) -> String {
     let mut out = String::new();
     for line in 0..grid.screen_lines() as i32 {
         out.push_str(&format!("\x1b[0m\x1b[{};1H\x1b[2K", line + 1));
-        write_row(&mut out, grid, Line(line), &mut Pen::default(), true);
+        let mut pen = Pen::default();
+        write_row(&mut out, grid, Line(line), &mut pen, true);
+        finish(&mut out, &mut pen);
     }
-    out.push_str("\x1b[0m");
     out
 }
 
@@ -264,28 +274,33 @@ fn state_tail<L>(term: &Term<L>) -> String {
     }
     write_cursor_style(&mut out, term.cursor_style());
 
+    if mode.contains(TermMode::ORIGIN) {
+        out.push_str("\x1b[?6h");
+    }
     let grid = term.grid();
     let cursor = &grid.cursor;
     if cursor.input_needs_wrap {
-        let point = cursor.point;
+        let mut point = cursor.point;
+        if grid[point.line][point.column]
+            .flags
+            .contains(Flags::WIDE_CHAR_SPACER)
+            && point.column.0 > 0
+        {
+            point.column -= 1;
+        }
         out.push_str(&format!(
             "\x1b[{};{}H",
             point.line.0 + 1,
             point.column.0 + 1
         ));
-        write_cell(
-            &mut out,
-            &grid[point.line][point.column],
-            &mut Pen::default(),
-        );
+        let mut pen = Pen::default();
+        write_cell(&mut out, &grid[point.line][point.column], &mut pen);
+        finish(&mut out, &mut pen);
     } else {
         cursor_position(&mut out, grid);
     }
     let template = Pen::of(&cursor.template);
     out.push_str(&format!("\x1b[0{}m", template.sgr));
-    if mode.contains(TermMode::ORIGIN) {
-        out.push_str("\x1b[?6h");
-    }
     out
 }
 

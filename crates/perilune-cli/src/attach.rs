@@ -5,6 +5,7 @@ use anyhow::{Context, Result, bail};
 use perilune_client::{Connection, SessionSender, refreshable_env};
 use perilune_config::{Chord, Config, Paths};
 use perilune_proto::{AttachRequest, HostMessage, SessionId, WinSize};
+use perilune_term::ClipboardReadFilter;
 use signal_hook::consts::{SIGTERM, SIGWINCH};
 use signal_hook::iterator::Signals;
 
@@ -57,10 +58,11 @@ pub fn attach_id(paths: &Paths, id: SessionId, scrollback: bool) -> Result<ExitC
     spawn_signal_relay(sender)?;
 
     let mut stdout = io::stdout().lock();
+    let mut filter = ClipboardReadFilter::default();
     let outcome = loop {
         match receiver.recv() {
             Ok(Some(HostMessage::Snapshot(bytes) | HostMessage::Output(bytes))) => {
-                stdout.write_all(&bytes)?;
+                stdout.write_all(&filter.filter(&bytes))?;
                 stdout.flush()?;
             }
             Ok(Some(HostMessage::Exited(status))) => {

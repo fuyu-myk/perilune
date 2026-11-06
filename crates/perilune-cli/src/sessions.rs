@@ -7,6 +7,7 @@ use anyhow::{Context, Result, bail};
 use perilune_client::{Connection, SpawnOptions, live_sessions, prune_stale, spawn_host};
 use perilune_config::Paths;
 use perilune_proto::{SessionId, SessionInfo, WinSize};
+use perilune_safety::text::reveal_line;
 
 use crate::attach;
 
@@ -100,15 +101,18 @@ pub fn list(paths: &Paths, ids_only: bool) -> Result<ExitCode> {
         println!(
             "{marker}{:<9} {:<16} {:<9} {:<8} {:<12} {}",
             info.id,
-            truncate(info.name.as_ref().map_or("", |name| name.as_str()), 16),
+            truncate(
+                &reveal_line(info.name.as_ref().map_or("", |name| name.as_str())),
+                16
+            ),
             if info.attached {
                 "attached"
             } else {
                 "detached"
             },
             age(info.created_unix),
-            truncate(info.foreground.as_deref().unwrap_or(""), 12),
-            info.cwd.as_deref().map(shorten_home).unwrap_or_default(),
+            truncate(&reveal_line(info.foreground.as_deref().unwrap_or("")), 12),
+            reveal_line(&info.cwd.as_deref().map(shorten_home).unwrap_or_default()),
         );
     }
     Ok(ExitCode::SUCCESS)

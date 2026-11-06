@@ -66,7 +66,7 @@ fn show(title: &str, body: &str) {
             .spawn()
     } else {
         Command::new("notify-send")
-            .args([title, body])
+            .args(["--", title, body])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()

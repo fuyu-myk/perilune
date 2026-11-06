@@ -53,7 +53,10 @@ pub fn run(paths: &Paths, command: DirCommand) -> Result<ExitCode> {
         }
         DirCommand::List => {
             for dir in store.ranked() {
-                println!("{}", display_path(&dir));
+                println!(
+                    "{}",
+                    perilune_safety::text::reveal_line(&display_path(&dir))
+                );
             }
         }
     }

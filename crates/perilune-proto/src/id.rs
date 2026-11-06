@@ -69,7 +69,7 @@ pub enum InvalidName {
     Empty,
     #[error("session names are at most {MAX_NAME_CHARS} characters")]
     TooLong,
-    #[error("session names cannot contain control characters")]
+    #[error("session names cannot contain control or invisible formatting characters")]
     Control,
 }
 
@@ -90,11 +90,26 @@ impl FromStr for SessionName {
         if trimmed.chars().count() > MAX_NAME_CHARS {
             return Err(InvalidName::TooLong);
         }
-        if trimmed.chars().any(char::is_control) {
+        if trimmed
+            .chars()
+            .any(|c| c.is_control() || is_invisible_format(c))
+        {
             return Err(InvalidName::Control);
         }
         Ok(Self(trimmed.to_owned()))
     }
+}
+
+/// Zero-width and bidirectional formatting characters that change how text reads.
+fn is_invisible_format(c: char) -> bool {
+    matches!(
+        c,
+        '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{2069}'
+            | '\u{061c}'
+            | '\u{feff}'
+    )
 }
 
 impl fmt::Display for SessionName {
@@ -157,6 +172,10 @@ mod tests {
         assert_eq!("".parse::<SessionName>(), Err(InvalidName::Empty));
         assert_eq!(
             "a\u{1b}[2J".parse::<SessionName>(),
+            Err(InvalidName::Control)
+        );
+        assert_eq!(
+            "build\u{202e}txt".parse::<SessionName>(),
             Err(InvalidName::Control)
         );
         assert_eq!(

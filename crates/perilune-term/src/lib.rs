@@ -2,6 +2,7 @@
 //! reattached screen matches exactly what the host recorded.
 
 mod capture;
+mod filter;
 mod markers;
 mod snapshot;
 
@@ -9,6 +10,7 @@ use std::time::Instant;
 
 pub use alacritty_terminal;
 pub use capture::OutputCapture;
+pub use filter::ClipboardReadFilter;
 pub use markers::{Marker, MarkerScanner};
 pub use snapshot::{SnapshotOptions, snapshot};
 
@@ -74,13 +76,30 @@ impl<L: EventListener> Screen<L> {
     ) {
         let mut start = 0;
         for (end, marker) in self.markers.scan(bytes) {
-            self.parser.advance(&mut self.term, &bytes[start..end]);
+            self.advance(&bytes[start..end]);
             on_segment(&mut self.term, &bytes[start..end], Some(&marker));
             start = end;
         }
         if start < bytes.len() {
-            self.parser.advance(&mut self.term, &bytes[start..]);
+            self.advance(&bytes[start..]);
             on_segment(&mut self.term, &bytes[start..], None);
+        }
+    }
+
+    /// Program output must never take the session down, so a panic inside the terminal
+    /// core resets this screen instead of unwinding into the caller.
+    fn advance(&mut self, bytes: &[u8]) {
+        let fed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.parser.advance(&mut self.term, bytes);
+        }));
+        if fed.is_err() {
+            self.parser = Processor::new();
+            let reset = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                self.parser.advance(&mut self.term, b"\x1bc");
+            }));
+            if reset.is_err() {
+                eprintln!("perilune: the terminal could not be reset after an error");
+            }
         }
     }
 
@@ -300,5 +319,64 @@ mod tests {
             "ok]0;eviltxt"
         );
         assert_eq!(sanitize_title(&"x".repeat(1000)).len(), MAX_TITLE_CHARS);
+    }
+
+    #[test]
+    fn snapshots_leave_the_hosts_alternate_screen_untouched() {
+        let mut original = screen(20, 4);
+        original.feed(
+            b"prompt\r\n\x1b[?1049h\x1b[2;3r\x1b[1;8Hvim\x1b[>1u",
+            |_, _, _| {},
+        );
+        let before = original.term().grid().cursor.point;
+        let copy = round_trip(&mut original, SnapshotOptions::default());
+        assert_eq!(
+            original.term().grid().cursor.point,
+            before,
+            "host cursor unchanged"
+        );
+        assert_eq!(
+            copy.term().grid().cursor.point,
+            before,
+            "client cursor matches"
+        );
+        original.feed(b"\x1b[<u", |_, _, _| {});
+        assert!(
+            !original
+                .term()
+                .mode()
+                .contains(TermMode::DISAMBIGUATE_ESC_CODES),
+            "snapshots must not push keyboard modes onto the host"
+        );
+    }
+
+    #[test]
+    fn hyperlinks_end_with_their_line() {
+        let mut original = screen(20, 3);
+        original.feed(
+            b"\x1b]8;;https://a.example\x1b\\link\x1b]8;;\x1b\\\r\nplain",
+            |_, _, _| {},
+        );
+        let mut copy = round_trip(&mut original, SnapshotOptions::default());
+        assert!(copy.term().grid()[Line(1)][Column(0)].hyperlink().is_none());
+        copy.feed(b" more", |_, _, _| {});
+        assert!(copy.term().grid()[Line(1)][Column(6)].hyperlink().is_none());
+    }
+
+    #[test]
+    fn a_wide_character_with_a_pending_wrap_survives() {
+        let mut original = screen(10, 2);
+        original.feed("abcdefgh中".as_bytes(), |_, _, _| {});
+        let copy = round_trip(&mut original, SnapshotOptions::default());
+        assert_eq!(text_of(&copy), text_of(&original));
+    }
+
+    #[test]
+    fn hostile_output_resets_the_screen_instead_of_panicking() {
+        let mut original = screen(10, 2);
+        let pushes = b"\x1b[>1u".repeat(4200);
+        original.feed(&pushes, |_, _, _| {});
+        original.feed(b"still alive", |_, _, _| {});
+        assert!(text_of(&original).iter().any(|line| line.contains("still")));
     }
 }

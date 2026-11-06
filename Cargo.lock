@@ -3454,6 +3454,7 @@ dependencies = [
  "perilune-prompt",
  "perilune-proto",
  "perilune-safety",
+ "perilune-term",
  "perilune-trust",
  "rustix 1.1.6",
  "signal-hook 0.4.6",

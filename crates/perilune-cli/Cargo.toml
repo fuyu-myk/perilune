@@ -15,6 +15,7 @@ path = "src/main.rs"
 perilune-proto.workspace = true
 perilune-config.workspace = true
 perilune-client.workspace = true
+perilune-term.workspace = true
 perilune-prompt.workspace = true
 perilune-fuzzy.workspace = true
 perilune-safety.workspace = true

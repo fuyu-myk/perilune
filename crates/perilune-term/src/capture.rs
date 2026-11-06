@@ -5,8 +5,8 @@ use std::collections::VecDeque;
 
 use alacritty_terminal::vte::{Params, Parser, Perform};
 
-const MAX_LINES: usize = 10_000;
-const MAX_LINE_CHARS: usize = 4096;
+const MAX_LINES: usize = 5_000;
+const MAX_LINE_CHARS: usize = 1024;
 
 #[derive(Default)]
 pub struct OutputCapture {
@@ -82,9 +82,10 @@ impl Perform for CapturedText {
             0x08 => self.column = self.column.saturating_sub(1),
             b'\t' => {
                 let next_stop = (self.column / 8 + 1) * 8;
-                while self.column < next_stop {
+                while self.column < next_stop.min(MAX_LINE_CHARS) {
                     self.print(' ');
                 }
+                self.column = next_stop;
             }
             _ => {}
         }
@@ -134,6 +135,13 @@ mod tests {
             capture(b"\x1b]0;title\x07\x1b]8;;https://x\x07link\x1b]8;;\x07\n"),
             "link"
         );
+    }
+
+    #[test]
+    fn a_tab_after_an_overlong_line_terminates() {
+        let mut long = vec![b'x'; MAX_LINE_CHARS + 10];
+        long.extend_from_slice(b"\tafter\n");
+        assert_eq!(capture(&long).chars().count(), MAX_LINE_CHARS);
     }
 
     #[test]

@@ -100,9 +100,13 @@ fn parse_osc(payload: &[u8]) -> Option<Marker> {
     let after_scheme = url.strip_prefix("file://")?;
     let slash = after_scheme.find('/')?;
     let (host, path) = after_scheme.split_at(slash);
+    let path = percent_decode(path)?;
+    if path.chars().any(char::is_control) || host.chars().any(char::is_control) {
+        return None;
+    }
     Some(Marker::WorkingDirectory {
         host: host.to_owned(),
-        path: percent_decode(path)?,
+        path,
     })
 }
 
@@ -223,5 +227,10 @@ mod tests {
     #[test]
     fn bad_percent_escapes_are_rejected() {
         assert!(scan_all(b"\x1b]7;file:///a%zz\x07").is_empty());
+    }
+
+    #[test]
+    fn directories_with_control_characters_are_rejected() {
+        assert!(scan_all(b"\x1b]7;file:///tmp/%1b%5d52;c;eA==\x07").is_empty());
     }
 }
