@@ -86,7 +86,7 @@ impl App {
             Key::Named(Named::Enter)
                 if !matches!(
                     self.overlays.get(&window),
-                    Some(Overlay::Settings(_) | Overlay::Search(_))
+                    Some(Overlay::Settings(_) | Overlay::Search(_) | Overlay::Clipboard { .. })
                 ) =>
             {
                 self.confirm_overlay(window)

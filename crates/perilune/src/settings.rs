@@ -195,13 +195,19 @@ fn write_setting(paths: &Paths, field: Field, value: &Value) -> Result<Config, S
     Ok(config)
 }
 
+/// Replaces the file a symlinked config points at, keeping its permissions.
 fn write_atomically(path: &Path, contents: &str) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
+    let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    if let Some(parent) = target.parent() {
         fs::create_dir_all(parent)?;
     }
-    let tmp = path.with_extension("toml.tmp");
+    let permissions = fs::metadata(&target).map(|meta| meta.permissions()).ok();
+    let tmp = target.with_extension("toml.tmp");
     fs::write(&tmp, contents)?;
-    fs::rename(tmp, path)
+    if let Some(permissions) = permissions {
+        fs::set_permissions(&tmp, permissions)?;
+    }
+    fs::rename(tmp, target)
 }
 
 impl App {
@@ -448,6 +454,30 @@ mod tests {
         assert!(text.contains("font_size = 15.5"));
         assert!(text.contains("[app.cursor]") || text.contains("cursor"));
         assert_eq!(config.app.font_size, 15.5);
+    }
+
+    #[test]
+    fn edits_follow_a_symlinked_config_and_keep_its_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let (dir, paths) = sandbox(None);
+        let dotfiles = dir.path().join("dotfiles");
+        fs::create_dir_all(&dotfiles).unwrap();
+        let real = dotfiles.join("perilune.toml");
+        fs::write(&real, "[app]\n").unwrap();
+        fs::set_permissions(&real, fs::Permissions::from_mode(0o640)).unwrap();
+        fs::create_dir_all(paths.config_file.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&real, &paths.config_file).unwrap();
+
+        write_setting(&paths, Field::Padding, &Value::Number(6.0)).unwrap();
+
+        assert!(
+            fs::symlink_metadata(&paths.config_file)
+                .unwrap()
+                .is_symlink()
+        );
+        assert!(fs::read_to_string(&real).unwrap().contains("padding = 6"));
+        let mode = fs::metadata(&real).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o640);
     }
 
     #[test]

@@ -3425,6 +3425,7 @@ dependencies = [
  "iced",
  "iced_wgpu",
  "nucleo-matcher",
+ "percent-encoding",
  "perilune-client",
  "perilune-config",
  "perilune-proto",

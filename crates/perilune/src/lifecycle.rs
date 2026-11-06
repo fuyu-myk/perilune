@@ -113,18 +113,26 @@ impl App {
     pub fn on_event(&mut self, event: AppEvent) -> Task<Message> {
         match event {
             AppEvent::Connected { pane, sender, info } => {
-                if let Some(pane) = self.panes.get_mut(&pane) {
-                    if sender.resize(pane.size).is_err() {
-                        eprintln!("perilune: could not size the new session");
+                let Some(state) = self.panes.get_mut(&pane) else {
+                    if self.abandoned.remove(&pane) == Some(Closing::End) {
+                        self.end_session(info.id);
                     }
-                    pane.cwd = pane.cwd.take().or_else(|| info.cwd.clone());
-                    pane.info = Some(*info);
-                    pane.sender = Some(sender);
-                    pane.state = PaneState::Running;
+                    if sender.detach().is_err() {
+                        eprintln!("perilune: the session was already gone when detaching");
+                    }
+                    return Task::none();
+                };
+                if sender.resize(state.size).is_err() {
+                    eprintln!("perilune: could not size the new session");
                 }
+                state.cwd = state.cwd.take().or_else(|| info.cwd.clone());
+                state.info = Some(*info);
+                state.sender = Some(sender);
+                state.state = PaneState::Running;
                 self.save_layout();
             }
             AppEvent::Failed { pane, error } => {
+                self.abandoned.remove(&pane);
                 if let Some(pane) = self.panes.get_mut(&pane) {
                     pane.state = PaneState::Failed(error.clone());
                 }
@@ -188,7 +196,8 @@ impl App {
                 Task::none()
             }
             (ClipboardWrites::Ask, ClipboardPermission::Ask) => {
-                if let Some((window, _)) = crate::workspace::find_window(self.windows.iter(), pane)
+                if let Some(window) = self.visible_window_of(pane)
+                    && !self.overlays.contains_key(&window)
                 {
                     self.overlays
                         .insert(window, Overlay::Clipboard { pane, text });
@@ -196,6 +205,12 @@ impl App {
                 Task::none()
             }
         }
+    }
+
+    /// The window showing this pane right now, so a prompt is never about something out of view.
+    fn visible_window_of(&self, pane: PaneId) -> Option<window::Id> {
+        let (window, tab) = crate::workspace::find_window(self.windows.iter(), pane)?;
+        (self.windows.get(&window)?.active == tab).then_some(window)
     }
 
     fn attention_for(&self, pane: PaneId) -> Task<Message> {
@@ -314,17 +329,29 @@ impl App {
         let Some(mut pane) = self.panes.remove(&pane) else {
             return;
         };
+        if pane.state == PaneState::Connecting {
+            let unseen = if pane.new_session {
+                Closing::End
+            } else {
+                closing
+            };
+            self.abandoned.insert(pane.id, unseen);
+        }
         if closing == Closing::End
             && let Some(id) = pane.session_id()
         {
-            let paths = self.paths.clone();
-            std::thread::spawn(move || {
-                if let Err(err) = Connection::open(&paths, id).and_then(Connection::kill) {
-                    eprintln!("perilune: could not end session {id}: {err}");
-                }
-            });
+            self.end_session(id);
         }
         pane.detach();
+    }
+
+    fn end_session(&self, id: SessionId) {
+        let paths = self.paths.clone();
+        std::thread::spawn(move || {
+            if let Err(err) = Connection::open(&paths, id).and_then(Connection::kill) {
+                eprintln!("perilune: could not end session {id}: {err}");
+            }
+        });
     }
 
     pub fn close_tab(&mut self, window: window::Id, index: usize) -> Task<Message> {

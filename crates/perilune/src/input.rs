@@ -5,10 +5,10 @@ use iced::keyboard::{self, Key, Location, Modifiers};
 use iced::{Task, window};
 use perilune_config::{Chord, OptionAsAlt};
 use perilune_safety::paste::{analyze_paste, bracketed_payload};
-use perilune_term::alacritty_terminal::grid::Scroll;
+use perilune_term::alacritty_terminal::grid::{Dimensions, Scroll};
 use perilune_term::alacritty_terminal::index::{Column, Line, Point, Side};
 use perilune_term::alacritty_terminal::selection::{Selection, SelectionType};
-use perilune_term::alacritty_terminal::term::TermMode;
+use perilune_term::alacritty_terminal::term::{Term, TermMode};
 
 use crate::app::{App, Message};
 use crate::keys::{KeyPress, encode};
@@ -17,7 +17,10 @@ use crate::overlay::Overlay;
 use crate::pane::PaneId;
 use crate::terminal_view::{Pointer, PointerButton, PointerKind};
 
-const OPENABLE_SCHEMES: &[&str] = &["http://", "https://", "file://"];
+const WEB_SCHEMES: &[&str] = &["http://", "https://"];
+const FILE_SCHEME: &str = "file://";
+/// Input frames stay well under the protocol limit however large the paste.
+const PASTE_CHUNK: usize = 256 * 1024;
 
 impl App {
     pub fn on_keyboard(&mut self, window: window::Id, event: keyboard::Event) -> Task<Message> {
@@ -158,6 +161,9 @@ impl App {
         let reporting = mouse::wants_reports(mode) && !pointer.modifiers.shift();
         let offset = screen.term().grid().display_offset() as i32;
         let point = Point::new(Line(pointer.row as i32 - offset), Column(pointer.column));
+        let hovered = matches!(pointer.kind, PointerKind::Move)
+            .then(|| link_at(screen.term(), point))
+            .flatten();
         let side = if pointer.right_half {
             Side::Right
         } else {
@@ -210,7 +216,7 @@ impl App {
                 let (button, action) = match kind {
                     PointerKind::Press(button) => (report_button(button), mouse::Action::Press),
                     PointerKind::Release(button) => (report_button(button), mouse::Action::Release),
-                    PointerKind::Drag => (mouse::Button::Left, mouse::Action::Motion),
+                    PointerKind::Drag(button) => (report_button(button), mouse::Action::Motion),
                     _ => (mouse::Button::Hover, mouse::Action::Motion),
                 };
                 outgoing.extend(
@@ -219,10 +225,7 @@ impl App {
                 );
             }
             PointerKind::Press(PointerButton::Left) if pointer.modifiers.logo() => {
-                let link = screen.term().grid()[point]
-                    .hyperlink()
-                    .map(|link| link.uri().to_owned());
-                if let Some(uri) = link {
+                if let Some(uri) = link_at(screen.term(), point) {
                     open_link(&uri);
                 }
             }
@@ -241,7 +244,7 @@ impl App {
                     }
                 }
             }
-            PointerKind::Drag => {
+            PointerKind::Drag(PointerButton::Left) => {
                 if let Some(selection) = screen.term_mut().selection.as_mut() {
                     selection.update(point, side);
                 }
@@ -261,6 +264,9 @@ impl App {
         drop(screen);
         if !outgoing.is_empty() {
             pane.send(&outgoing);
+        }
+        if matches!(pointer.kind, PointerKind::Move) {
+            self.hovered_link = hovered.map(|uri| (pane_id, uri));
         }
         task
     }
@@ -289,9 +295,13 @@ impl App {
         let Some(text) = text.filter(|text| !text.is_empty()) else {
             return Task::none();
         };
+        let window = crate::workspace::find_window(self.windows.iter(), pane).map(|(id, _)| id);
+        if window.is_some_and(|window| self.overlays.contains_key(&window)) {
+            return Task::none();
+        }
         let report = analyze_paste(&text);
         if report.needs_confirmation(&self.config.paste)
-            && let Some((window, _)) = crate::workspace::find_window(self.windows.iter(), pane)
+            && let Some(window) = window
         {
             let summary = report.summary();
             self.overlays.insert(
@@ -325,7 +335,9 @@ impl App {
             payload.replace("\r\n", "\r").replace('\n', "\r")
         };
         pane.screen().term_mut().scroll_display(Scroll::Bottom);
-        pane.send(bytes.as_bytes());
+        for chunk in bytes.as_bytes().chunks(PASTE_CHUNK) {
+            pane.send(chunk);
+        }
     }
 }
 
@@ -337,22 +349,62 @@ fn report_button(button: PointerButton) -> mouse::Button {
     }
 }
 
+fn link_at<T>(term: &Term<T>, point: Point) -> Option<String> {
+    let inside = point.column.0 < term.columns()
+        && point.line.0 < term.screen_lines() as i32
+        && point.line.0 >= -(term.history_size() as i32);
+    inside
+        .then(|| term.grid()[point].hyperlink())
+        .flatten()
+        .map(|link| link.uri().to_owned())
+}
+
+/// Web links open in the browser. Local files are only revealed, so a link can never launch one.
 fn open_link(uri: &str) {
-    if !OPENABLE_SCHEMES
-        .iter()
-        .any(|scheme| uri.to_ascii_lowercase().starts_with(scheme))
-    {
-        eprintln!("perilune: refusing to open a link with an unsupported scheme");
-        return;
-    }
     let opener = if cfg!(target_os = "macos") {
         "/usr/bin/open"
     } else {
         "xdg-open"
     };
-    if let Err(err) = std::process::Command::new(opener).arg(uri).spawn() {
+    let mut command = std::process::Command::new(opener);
+    match link_target(uri) {
+        Some(LinkTarget::Web) => command.arg(uri),
+        Some(LinkTarget::LocalFile(path)) if cfg!(target_os = "macos") => {
+            command.arg("-R").arg(path)
+        }
+        Some(LinkTarget::LocalFile(path)) => command.arg(path.parent().unwrap_or(&path)),
+        None => {
+            eprintln!("perilune: refusing to open a link that is not a web page or local file");
+            return;
+        }
+    };
+    if let Err(err) = command.spawn() {
         eprintln!("perilune: could not open link: {err}");
     }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum LinkTarget {
+    Web,
+    LocalFile(std::path::PathBuf),
+}
+
+fn link_target(uri: &str) -> Option<LinkTarget> {
+    let lower = uri.to_ascii_lowercase();
+    if WEB_SCHEMES.iter().any(|scheme| lower.starts_with(scheme)) {
+        return Some(LinkTarget::Web);
+    }
+    let rest = uri
+        .get(FILE_SCHEME.len()..)
+        .filter(|_| lower.starts_with(FILE_SCHEME))?;
+    let (host, path) = rest.split_at(rest.find('/')?);
+    if !(host.is_empty() || host.eq_ignore_ascii_case("localhost")) {
+        return None;
+    }
+    let decoded = percent_encoding::percent_decode_str(path)
+        .decode_utf8()
+        .ok()?;
+    Some(LinkTarget::LocalFile(decoded.into_owned().into()))
 }
 
 pub fn chord_of(key: &Key, modifiers: Modifiers) -> Option<Chord> {
@@ -424,5 +476,27 @@ mod tests {
         .unwrap();
         assert_eq!(chord, "cmd-alt-left".parse().unwrap());
         assert!(chord_of(&Key::Named(Named::Shift), Modifiers::SHIFT).is_none());
+    }
+
+    #[test]
+    fn links_open_the_web_and_only_reveal_local_files() {
+        assert_eq!(link_target("HTTPS://example.com/a"), Some(LinkTarget::Web));
+        assert_eq!(
+            link_target("file:///Users/me/My%20App.app"),
+            Some(LinkTarget::LocalFile("/Users/me/My App.app".into()))
+        );
+        assert_eq!(
+            link_target("file://localhost/tmp/x"),
+            Some(LinkTarget::LocalFile("/tmp/x".into()))
+        );
+        for refused in [
+            "file://evil.example/share/run.command",
+            "file:relative",
+            "javascript:alert(1)",
+            "x-apple.systempreferences:",
+            "file:///%FF",
+        ] {
+            assert_eq!(link_target(refused), None, "{refused}");
+        }
     }
 }

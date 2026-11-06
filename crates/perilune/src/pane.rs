@@ -2,12 +2,15 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
+use std::time::{Duration, Instant};
 
 use perilune_client::{
-    Connection, SessionReceiver, SessionSender, SpawnOptions, refreshable_env, spawn_host,
+    ClientError, Connection, SessionReceiver, SessionSender, SpawnOptions, refreshable_env,
+    spawn_host,
 };
 use perilune_config::Paths;
 use perilune_proto::{AttachRequest, HostMessage, SessionId, SessionInfo, WinSize};
+use perilune_safety::text::strip;
 use perilune_term::alacritty_terminal::event::{Event as TermEvent, EventListener, WindowSize};
 use perilune_term::alacritty_terminal::term::Config as TermConfig;
 use perilune_term::alacritty_terminal::vte::ansi::Rgb;
@@ -18,6 +21,9 @@ use crate::events::{self, AppEvent};
 use crate::marks::PromptMarks;
 
 pub type PaneId = u64;
+
+/// A connection that lasted this long is worth one automatic reattach when it drops.
+const STABLE_CONNECTION: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Default)]
 pub struct PaneListener(Arc<Mutex<Vec<TermEvent>>>);
@@ -75,6 +81,8 @@ pub struct Pane {
     pub size: WinSize,
     pub clipboard: ClipboardPermission,
     pub scroll_remainder: f32,
+    pub new_session: bool,
+    released: Arc<AtomicBool>,
 }
 
 pub struct StartOptions<'a> {
@@ -96,6 +104,8 @@ impl Pane {
         )));
         let dirty = Arc::new(AtomicBool::new(false));
         let marks = Arc::new(Mutex::new(PromptMarks::default()));
+        let released = Arc::new(AtomicBool::new(false));
+        let new_session = matches!(origin, Origin::New(_));
         let reader = Reader {
             id,
             screen: Arc::clone(&screen),
@@ -104,6 +114,8 @@ impl Pane {
             dirty: Arc::clone(&dirty),
             palette: options.palette,
             size,
+            released: Arc::clone(&released),
+            sync_timer: Arc::default(),
         };
         let paths = options.paths.clone();
         let replay = options.replay_scrollback;
@@ -121,6 +133,8 @@ impl Pane {
             size,
             clipboard: ClipboardPermission::Ask,
             scroll_remainder: 0.0,
+            new_session,
+            released,
         }
     }
 
@@ -163,6 +177,7 @@ impl Pane {
     }
 
     pub fn detach(&mut self) {
+        self.released.store(true, Ordering::Release);
         if let Some(sender) = self.sender.take()
             && sender.detach().is_err()
         {
@@ -174,17 +189,23 @@ impl Pane {
         self.info.as_ref().map(|info| info.id)
     }
 
+    /// Titles, names and directories come from the session, so hidden characters are removed.
     pub fn label(&self) -> String {
-        if let Some(title) = self.title.as_deref().filter(|title| !title.is_empty()) {
-            return title.to_owned();
-        }
-        if let Some(name) = self.info.as_ref().and_then(|info| info.name.as_ref()) {
-            return name.to_string();
-        }
-        self.cwd
+        let title = self.title.as_deref().map(strip);
+        let name = self
+            .info
+            .as_ref()
+            .and_then(|info| info.name.as_ref())
+            .map(|name| strip(name.as_str()));
+        let directory = self
+            .cwd
             .as_deref()
             .and_then(|cwd| std::path::Path::new(cwd).file_name())
-            .map(|name| name.to_string_lossy().into_owned())
+            .map(|name| strip(&name.to_string_lossy()));
+        [title, name, directory]
+            .into_iter()
+            .flatten()
+            .find(|label| !label.trim().is_empty())
             .unwrap_or_else(|| "shell".to_owned())
     }
 }
@@ -197,27 +218,26 @@ struct Reader {
     dirty: Arc<AtomicBool>,
     palette: Arc<RwLock<RenderPalette>>,
     size: WinSize,
+    released: Arc<AtomicBool>,
+    sync_timer: Arc<AtomicBool>,
+}
+
+struct Attached {
+    info: SessionInfo,
+    sender: SessionSender,
+    receiver: SessionReceiver,
+}
+
+#[derive(PartialEq, Eq)]
+enum Ending {
+    Closed,
+    Dropped,
 }
 
 impl Reader {
     fn run(self, paths: &Paths, origin: Origin, replay_scrollback: bool) {
-        let connected = match origin {
-            Origin::New(spawn) => {
-                spawn_host(paths, &spawn).and_then(|id| Connection::open(paths, id))
-            }
-            Origin::Attach(id) => Connection::open(paths, id),
-        };
-        let request = AttachRequest {
-            size: self.size,
-            env: refreshable_env(),
-            replay_scrollback,
-        };
-        let attached = connected.and_then(|connection| {
-            let info = connection.info().clone();
-            connection.attach(request).map(|halves| (info, halves))
-        });
-        let (info, (sender, receiver)) = match attached {
-            Ok(parts) => parts,
+        let mut attached = match self.connect(paths, origin, replay_scrollback) {
+            Ok(attached) => attached,
             Err(err) => {
                 events::send(AppEvent::Failed {
                     pane: self.id,
@@ -226,20 +246,61 @@ impl Reader {
                 return;
             }
         };
-        events::send(AppEvent::Connected {
-            pane: self.id,
-            sender: sender.clone(),
-            info: Box::new(info),
-        });
-        self.pump(sender, receiver);
+        loop {
+            let session = attached.info.id;
+            let since = Instant::now();
+            events::send(AppEvent::Connected {
+                pane: self.id,
+                sender: attached.sender.clone(),
+                info: Box::new(attached.info),
+            });
+            if self.pump(&attached.sender, attached.receiver) == Ending::Closed {
+                return;
+            }
+            let worth_retrying =
+                !self.released.load(Ordering::Acquire) && since.elapsed() >= STABLE_CONNECTION;
+            match worth_retrying
+                .then(|| self.connect(paths, Origin::Attach(session), false).ok())
+                .flatten()
+            {
+                Some(next) => attached = next,
+                None => {
+                    events::send(AppEvent::Disconnected(self.id));
+                    return;
+                }
+            }
+        }
     }
 
-    fn pump(self, sender: SessionSender, mut receiver: SessionReceiver) {
+    fn connect(
+        &self,
+        paths: &Paths,
+        origin: Origin,
+        replay_scrollback: bool,
+    ) -> Result<Attached, ClientError> {
+        let connection = match origin {
+            Origin::New(spawn) => Connection::open(paths, spawn_host(paths, &spawn)?)?,
+            Origin::Attach(id) => Connection::open(paths, id)?,
+        };
+        let info = connection.info().clone();
+        let (sender, receiver) = connection.attach(AttachRequest {
+            size: self.size,
+            env: refreshable_env(),
+            replay_scrollback,
+        })?;
+        Ok(Attached {
+            info,
+            sender,
+            receiver,
+        })
+    }
+
+    fn pump(&self, sender: &SessionSender, mut receiver: SessionReceiver) -> Ending {
         loop {
             match receiver.recv() {
                 Ok(Some(HostMessage::Output(bytes) | HostMessage::Snapshot(bytes))) => {
                     self.feed(&bytes);
-                    self.answer_terminal_events(&sender);
+                    self.answer_terminal_events(sender);
                     if !self.dirty.swap(true, Ordering::AcqRel) {
                         events::send(AppEvent::Dirty(self.id));
                     }
@@ -255,17 +316,14 @@ impl Reader {
                         pane: self.id,
                         status,
                     });
-                    return;
+                    return Ending::Closed;
                 }
                 Ok(Some(HostMessage::AttachedElsewhere)) => {
                     events::send(AppEvent::AttachedElsewhere(self.id));
-                    return;
+                    return Ending::Closed;
                 }
                 Ok(Some(_)) => {}
-                Ok(None) | Err(_) => {
-                    events::send(AppEvent::Disconnected(self.id));
-                    return;
-                }
+                Ok(None) | Err(_) => return Ending::Dropped,
             }
         }
     }
@@ -288,6 +346,9 @@ impl Reader {
         });
         drop(marks);
         screen.flush_expired_sync();
+        if let Some(deadline) = screen.sync_deadline() {
+            self.flush_sync_at(deadline);
+        }
         drop(screen);
         if let Some(path) = cwd {
             events::send(AppEvent::WorkingDirectory {
@@ -295,6 +356,39 @@ impl Reader {
                 path,
             });
         }
+    }
+
+    /// A synchronized update the program never ends still shows once its deadline passes.
+    fn flush_sync_at(&self, deadline: Instant) {
+        if self.sync_timer.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let screen = Arc::clone(&self.screen);
+        let timer = Arc::clone(&self.sync_timer);
+        let dirty = Arc::clone(&self.dirty);
+        let pane = self.id;
+        std::thread::spawn(move || {
+            let mut deadline = deadline;
+            loop {
+                std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
+                let mut screen = screen
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let flushed = screen.flush_expired_sync();
+                let next = screen.sync_deadline();
+                if next.is_none() {
+                    timer.store(false, Ordering::Release);
+                }
+                drop(screen);
+                if flushed && !dirty.swap(true, Ordering::AcqRel) {
+                    events::send(AppEvent::Dirty(pane));
+                }
+                match next {
+                    Some(next) => deadline = next,
+                    None => break,
+                }
+            }
+        });
     }
 
     fn answer_terminal_events(&self, sender: &SessionSender) {

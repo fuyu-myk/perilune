@@ -6,7 +6,7 @@ use iced::widget::{
 };
 use iced::{Background, Border, Color, Element, Fill, Length, Theme as IcedTheme, window};
 use perilune_config::{AppAction, TabBarPosition, Theme};
-use perilune_safety::text::reveal;
+use perilune_safety::text::{reveal, reveal_line};
 
 use crate::app::{App, Message};
 use crate::colors::{mix, to_iced};
@@ -18,6 +18,7 @@ use crate::workspace::WindowState;
 pub const TAB_BAR_HEIGHT: f32 = 32.0;
 const TAB_WIDTH: f32 = 190.0;
 const PREVIEW_LINES: usize = 8;
+const LINK_PREVIEW_CHARS: usize = 160;
 
 pub fn iced_theme(theme: &Theme) -> IcedTheme {
     let p = &theme.palette;
@@ -133,10 +134,30 @@ fn pane_body<'a>(
         }
         PaneState::Lost => Some("The session host stopped unexpectedly.".to_owned()),
     };
-    match banner {
-        None => view.into(),
-        Some(message) => stack![view, pane_banner(app, message)].into(),
+    let link = app
+        .hovered_link
+        .as_ref()
+        .filter(|(pane, _)| *pane == id)
+        .map(|(_, uri)| link_preview(app, uri));
+    match (banner, link) {
+        (Some(message), _) => stack![view, pane_banner(app, message)].into(),
+        (None, Some(link)) => stack![view, link].into(),
+        (None, None) => view.into(),
     }
+}
+
+/// Where a link really points, shown before it is opened.
+fn link_preview<'a>(app: &'a App, uri: &str) -> Element<'a, Message> {
+    let shown: String = uri.chars().take(LINK_PREVIEW_CHARS).collect();
+    let label = container(text(reveal_line(&shown)).size(12))
+        .padding([3, 8])
+        .style(card_style(app));
+    container(label)
+        .padding(6)
+        .width(Fill)
+        .height(Fill)
+        .align_bottom(Fill)
+        .into()
 }
 
 fn pane_banner<'a>(app: &'a App, message: String) -> Element<'a, Message> {

@@ -46,6 +46,7 @@ pub enum Message {
         bounds: Size,
     },
     Pointer(PaneId, Pointer),
+    PointerLeft(PaneId),
     TypeText(PaneId, String),
     Composing(PaneId, bool),
     Paste(PaneId, Option<String>),
@@ -78,6 +79,8 @@ pub struct App {
     pub pending_adopt: VecDeque<PaneId>,
     pub live_at_launch: Vec<SessionId>,
     pub last_notification: Option<std::time::Instant>,
+    pub abandoned: HashMap<PaneId, crate::lifecycle::Closing>,
+    pub hovered_link: Option<(PaneId, String)>,
     _watcher: Option<ConfigWatcher>,
 }
 
@@ -126,6 +129,8 @@ pub fn boot() -> (App, Task<Message>) {
         pending_adopt: VecDeque::new(),
         live_at_launch: Vec::new(),
         last_notification: None,
+        abandoned: HashMap::new(),
+        hovered_link: None,
         _watcher: watcher
             .map_err(|err| eprintln!("perilune: config changes will need a restart: {err}"))
             .ok(),
@@ -257,7 +262,6 @@ impl App {
                 {
                     tab.grid.resize(event.split, event.ratio);
                 }
-                self.save_layout();
                 Task::none()
             }
             Message::PaneDragged(window, event) => {
@@ -298,6 +302,16 @@ impl App {
                 Task::none()
             }
             Message::Pointer(pane, pointer) => self.on_pointer(pane, pointer),
+            Message::PointerLeft(pane) => {
+                if self
+                    .hovered_link
+                    .as_ref()
+                    .is_some_and(|(hovered, _)| *hovered == pane)
+                {
+                    self.hovered_link = None;
+                }
+                Task::none()
+            }
             Message::TypeText(pane, text) => {
                 self.type_text(pane, &text);
                 Task::none()
@@ -441,6 +455,10 @@ impl App {
         self.font = font_spec(&self.config, self.font_delta);
         self.refresh_cells();
         self.apply_theme();
+        let term_config = self.term_config();
+        for pane in self.panes.values() {
+            pane.screen().term_mut().set_options(term_config.clone());
+        }
     }
 }
 

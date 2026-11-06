@@ -30,7 +30,7 @@ pub enum PointerButton {
 pub enum PointerKind {
     Press(PointerButton),
     Release(PointerButton),
-    Drag,
+    Drag(PointerButton),
     Move,
     Scroll { lines: f32 },
 }
@@ -242,6 +242,9 @@ impl Widget<Message, iced::Theme, iced::Renderer> for TerminalView<'_> {
             Event::Mouse(mouse::Event::CursorMoved { position }) => {
                 let inside = bounds.contains(*position);
                 if state.pressed.is_none() && !inside {
+                    if state.last_cell.take().is_some() {
+                        shell.publish(Message::PointerLeft(self.pane.id));
+                    }
                     return;
                 }
                 let (row, column, _) = self.cell_at(bounds, *position);
@@ -249,10 +252,9 @@ impl Widget<Message, iced::Theme, iced::Renderer> for TerminalView<'_> {
                     return;
                 }
                 state.last_cell = Some((row, column));
-                let kind = if state.pressed.is_some() {
-                    PointerKind::Drag
-                } else {
-                    PointerKind::Move
+                let kind = match state.pressed {
+                    Some(button) => PointerKind::Drag(button),
+                    None => PointerKind::Move,
                 };
                 shell.publish(self.pointer(state, bounds, *position, kind));
             }
@@ -269,10 +271,19 @@ impl Widget<Message, iced::Theme, iced::Renderer> for TerminalView<'_> {
             }
             Event::InputMethod(event) if self.focused => match event {
                 input_method::Event::Opened | input_method::Event::Closed => {
-                    state.preedit = matches!(event, input_method::Event::Opened).then(Preedit::new);
-                    shell.publish(Message::Composing(self.pane.id, state.preedit.is_some()));
+                    if state.preedit.take().is_some() {
+                        shell.publish(Message::Composing(self.pane.id, false));
+                    }
+                }
+                input_method::Event::Preedit(content, _) if content.is_empty() => {
+                    state.preedit = None;
+                    shell.publish(Message::Composing(self.pane.id, false));
+                    shell.request_redraw();
                 }
                 input_method::Event::Preedit(content, selection) => {
+                    if state.preedit.is_none() {
+                        shell.publish(Message::Composing(self.pane.id, true));
+                    }
                     state.preedit = Some(Preedit {
                         content: content.clone(),
                         selection: selection.clone(),
