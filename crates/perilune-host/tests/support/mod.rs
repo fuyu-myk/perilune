@@ -146,6 +146,20 @@ impl VirtualTerminal {
         self.sender.input(bytes).unwrap();
     }
 
+    /// Resizes the way the app does: the local screen first, then the session.
+    pub fn resize(&mut self, columns: u16, rows: u16) {
+        self.screen
+            .resize(TermSize::new(columns.into(), rows.into()));
+        self.sender.resize(WinSize::cells(columns, rows)).unwrap();
+    }
+
+    pub fn settle(&mut self, quiet: Duration) {
+        let deadline = Instant::now() + quiet;
+        while Instant::now() < deadline {
+            self.pump(Duration::from_millis(20));
+        }
+    }
+
     pub fn type_line(&mut self, line: &str) {
         self.sender.input(format!("{line}\r").as_bytes()).unwrap();
     }

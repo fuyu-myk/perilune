@@ -161,3 +161,28 @@ fn destructive_commands_are_previewed_and_can_be_cancelled() {
     terminal.wait_for("still-here\n");
     terminal.type_line("exit");
 }
+
+#[test]
+fn resizing_redraws_the_prompt_once() {
+    let (root, paths) = sandbox();
+    let work = root.path().join("resize-me");
+    std::fs::create_dir_all(&work).unwrap();
+    let Some(id) = start_fish(&paths, &work) else {
+        return;
+    };
+    let mut terminal = VirtualTerminal::attach(&paths, id);
+    terminal.wait_for("❯");
+    for columns in [90, 80, 70, 60, 52, 45, 60, 80] {
+        terminal.resize(columns, support::ROWS);
+        terminal.settle(Duration::from_millis(60));
+    }
+    terminal.settle(Duration::from_millis(500));
+    let screen = terminal.text();
+
+    assert_eq!(
+        screen.matches("resize-me").count(),
+        1,
+        "one info line after resizing:\n{screen}"
+    );
+    terminal.type_line("exit");
+}

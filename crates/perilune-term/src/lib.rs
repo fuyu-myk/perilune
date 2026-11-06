@@ -17,7 +17,9 @@ pub use snapshot::{SnapshotOptions, snapshot};
 use alacritty_terminal::Term;
 use alacritty_terminal::event::EventListener;
 use alacritty_terminal::grid::Dimensions;
+use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::term::Config;
+use alacritty_terminal::term::cell::{Cell, Flags};
 use alacritty_terminal::vte::ansi::{Processor, StdSyncHandler};
 
 const MAX_TITLE_CHARS: usize = 256;
@@ -51,11 +53,19 @@ impl Dimensions for TermSize {
     }
 }
 
+/// The shell prompt on screen, known from its markers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Prompt {
+    line_breaks: usize,
+    drawn: bool,
+}
+
 /// A terminal grid plus the parser state needed to keep feeding it.
 pub struct Screen<L: EventListener> {
     term: Term<L>,
     parser: Processor<StdSyncHandler>,
     markers: MarkerScanner,
+    prompt: Option<Prompt>,
 }
 
 impl<L: EventListener> Screen<L> {
@@ -64,6 +74,7 @@ impl<L: EventListener> Screen<L> {
             term: Term::new(config, &size, listener),
             parser: Processor::new(),
             markers: MarkerScanner::default(),
+            prompt: None,
         }
     }
 
@@ -77,12 +88,35 @@ impl<L: EventListener> Screen<L> {
         let mut start = 0;
         for (end, marker) in self.markers.scan(bytes) {
             self.advance(&bytes[start..end]);
+            self.track_prompt(&bytes[start..end], Some(&marker));
             on_segment(&mut self.term, &bytes[start..end], Some(&marker));
             start = end;
         }
         if start < bytes.len() {
             self.advance(&bytes[start..]);
+            self.track_prompt(&bytes[start..], None);
             on_segment(&mut self.term, &bytes[start..], None);
+        }
+    }
+
+    fn track_prompt(&mut self, segment: &[u8], marker: Option<&Marker>) {
+        if let Some(prompt) = self.prompt.as_mut().filter(|prompt| !prompt.drawn) {
+            prompt.line_breaks += segment.iter().filter(|byte| **byte == b'\n').count();
+        }
+        match marker {
+            Some(Marker::PromptStart) => {
+                self.prompt = Some(Prompt {
+                    line_breaks: 0,
+                    drawn: false,
+                })
+            }
+            Some(Marker::InputStart) => {
+                if let Some(prompt) = self.prompt.as_mut() {
+                    prompt.drawn = true;
+                }
+            }
+            Some(Marker::CommandStart { .. } | Marker::CommandEnd { .. }) => self.prompt = None,
+            _ => {}
         }
     }
 
@@ -127,8 +161,42 @@ impl<L: EventListener> Screen<L> {
         self.parser.sync_timeout().sync_timeout()
     }
 
+    /// A prompt on screen is blanked before the grid rewraps, as the shell redraws it at
+    /// the new width and would otherwise leave the rewrapped copy behind.
     pub fn resize(&mut self, size: TermSize) {
+        if size.columns != self.term.columns()
+            && let Some(top) = self.prompt_top()
+        {
+            let grid = self.term.grid_mut();
+            for line in top.0..grid.screen_lines() as i32 {
+                grid[Line(line)].reset(&Cell::default());
+            }
+        }
         self.term.resize(size);
+    }
+
+    /// First row of the prompt: the cursor's line, then one line up per line break the
+    /// shell printed in its prompt, where each line may have wrapped across rows.
+    fn prompt_top(&self) -> Option<Line> {
+        let prompt = self.prompt.filter(|prompt| prompt.drawn)?;
+        let grid = self.term.grid();
+        let topmost = grid.topmost_line();
+        let last_column = Column(grid.columns() - 1);
+        let wrapped = |line: Line| grid[line][last_column].flags.contains(Flags::WRAPLINE);
+        let line_start = |mut line: Line| {
+            while line > topmost && wrapped(line - 1) {
+                line -= 1;
+            }
+            line
+        };
+        let mut top = line_start(grid.cursor.point.line);
+        for _ in 0..prompt.line_breaks {
+            if top <= topmost {
+                break;
+            }
+            top = line_start(top - 1);
+        }
+        Some(top)
     }
 
     pub fn term(&self) -> &Term<L> {
@@ -188,6 +256,47 @@ mod tests {
                     .to_owned()
             })
             .collect()
+    }
+
+    /// Draws a two-line prompt the way fish does, with the clock padded to the right edge.
+    fn draw_prompt(screen: &mut Screen<VoidListener>, columns: usize, redraw: bool) {
+        let clock = "12:00";
+        let info = format!("~{}{clock}", " ".repeat(columns - 1 - clock.len()));
+        let lead = if redraw { "\r\r\x1b[A\x1b[K" } else { "" };
+        let bytes =
+            format!("{lead}\x1b]133;A\x1b\\{info}\r\n\u{276f} \x1b]133;B\x1b\\\x1b[J\r\x1b[2C");
+        screen.feed(bytes.as_bytes(), |_, _, _| {});
+    }
+
+    #[test]
+    fn resizing_at_a_prompt_lets_the_shell_redraw_it_cleanly() {
+        let mut screen = screen(30, 6);
+        screen.feed(b"earlier output\r\n", |_, _, _| {});
+        draw_prompt(&mut screen, 30, false);
+        for columns in [24, 18, 12, 20] {
+            screen.resize(TermSize::new(columns, 6));
+            draw_prompt(&mut screen, columns, true);
+        }
+        let text = text_of(&screen);
+        assert_eq!(
+            text.iter().filter(|line| line.starts_with('~')).count(),
+            1,
+            "{text:?}"
+        );
+        assert!(text.contains(&"earlier output".to_owned()), "{text:?}");
+    }
+
+    #[test]
+    fn resizing_while_a_command_runs_keeps_its_output() {
+        let mut screen = screen(30, 6);
+        draw_prompt(&mut screen, 30, false);
+        screen.feed(
+            b"\x1b]133;C\x1b\\\r\nbuilding the project now\r\n",
+            |_, _, _| {},
+        );
+        screen.resize(TermSize::new(12, 6));
+        let text = text_of(&screen).join("\n");
+        assert!(text.contains("building th"), "{text}");
     }
 
     fn round_trip(
