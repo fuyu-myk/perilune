@@ -1,0 +1,24 @@
+[package]
+name = "perilune-cli"
+description = "peri: attach to Perilune sessions and run the helpers behind the shell plugin"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "peri"
+path = "src/main.rs"
+
+[dependencies]
+perilune-proto.workspace = true
+perilune-config.workspace = true
+perilune-client.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+crossterm.workspace = true
+signal-hook = "0.4"
+
+[lints]
+workspace = true

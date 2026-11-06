@@ -1,0 +1,25 @@
+[package]
+name = "perilune-host"
+description = "Perilune session host: owns one PTY and keeps its session alive between attaches"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+perilune-proto = { workspace = true, features = ["tokio"] }
+perilune-config.workspace = true
+perilune-pty.workspace = true
+perilune-term.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+rustix.workspace = true
+tokio.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+perilune-client.workspace = true
+tempfile.workspace = true

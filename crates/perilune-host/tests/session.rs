@@ -1,0 +1,225 @@
+use std::os::unix::net::UnixListener;
+use std::path::PathBuf;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use perilune_client::{
+    Connection, SessionEntry, SessionReceiver, SessionSender, SpawnOptions, list_sessions,
+    live_sessions, prune_stale, spawn_host,
+};
+use perilune_config::Paths;
+use perilune_proto::{AttachRequest, HostMessage, SessionId, WinSize};
+
+const WAIT: Duration = Duration::from_secs(10);
+
+struct Sandbox {
+    _root: tempfile::TempDir,
+    paths: Paths,
+}
+
+impl Sandbox {
+    fn new() -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let base = root.path().to_path_buf();
+        let paths = Paths::from_lookup(|key| match key {
+            "HOME" => Some(base.clone()),
+            "PERILUNE_RUNTIME_DIR" => Some(base.join("run")),
+            "PERILUNE_DATA_DIR" => Some(base.join("data")),
+            "PERILUNE_CACHE_DIR" => Some(base.join("cache")),
+            _ => None,
+        })
+        .unwrap();
+        Self { _root: root, paths }
+    }
+
+    fn spawn(&self, command: &[&str]) -> SessionId {
+        let mut options = SpawnOptions::new(WinSize::cells(80, 24));
+        options.command = command.iter().map(Into::into).collect();
+        options.login = false;
+        options.cwd = Some(PathBuf::from("/"));
+        options.host_binary = Some(env!("CARGO_BIN_EXE_perilune-host").into());
+        spawn_host(&self.paths, &options).unwrap()
+    }
+
+    fn attach(&self, id: SessionId) -> (SessionSender, mpsc::Receiver<HostMessage>) {
+        let request = AttachRequest {
+            size: WinSize::cells(80, 24),
+            env: Vec::new(),
+            replay_scrollback: false,
+        };
+        let (sender, receiver) = Connection::open(&self.paths, id)
+            .unwrap()
+            .attach(request)
+            .unwrap();
+        (sender, pump(receiver))
+    }
+}
+
+fn pump(mut receiver: SessionReceiver) -> mpsc::Receiver<HostMessage> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        while let Ok(Some(message)) = receiver.recv() {
+            if tx.send(message).is_err() {
+                break;
+            }
+        }
+    });
+    rx
+}
+
+fn read_until(messages: &mpsc::Receiver<HostMessage>, needle: &str) -> String {
+    let deadline = Instant::now() + WAIT;
+    let mut seen = String::new();
+    while !seen.contains(needle) {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match messages.recv_timeout(left) {
+            Ok(HostMessage::Output(bytes) | HostMessage::Snapshot(bytes)) => {
+                seen.push_str(&String::from_utf8_lossy(&bytes));
+            }
+            Ok(_) => {}
+            Err(_) => panic!("never saw {needle:?}; got {seen:?}"),
+        }
+    }
+    seen
+}
+
+fn wait_for_exit(messages: &mpsc::Receiver<HostMessage>) -> Option<i32> {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match messages.recv_timeout(left) {
+            Ok(HostMessage::Exited(status)) => return status.code,
+            Ok(_) => {}
+            Err(_) => panic!("session never exited"),
+        }
+    }
+}
+
+fn wait_until(mut condition: impl FnMut() -> bool) {
+    let deadline = Instant::now() + WAIT;
+    while !condition() {
+        assert!(Instant::now() < deadline, "condition never became true");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn sessions_survive_detach_and_redraw_on_reattach() {
+    let sandbox = Sandbox::new();
+    let id = sandbox.spawn(&["/bin/sh"]);
+
+    let (sender, messages) = sandbox.attach(id);
+    sender.input(b"echo answer=$((6*7))\n").unwrap();
+    read_until(&messages, "answer=42");
+    sender.detach().unwrap();
+
+    wait_until(|| {
+        live_sessions(&sandbox.paths)
+            .unwrap()
+            .iter()
+            .any(|info| info.id == id && !info.attached)
+    });
+
+    let (sender, messages) = sandbox.attach(id);
+    read_until(&messages, "answer=42");
+    sender.input(b"exit 7\n").unwrap();
+    assert_eq!(wait_for_exit(&messages), Some(7));
+    wait_until(|| !sandbox.paths.socket_path(id.as_str()).exists());
+}
+
+#[test]
+fn a_new_attach_takes_over_from_the_previous_client() {
+    let sandbox = Sandbox::new();
+    let id = sandbox.spawn(&["/bin/sh"]);
+    let (_first, first_messages) = sandbox.attach(id);
+    let (second, _second_messages) = sandbox.attach(id);
+    let deadline = Instant::now() + WAIT;
+    loop {
+        match first_messages.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok(HostMessage::AttachedElsewhere) => break,
+            Ok(_) => {}
+            Err(_) => panic!("the first client was never told"),
+        }
+    }
+    second.input(b"exit\n").unwrap();
+}
+
+#[test]
+fn the_host_answers_terminal_queries_while_detached() {
+    let sandbox = Sandbox::new();
+    let script = "stty -icanon -echo; printf '\\033[c'; IFS= read -r -d c reply; printf 'reply=%s\\n' \"${reply#?}\"; sleep 30";
+    let id = sandbox.spawn(&["/bin/bash", "-c", script]);
+    std::thread::sleep(Duration::from_millis(300));
+    let (sender, messages) = sandbox.attach(id);
+    read_until(&messages, "reply=[?6");
+    sender.input(b"\x03").unwrap();
+}
+
+#[test]
+fn kill_ends_the_session_and_its_jobs() {
+    let sandbox = Sandbox::new();
+    let id = sandbox.spawn(&["/bin/sh", "-c", "sleep 600"]);
+    let info = Connection::open(&sandbox.paths, id)
+        .unwrap()
+        .query_info()
+        .unwrap();
+    assert_eq!(info.id, id);
+    Connection::open(&sandbox.paths, id)
+        .unwrap()
+        .kill()
+        .unwrap();
+    wait_until(|| live_sessions(&sandbox.paths).unwrap().is_empty());
+}
+
+#[test]
+fn renaming_is_visible_to_other_clients() {
+    let sandbox = Sandbox::new();
+    let id = sandbox.spawn(&["/bin/sh", "-c", "sleep 600"]);
+    Connection::open(&sandbox.paths, id)
+        .unwrap()
+        .rename(Some("build".parse().unwrap()))
+        .unwrap();
+    let info = Connection::open(&sandbox.paths, id)
+        .unwrap()
+        .query_info()
+        .unwrap();
+    assert_eq!(info.name.unwrap().as_str(), "build");
+    Connection::open(&sandbox.paths, id)
+        .unwrap()
+        .kill()
+        .unwrap();
+}
+
+#[test]
+fn last_output_is_captured_between_shell_markers() {
+    let sandbox = Sandbox::new();
+    let script = "printf '\\033]133;C;cmdline_url=ls\\033\\\\'; echo first; printf 'loading\\r\\033[Kdone\\n'; printf '\\033]133;D;0\\033\\\\'; sleep 30";
+    let id = sandbox.spawn(&["/bin/sh", "-c", script]);
+    let mut output = None;
+    wait_until(|| {
+        output = Connection::open(&sandbox.paths, id)
+            .unwrap()
+            .last_output()
+            .unwrap();
+        output.is_some()
+    });
+    assert_eq!(output.unwrap(), "first\ndone");
+    Connection::open(&sandbox.paths, id)
+        .unwrap()
+        .kill()
+        .unwrap();
+}
+
+#[test]
+fn stale_sockets_are_listed_and_pruned() {
+    let sandbox = Sandbox::new();
+    let run = sandbox.paths.private_run_dir().unwrap().to_path_buf();
+    drop(UnixListener::bind(run.join("abcdefgh.sock")).unwrap());
+    let entries = list_sessions(&sandbox.paths).unwrap();
+    assert_eq!(
+        entries,
+        vec![SessionEntry::Stale("abcdefgh".parse().unwrap())]
+    );
+    assert_eq!(prune_stale(&sandbox.paths).unwrap().len(), 1);
+    assert!(list_sessions(&sandbox.paths).unwrap().is_empty());
+}

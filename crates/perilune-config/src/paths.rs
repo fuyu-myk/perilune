@@ -52,6 +52,16 @@ impl Paths {
         })
     }
 
+    /// Overrides that make a child process resolve exactly these locations.
+    pub fn env_overrides(&self) -> [(&'static str, &Path); 4] {
+        [
+            ("PERILUNE_CONFIG", &self.config_file),
+            ("PERILUNE_DATA_DIR", &self.data_dir),
+            ("PERILUNE_CACHE_DIR", &self.cache_dir),
+            ("PERILUNE_RUNTIME_DIR", &self.run_dir),
+        ]
+    }
+
     pub fn socket_path(&self, id: &str) -> PathBuf {
         self.run_dir.join(format!("{id}.sock"))
     }

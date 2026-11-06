@@ -1,0 +1,193 @@
+//! Blocking session client used by the Perilune app and `peri`.
+
+mod discovery;
+mod spawn;
+
+use std::io;
+use std::os::unix::net::UnixStream;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use perilune_config::{PathError, Paths};
+use perilune_proto::{
+    AttachRequest, ClientMessage, FrameError, HostMessage, PROTOCOL_VERSION, REFRESHABLE_ENV,
+    SessionId, SessionInfo, SessionName, WinSize, read_frame, write_frame,
+};
+
+pub use discovery::{SessionEntry, list_sessions, live_sessions, prune_stale};
+pub use spawn::{SpawnOptions, default_shell, spawn_host};
+
+const QUERY_TIMEOUT: Duration = Duration::from_secs(3);
+
+#[derive(Debug, thiserror::Error)]
+pub enum ClientError {
+    #[error(transparent)]
+    Paths(#[from] PathError),
+    #[error("session {0} is not running")]
+    NotRunning(SessionId),
+    #[error(
+        "session host speaks protocol {host}, this client speaks {PROTOCOL_VERSION}; restart the session or update Perilune"
+    )]
+    Incompatible { host: u16 },
+    #[error("the session host sent an unexpected reply")]
+    UnexpectedReply,
+    #[error("the session host closed the connection")]
+    Closed,
+    #[error("could not start a session: {0}")]
+    Spawn(String),
+    #[error(transparent)]
+    Frame(#[from] FrameError),
+    #[error(transparent)]
+    Io(#[from] io::Error),
+}
+
+pub type Result<T> = std::result::Result<T, ClientError>;
+
+/// A handshaken connection to one session host that is not yet attached.
+pub struct Connection {
+    stream: UnixStream,
+    info: SessionInfo,
+}
+
+impl Connection {
+    pub fn open(paths: &Paths, id: SessionId) -> Result<Self> {
+        let socket = paths.private_run_dir()?.join(format!("{id}.sock"));
+        let mut stream = match UnixStream::connect(&socket) {
+            Ok(stream) => stream,
+            Err(err) if is_gone(&err) => return Err(ClientError::NotRunning(id)),
+            Err(err) => return Err(err.into()),
+        };
+        stream.set_read_timeout(Some(QUERY_TIMEOUT))?;
+        write_frame(&mut stream, &ClientMessage::hello())?;
+        match read_frame(&mut stream)? {
+            Some(HostMessage::Welcome { info, .. }) => Ok(Self { stream, info }),
+            Some(HostMessage::Incompatible { version }) => {
+                Err(ClientError::Incompatible { host: version })
+            }
+            Some(_) => Err(ClientError::UnexpectedReply),
+            None => Err(ClientError::Closed),
+        }
+    }
+
+    pub fn info(&self) -> &SessionInfo {
+        &self.info
+    }
+
+    pub fn query_info(&mut self) -> Result<SessionInfo> {
+        match self.request(&ClientMessage::QueryInfo)? {
+            HostMessage::Info(info) => Ok(info),
+            _ => Err(ClientError::UnexpectedReply),
+        }
+    }
+
+    pub fn rename(&mut self, name: Option<SessionName>) -> Result<SessionInfo> {
+        match self.request(&ClientMessage::Rename(name))? {
+            HostMessage::Info(info) => Ok(info),
+            _ => Err(ClientError::UnexpectedReply),
+        }
+    }
+
+    pub fn last_output(&mut self) -> Result<Option<String>> {
+        match self.request(&ClientMessage::QueryLastOutput)? {
+            HostMessage::LastOutput(text) => Ok(text),
+            _ => Err(ClientError::UnexpectedReply),
+        }
+    }
+
+    pub fn kill(mut self) -> Result<()> {
+        write_frame(&mut self.stream, &ClientMessage::Kill)?;
+        Ok(())
+    }
+
+    /// Takes over the session, returning the halves used to drive it.
+    pub fn attach(mut self, request: AttachRequest) -> Result<(SessionSender, SessionReceiver)> {
+        write_frame(&mut self.stream, &ClientMessage::Attach(request))?;
+        self.stream.set_read_timeout(None)?;
+        let writer = self.stream.try_clone()?;
+        Ok((
+            SessionSender(Arc::new(Mutex::new(writer))),
+            SessionReceiver {
+                stream: self.stream,
+                info: self.info,
+            },
+        ))
+    }
+
+    fn request(&mut self, message: &ClientMessage) -> Result<HostMessage> {
+        write_frame(&mut self.stream, message)?;
+        read_frame(&mut self.stream)?.ok_or(ClientError::Closed)
+    }
+}
+
+/// Cloneable sending half of an attached session.
+#[derive(Clone)]
+pub struct SessionSender(Arc<Mutex<UnixStream>>);
+
+impl SessionSender {
+    pub fn send(&self, message: &ClientMessage) -> Result<()> {
+        let mut stream = self.0.lock().map_err(|_| ClientError::Closed)?;
+        write_frame(&mut *stream, message)?;
+        Ok(())
+    }
+
+    pub fn input(&self, bytes: &[u8]) -> Result<()> {
+        self.send(&ClientMessage::Input(bytes.to_vec()))
+    }
+
+    pub fn resize(&self, size: WinSize) -> Result<()> {
+        self.send(&ClientMessage::Resize(size))
+    }
+
+    /// Detaches and closes the connection; the session keeps running.
+    pub fn detach(&self) -> Result<()> {
+        self.send(&ClientMessage::Detach)?;
+        let stream = self.0.lock().map_err(|_| ClientError::Closed)?;
+        stream
+            .shutdown(std::net::Shutdown::Both)
+            .or_else(ignore_not_connected)?;
+        Ok(())
+    }
+}
+
+pub struct SessionReceiver {
+    stream: UnixStream,
+    info: SessionInfo,
+}
+
+impl SessionReceiver {
+    pub fn info(&self) -> &SessionInfo {
+        &self.info
+    }
+
+    /// Blocks for the next message; `None` once the host closes the connection.
+    pub fn recv(&mut self) -> Result<Option<HostMessage>> {
+        Ok(read_frame(&mut self.stream)?)
+    }
+}
+
+/// The refreshable variables of this process, sent on attach so the session sees fresh values.
+pub fn refreshable_env() -> Vec<(String, String)> {
+    REFRESHABLE_ENV
+        .iter()
+        .filter_map(|key| {
+            std::env::var(key)
+                .ok()
+                .map(|value| ((*key).to_owned(), value))
+        })
+        .collect()
+}
+
+fn is_gone(err: &io::Error) -> bool {
+    matches!(
+        err.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+    )
+}
+
+fn ignore_not_connected(err: io::Error) -> io::Result<()> {
+    if err.kind() == io::ErrorKind::NotConnected {
+        Ok(())
+    } else {
+        Err(err)
+    }
+}

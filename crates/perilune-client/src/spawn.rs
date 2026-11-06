@@ -1,0 +1,157 @@
+use std::ffi::OsString;
+use std::io::{BufRead, BufReader};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::time::Duration;
+
+use perilune_config::Paths;
+use perilune_proto::{SessionId, SessionName, WinSize};
+
+use crate::{ClientError, Result};
+
+const STARTUP_TIMEOUT: Duration = Duration::from_secs(10);
+const FISH_LOCATIONS: &[&str] = &[
+    "/opt/homebrew/bin/fish",
+    "/usr/local/bin/fish",
+    "/usr/bin/fish",
+];
+
+#[derive(Debug, Clone)]
+pub struct SpawnOptions {
+    pub size: WinSize,
+    pub cwd: Option<PathBuf>,
+    pub name: Option<SessionName>,
+    pub command: Vec<OsString>,
+    pub login: bool,
+    pub scrollback: usize,
+    pub foreground: Option<String>,
+    pub background: Option<String>,
+    pub host_binary: Option<PathBuf>,
+}
+
+impl SpawnOptions {
+    pub fn new(size: WinSize) -> Self {
+        Self {
+            size,
+            cwd: None,
+            name: None,
+            command: vec![default_shell().into_os_string()],
+            login: true,
+            scrollback: 10_000,
+            foreground: None,
+            background: None,
+            host_binary: None,
+        }
+    }
+}
+
+/// Starts a session host and waits until it reports that the shell is running.
+pub fn spawn_host(paths: &Paths, options: &SpawnOptions) -> Result<SessionId> {
+    paths.private_run_dir()?;
+    let id = SessionId::random();
+    let host = options.host_binary.clone().unwrap_or_else(host_binary);
+    let mut command = Command::new(host);
+    command
+        .arg("--id")
+        .arg(id.as_str())
+        .arg("--cols")
+        .arg(options.size.cols.to_string())
+        .arg("--rows")
+        .arg(options.size.rows.to_string())
+        .arg("--scrollback")
+        .arg(options.scrollback.to_string());
+    if let Some(cwd) = &options.cwd {
+        command.arg("--cwd").arg(cwd);
+    }
+    if let Some(name) = &options.name {
+        command.arg("--name").arg(name.as_str());
+    }
+    if options.login {
+        command.arg("--login");
+    }
+    if let Some(color) = &options.foreground {
+        command.arg("--foreground").arg(color);
+    }
+    if let Some(color) = &options.background {
+        command.arg("--background").arg(color);
+    }
+    command.arg("--").args(&options.command);
+    command.envs(paths.env_overrides());
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|err| ClientError::Spawn(format!("could not run perilune-host: {err}")))?;
+
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| ClientError::Spawn("no stdout".into()))?;
+    let (line_tx, line_rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut line = String::new();
+        let read = BufReader::new(stdout).read_line(&mut line).map(|_| line);
+        line_tx.send(read).ok();
+        child.wait().ok();
+    });
+    match line_rx.recv_timeout(STARTUP_TIMEOUT) {
+        Ok(Ok(line)) if line.trim_end() == "ready" => Ok(id),
+        Ok(Ok(line)) => {
+            let reason = line.trim().strip_prefix("error ").unwrap_or(line.trim());
+            Err(ClientError::Spawn(if reason.is_empty() {
+                "the host exited during startup".into()
+            } else {
+                reason.to_owned()
+            }))
+        }
+        Ok(Err(err)) => Err(ClientError::Io(err)),
+        Err(_) => Err(ClientError::Spawn(
+            "the host did not report readiness in time".into(),
+        )),
+    }
+}
+
+/// Fish is Perilune's default shell; otherwise the login shell from `$SHELL`.
+pub fn default_shell() -> PathBuf {
+    find_in_path("fish")
+        .or_else(|| {
+            FISH_LOCATIONS
+                .iter()
+                .map(PathBuf::from)
+                .find(|path| path.is_file())
+        })
+        .or_else(|| {
+            std::env::var_os("SHELL")
+                .map(PathBuf::from)
+                .filter(|path| path.is_file())
+        })
+        .unwrap_or_else(|| PathBuf::from("/bin/sh"))
+}
+
+fn host_binary() -> PathBuf {
+    if let Some(explicit) = std::env::var_os("PERILUNE_HOST_BIN") {
+        return explicit.into();
+    }
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|dir| dir.join("perilune-host")))
+        .filter(|path| path.is_file())
+        .or_else(|| find_in_path("perilune-host"))
+        .unwrap_or_else(|| PathBuf::from("perilune-host"))
+}
+
+fn find_in_path(name: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path)
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join(name))
+        .find(|candidate| is_executable(candidate))
+}
+
+fn is_executable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    path.metadata()
+        .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+}

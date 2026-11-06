@@ -1,0 +1,557 @@
+use std::collections::HashMap;
+use std::fs::File;
+use std::io::{self, Read, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::process::Child;
+use std::sync::{Arc, Mutex, mpsc as std_mpsc};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use anyhow::{Context, Result, bail};
+use perilune_proto::{
+    AttachRequest, ClientMessage, CommandRecord, ExitStatus, HostMessage, PROTOCOL_VERSION,
+    REFRESHABLE_ENV, SessionId, SessionInfo, SessionName, WinSize,
+};
+use perilune_pty::{Pty, PtySize};
+use perilune_term::alacritty_terminal::event::{Event as TermEvent, EventListener, WindowSize};
+use perilune_term::alacritty_terminal::term::{Config as TermConfig, TermMode};
+use perilune_term::alacritty_terminal::vte::ansi::Rgb;
+use perilune_term::{Marker, OutputCapture, Screen, SnapshotOptions, TermSize, sanitize_title};
+use rustix::process::{Pid, Signal};
+use tokio::net::UnixListener;
+use tokio::sync::mpsc;
+
+use crate::HostConfig;
+use crate::connection::{ClientHandle, ConnId, accept_loop};
+use crate::files::{RuntimeFiles, write_private};
+use crate::shell_env::shell_command;
+
+const SNAPSHOT_CHUNK: usize = 256 * 1024;
+const SLOW_CLIENT_GRACE: Duration = Duration::from_secs(2);
+const KILL_GRACE: Duration = Duration::from_secs(3);
+const REPAINT_NUDGE: Duration = Duration::from_millis(50);
+const EXIT_FLUSH: Duration = Duration::from_secs(1);
+
+pub enum Event {
+    Output(Vec<u8>),
+    ShellExited(io::Result<std::process::ExitStatus>),
+    Connected {
+        conn: ConnId,
+        handle: ClientHandle,
+    },
+    Message {
+        conn: ConnId,
+        message: ClientMessage,
+    },
+    Disconnected {
+        conn: ConnId,
+    },
+    RestoreSize,
+    ForceKill,
+}
+
+pub async fn run(config: HostConfig) -> Result<()> {
+    let id = config.id.as_str();
+    let socket_path = config.paths.socket_path(id);
+    let listener = bind(&socket_path)?;
+    let _runtime_files = RuntimeFiles(vec![
+        socket_path,
+        config.paths.env_path(id),
+        config.paths.host_log_path(id),
+    ]);
+
+    let command = shell_command(&config)?;
+    let spawned = perilune_pty::spawn(&command, pty_size(config.size))
+        .with_context(|| format!("could not start {:?}", command.program))?;
+    let (events, mut inbox) = mpsc::channel(256);
+    spawn_pty_reader(spawned.pty.reader()?, events.clone());
+    let shell_pid = spawned.child.id();
+    spawn_child_waiter(spawned.child, events.clone());
+    let pty_input = spawn_pty_writer(spawned.pty.writer()?);
+    tokio::spawn(accept_loop(listener, events.clone()));
+
+    crate::report_startup("ready");
+    silence_stdio()?;
+
+    let mut session = Session::new(config, spawned.pty, pty_input, shell_pid, events);
+    while let Some(event) = inbox.recv().await {
+        if let Flow::Exit = session.handle(event).await {
+            break;
+        }
+    }
+    session.flush_clients().await;
+    Ok(())
+}
+
+fn bind(path: &Path) -> Result<UnixListener> {
+    if path.exists() {
+        if std::os::unix::net::UnixStream::connect(path).is_ok() {
+            bail!("a session is already listening on {}", path.display());
+        }
+        std::fs::remove_file(path).context("removing a stale socket")?;
+    }
+    let listener =
+        UnixListener::bind(path).with_context(|| format!("binding {}", path.display()))?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    Ok(listener)
+}
+
+fn silence_stdio() -> Result<()> {
+    let null = File::options().read(true).write(true).open("/dev/null")?;
+    rustix::stdio::dup2_stdin(&null)?;
+    rustix::stdio::dup2_stdout(&null)?;
+    Ok(())
+}
+
+fn pty_size(size: WinSize) -> PtySize {
+    PtySize {
+        cols: size.cols,
+        rows: size.rows,
+        pixel_width: size.pixel_width,
+        pixel_height: size.pixel_height,
+    }
+}
+
+fn spawn_pty_reader(mut reader: File, events: mpsc::Sender<Event>) {
+    std::thread::spawn(move || {
+        let mut buffer = vec![0u8; 64 * 1024];
+        loop {
+            match reader.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if events
+                        .blocking_send(Event::Output(buffer[..n].to_vec()))
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+                Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
+                Err(_) => break,
+            }
+        }
+    });
+}
+
+fn spawn_child_waiter(mut child: Child, events: mpsc::Sender<Event>) {
+    std::thread::spawn(move || {
+        let status = child.wait();
+        events.blocking_send(Event::ShellExited(status)).ok();
+    });
+}
+
+fn spawn_pty_writer(mut writer: File) -> std_mpsc::Sender<Vec<u8>> {
+    let (input, queue) = std_mpsc::channel::<Vec<u8>>();
+    std::thread::spawn(move || {
+        while let Ok(bytes) = queue.recv() {
+            if let Err(err) = writer.write_all(&bytes) {
+                eprintln!("perilune-host: writing to the shell failed: {err}");
+                break;
+            }
+        }
+    });
+    input
+}
+
+#[derive(Clone, Default)]
+struct Listener(Arc<Mutex<Vec<TermEvent>>>);
+
+impl Listener {
+    fn drain(&self) -> Vec<TermEvent> {
+        std::mem::take(&mut *self.0.lock().expect("listener lock is never poisoned"))
+    }
+}
+
+impl EventListener for Listener {
+    fn send_event(&self, event: TermEvent) {
+        self.0
+            .lock()
+            .expect("listener lock is never poisoned")
+            .push(event);
+    }
+}
+
+enum Flow {
+    Continue,
+    Exit,
+}
+
+struct RunningCommand {
+    command: Option<String>,
+    started: Instant,
+    capture: OutputCapture,
+}
+
+struct Session {
+    id: SessionId,
+    name: Option<SessionName>,
+    created_unix: u64,
+    shell_pid: u32,
+    colors: ([u8; 3], [u8; 3]),
+    env_path: std::path::PathBuf,
+    screen: Screen<Listener>,
+    listener: Listener,
+    pty: Pty,
+    pty_input: std_mpsc::Sender<Vec<u8>>,
+    size: WinSize,
+    clients: HashMap<ConnId, ClientHandle>,
+    attached: Option<ConnId>,
+    cwd: Option<String>,
+    title: Option<String>,
+    running: Option<RunningCommand>,
+    last_output: Option<String>,
+    events: mpsc::Sender<Event>,
+}
+
+impl Session {
+    fn new(
+        config: HostConfig,
+        pty: Pty,
+        pty_input: std_mpsc::Sender<Vec<u8>>,
+        shell_pid: u32,
+        events: mpsc::Sender<Event>,
+    ) -> Self {
+        let listener = Listener::default();
+        let term_config = TermConfig {
+            scrolling_history: config.scrollback,
+            ..TermConfig::default()
+        };
+        let size = TermSize::new(config.size.cols.into(), config.size.rows.into());
+        Self {
+            env_path: config.paths.env_path(config.id.as_str()),
+            id: config.id,
+            name: config.name,
+            created_unix: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |elapsed| elapsed.as_secs()),
+            shell_pid,
+            colors: (config.foreground, config.background),
+            screen: Screen::new(size, term_config, listener.clone()),
+            listener,
+            pty,
+            pty_input,
+            size: config.size,
+            clients: HashMap::new(),
+            attached: None,
+            cwd: Some(config.cwd.display().to_string()),
+            title: None,
+            running: None,
+            last_output: None,
+            events,
+        }
+    }
+
+    async fn handle(&mut self, event: Event) -> Flow {
+        match event {
+            Event::Output(bytes) => self.on_output(bytes).await,
+            Event::ShellExited(status) => {
+                let status = exit_status(status);
+                for handle in self.clients.values() {
+                    handle.outbox.try_send(HostMessage::Exited(status)).ok();
+                }
+                return Flow::Exit;
+            }
+            Event::Connected { conn, handle } => {
+                let welcome = HostMessage::Welcome {
+                    version: PROTOCOL_VERSION,
+                    info: self.info(),
+                };
+                handle.outbox.try_send(welcome).ok();
+                self.clients.insert(conn, handle);
+            }
+            Event::Message { conn, message } => self.on_message(conn, message).await,
+            Event::Disconnected { conn } => {
+                self.clients.remove(&conn);
+                if self.attached == Some(conn) {
+                    self.attached = None;
+                }
+            }
+            Event::RestoreSize => self.apply_size(self.size),
+            Event::ForceKill => self.signal_shell(Signal::KILL),
+        }
+        Flow::Continue
+    }
+
+    async fn on_output(&mut self, bytes: Vec<u8>) {
+        let mut finished = None;
+        let Self {
+            screen,
+            running,
+            cwd,
+            last_output,
+            ..
+        } = self;
+        screen.feed(&bytes, |_, segment, marker| {
+            if let Some(command) = running.as_mut() {
+                command.capture.feed(segment);
+            }
+            match marker {
+                Some(Marker::CommandStart { command }) => {
+                    *running = Some(RunningCommand {
+                        command: command.clone(),
+                        started: Instant::now(),
+                        capture: OutputCapture::default(),
+                    });
+                }
+                Some(Marker::CommandEnd { exit_code }) => {
+                    if let Some(done) = running.take() {
+                        *last_output = Some(done.capture.finish());
+                        finished = Some(CommandRecord {
+                            command: done.command,
+                            exit_code: *exit_code,
+                            duration_ms: done.started.elapsed().as_millis() as u64,
+                        });
+                    }
+                }
+                Some(Marker::WorkingDirectory { host, path }) if is_local_host(host) => {
+                    *cwd = Some(path.clone());
+                }
+                _ => {}
+            }
+        });
+        self.screen.flush_expired_sync();
+        self.handle_term_events();
+        self.send_attached(HostMessage::Output(bytes)).await;
+        if let Some(record) = finished {
+            self.send_attached(HostMessage::CommandFinished(record))
+                .await;
+        }
+    }
+
+    /// Programs query the terminal; while nobody is attached the host answers from its model.
+    fn handle_term_events(&mut self) {
+        let detached = self.attached.is_none();
+        for event in self.listener.drain() {
+            match event {
+                TermEvent::Title(title) => self.title = Some(sanitize_title(&title)),
+                TermEvent::ResetTitle => self.title = None,
+                TermEvent::PtyWrite(text) if detached => self.write_pty(text.into_bytes()),
+                TermEvent::ColorRequest(index, format) if detached => {
+                    let [r, g, b] = if index == 11 {
+                        self.colors.1
+                    } else {
+                        self.colors.0
+                    };
+                    self.write_pty(format(Rgb { r, g, b }).into_bytes());
+                }
+                TermEvent::TextAreaSizeRequest(format) if detached => {
+                    let reply = format(self.window_size());
+                    self.write_pty(reply.into_bytes());
+                }
+                _ => {}
+            }
+        }
+    }
+
+    async fn on_message(&mut self, conn: ConnId, message: ClientMessage) {
+        let is_attached = self.attached == Some(conn);
+        match message {
+            ClientMessage::Hello { .. } => {}
+            ClientMessage::Attach(request) => self.attach(conn, request).await,
+            ClientMessage::Input(bytes) if is_attached => self.write_pty(bytes),
+            ClientMessage::Resize(size) if is_attached => {
+                self.size = size.clamped();
+                self.apply_size(self.size);
+            }
+            ClientMessage::Detach if is_attached => self.attached = None,
+            ClientMessage::Input(_) | ClientMessage::Resize(_) | ClientMessage::Detach => {}
+            ClientMessage::Rename(name) => {
+                self.name = name;
+                self.reply(conn, HostMessage::Info(self.info()));
+            }
+            ClientMessage::Kill => self.kill(),
+            ClientMessage::QueryInfo => self.reply(conn, HostMessage::Info(self.info())),
+            ClientMessage::QueryLastOutput => {
+                self.reply(conn, HostMessage::LastOutput(self.last_output.clone()));
+            }
+        }
+    }
+
+    async fn attach(&mut self, conn: ConnId, request: AttachRequest) {
+        if let Some(previous) = self.attached.filter(|&previous| previous != conn)
+            && let Some(handle) = self.clients.remove(&previous)
+        {
+            handle.outbox.try_send(HostMessage::AttachedElsewhere).ok();
+        }
+        self.attached = Some(conn);
+        self.write_env_file(&request.env);
+        let size = request.size.clamped();
+        if size != self.size {
+            self.size = size;
+            self.apply_size(size);
+        }
+
+        let mut snapshot = self.screen.snapshot(SnapshotOptions {
+            scrollback: request.replay_scrollback,
+        });
+        if let Some(title) = &self.title {
+            snapshot.extend_from_slice(format!("\x1b]2;{title}\x1b\\").as_bytes());
+        }
+        for chunk in snapshot.chunks(SNAPSHOT_CHUNK) {
+            self.send_attached(HostMessage::Snapshot(chunk.to_vec()))
+                .await;
+        }
+        self.send_attached(HostMessage::SnapshotDone).await;
+
+        if self.screen.term().mode().contains(TermMode::ALT_SCREEN) {
+            self.nudge_repaint();
+        }
+    }
+
+    /// Full-screen programs redraw themselves when the size changes, so shrink by
+    /// a row and restore it shortly after to catch state the snapshot cannot carry.
+    fn nudge_repaint(&mut self) {
+        let shrunk = WinSize {
+            rows: self.size.rows.saturating_sub(1).max(1),
+            ..self.size
+        };
+        if let Err(err) = self.pty.resize(pty_size(shrunk)) {
+            eprintln!("perilune-host: nudge resize failed: {err}");
+            return;
+        }
+        let events = self.events.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(REPAINT_NUDGE).await;
+            events.send(Event::RestoreSize).await.ok();
+        });
+    }
+
+    fn apply_size(&mut self, size: WinSize) {
+        if let Err(err) = self.pty.resize(pty_size(size)) {
+            eprintln!("perilune-host: resize failed: {err}");
+        }
+        self.screen
+            .resize(TermSize::new(size.cols.into(), size.rows.into()));
+    }
+
+    fn window_size(&self) -> WindowSize {
+        let cell = |pixels: u16, cells: u16| pixels.checked_div(cells).unwrap_or(0);
+        WindowSize {
+            num_lines: self.size.rows,
+            num_cols: self.size.cols,
+            cell_width: cell(self.size.pixel_width, self.size.cols),
+            cell_height: cell(self.size.pixel_height, self.size.rows),
+        }
+    }
+
+    fn write_env_file(&self, env: &[(String, String)]) {
+        let mut contents = Vec::new();
+        for (key, value) in env {
+            if REFRESHABLE_ENV.contains(&key.as_str()) && !value.contains('\0') {
+                contents.extend_from_slice(format!("{key}={value}\0").as_bytes());
+            }
+        }
+        if let Err(err) = write_private(&self.env_path, &contents) {
+            eprintln!("perilune-host: could not write the environment file: {err}");
+        }
+    }
+
+    fn write_pty(&self, bytes: Vec<u8>) {
+        if self.pty_input.send(bytes).is_err() {
+            eprintln!("perilune-host: the shell input stream is closed");
+        }
+    }
+
+    fn kill(&mut self) {
+        self.signal_shell(Signal::HUP);
+        let events = self.events.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(KILL_GRACE).await;
+            events.send(Event::ForceKill).await.ok();
+        });
+    }
+
+    fn signal_shell(&self, signal: Signal) {
+        let Some(pid) = Pid::from_raw(self.shell_pid as i32) else {
+            return;
+        };
+        if let Err(err) = rustix::process::kill_process_group(pid, signal)
+            && err != rustix::io::Errno::SRCH
+        {
+            eprintln!("perilune-host: signalling the shell failed: {err}");
+        }
+    }
+
+    fn reply(&self, conn: ConnId, message: HostMessage) {
+        if let Some(handle) = self.clients.get(&conn) {
+            handle.outbox.try_send(message).ok();
+        }
+    }
+
+    /// Sends to the attached client, applying backpressure for a short while
+    /// before giving up on a client that stopped reading.
+    async fn send_attached(&mut self, message: HostMessage) {
+        let Some(conn) = self.attached else { return };
+        let Some(handle) = self.clients.get(&conn) else {
+            return;
+        };
+        let delivered = match handle.outbox.try_send(message) {
+            Ok(()) => true,
+            Err(mpsc::error::TrySendError::Full(message)) => {
+                tokio::time::timeout(SLOW_CLIENT_GRACE, handle.outbox.send(message))
+                    .await
+                    .is_ok_and(|sent| sent.is_ok())
+            }
+            Err(mpsc::error::TrySendError::Closed(_)) => false,
+        };
+        if !delivered {
+            eprintln!("perilune-host: detaching a client that stopped reading");
+            self.clients.remove(&conn);
+            self.attached = None;
+        }
+    }
+
+    async fn flush_clients(&mut self) {
+        let waits: Vec<_> = self
+            .clients
+            .drain()
+            .map(|(_, handle)| handle.flushed)
+            .collect();
+        for flushed in waits {
+            tokio::time::timeout(EXIT_FLUSH, flushed).await.ok();
+        }
+    }
+
+    fn info(&self) -> SessionInfo {
+        SessionInfo {
+            id: self.id,
+            name: self.name.clone(),
+            host_pid: std::process::id(),
+            shell_pid: self.shell_pid,
+            cwd: self.cwd.clone(),
+            title: self.title.clone(),
+            created_unix: self.created_unix,
+            attached: self.attached.is_some(),
+            foreground: self.foreground_job(),
+        }
+    }
+
+    fn foreground_job(&self) -> Option<String> {
+        let group = self.pty.foreground_group()?;
+        (group != self.shell_pid as i32).then(|| perilune_pty::process_name(group))?
+    }
+}
+
+fn exit_status(status: io::Result<std::process::ExitStatus>) -> ExitStatus {
+    use std::os::unix::process::ExitStatusExt;
+    match status {
+        Ok(status) => ExitStatus {
+            code: status.code(),
+            signal: status.signal(),
+        },
+        Err(_) => ExitStatus {
+            code: None,
+            signal: None,
+        },
+    }
+}
+
+fn is_local_host(host: &str) -> bool {
+    if host.is_empty() || host == "localhost" {
+        return true;
+    }
+    rustix::system::uname()
+        .nodename()
+        .to_str()
+        .is_ok_and(|name| name.eq_ignore_ascii_case(host) || name.split('.').next() == Some(host))
+}

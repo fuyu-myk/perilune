@@ -65,16 +65,23 @@ impl<L: EventListener> Screen<L> {
         }
     }
 
-    /// Feeds output, calling `on_marker` at the exact point each marker appears
-    /// so callers see the grid as it was when the shell emitted it.
-    pub fn feed(&mut self, bytes: &[u8], mut on_marker: impl FnMut(&mut Term<L>, &Marker, &[u8])) {
+    /// Feeds output in segments that each end at a marker (the last segment may
+    /// have none), so callers see the grid exactly as it was when the shell emitted it.
+    pub fn feed(
+        &mut self,
+        bytes: &[u8],
+        mut on_segment: impl FnMut(&mut Term<L>, &[u8], Option<&Marker>),
+    ) {
         let mut start = 0;
         for (end, marker) in self.markers.scan(bytes) {
             self.parser.advance(&mut self.term, &bytes[start..end]);
-            on_marker(&mut self.term, &marker, &bytes[start..end]);
+            on_segment(&mut self.term, &bytes[start..end], Some(&marker));
             start = end;
         }
-        self.parser.advance(&mut self.term, &bytes[start..]);
+        if start < bytes.len() {
+            self.parser.advance(&mut self.term, &bytes[start..]);
+            on_segment(&mut self.term, &bytes[start..], None);
+        }
     }
 
     /// Flushes a synchronized update whose deadline has passed.
@@ -172,13 +179,24 @@ mod tests {
     fn markers_are_reported_with_grid_state_at_that_point() {
         let mut screen = screen(20, 5);
         let mut lines_at_marker = Vec::new();
-        screen.feed(b"one\r\ntwo\x1b]133;D;0\x07\r\nthree", |term, marker, _| {
-            lines_at_marker.push((marker.clone(), term.grid().cursor.point.line.0));
+        screen.feed(b"one\r\ntwo\x1b]133;D;0\x07\r\nthree", |term, _, marker| {
+            if let Some(marker) = marker {
+                lines_at_marker.push((marker.clone(), term.grid().cursor.point.line.0));
+            }
         });
         assert_eq!(
             lines_at_marker,
             vec![(Marker::CommandEnd { exit_code: Some(0) }, 1)]
         );
+    }
+
+    #[test]
+    fn every_byte_is_handed_to_exactly_one_segment() {
+        let mut screen = screen(20, 5);
+        let input = b"a\x1b]133;C\x07b\x1b]133;D\x07c";
+        let mut seen = Vec::new();
+        screen.feed(input, |_, segment, _| seen.extend_from_slice(segment));
+        assert_eq!(seen, input);
     }
 
     #[test]
