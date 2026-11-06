@@ -8,7 +8,7 @@ use anyhow::{Context, Result, bail};
 use clap::Subcommand;
 use perilune_config::{Config, Paths, Roles, Style};
 use perilune_plugin::{PluginHost, SegmentRequest};
-use perilune_prompt::{SegmentProvider, StyledText};
+use perilune_prompt::{Format, FormatItem, SegmentProvider, StyledText};
 
 #[derive(Debug, Subcommand)]
 pub enum PluginCommand {
@@ -107,8 +107,13 @@ pub struct PluginSegments<'a> {
 
 impl<'a> PluginSegments<'a> {
     pub fn load(paths: &Paths, config: &Config, request: SegmentRequest, roles: &'a Roles) -> Self {
-        let wanted = config.prompt.format.contains("$plugin.")
-            || config.prompt.right_format.contains("$plugin.");
+        let uses_plugins = |format: &str| {
+            Format::parse_lenient(format)
+                .items()
+                .iter()
+                .any(|item| matches!(item, FormatItem::Plugin { .. }))
+        };
+        let wanted = uses_plugins(&config.prompt.format) || uses_plugins(&config.prompt.right_format);
         let host = wanted
             .then(|| {
                 PluginHost::load(paths, &config.plugins)

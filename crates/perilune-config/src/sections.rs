@@ -153,7 +153,8 @@ pub enum PromptLayout {
 #[serde(deny_unknown_fields, default)]
 pub struct PromptConfig {
     pub layout: PromptLayout,
-    /// Segments on the left, written as `$name`. Plugin segments are `$plugin.name`.
+    /// Segments on the left, written as `$name`. Plugin segments are `$plugin.segment`,
+    /// for example `$project-info.project`.
     pub format: String,
     /// Segments aligned to the right edge of the info line.
     pub right_format: String,
