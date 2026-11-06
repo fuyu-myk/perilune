@@ -1,0 +1,558 @@
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::units::Millis;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct AppConfig {
+    pub font_family: String,
+    /// Families tried, in order, for characters the main font lacks.
+    pub font_fallback: Vec<String>,
+    pub font_size: f32,
+    pub line_height: f32,
+    pub ligatures: bool,
+    /// Space between the window edge and the terminal grid, in points.
+    pub padding: u16,
+    pub opacity: f32,
+    pub tab_bar: TabBarPosition,
+    pub cursor: CursorConfig,
+    pub option_as_alt: OptionAsAlt,
+    pub close: CloseBehavior,
+    pub confirm_quit: bool,
+    pub copy_on_select: bool,
+    pub notifications: NotificationConfig,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            font_family: "Menlo".into(),
+            font_fallback: vec!["Apple Color Emoji".into(), "Apple Symbols".into()],
+            font_size: 13.0,
+            line_height: 1.2,
+            ligatures: false,
+            padding: 8,
+            opacity: 1.0,
+            tab_bar: TabBarPosition::Top,
+            cursor: CursorConfig::default(),
+            option_as_alt: OptionAsAlt::Left,
+            close: CloseBehavior::Detach,
+            confirm_quit: true,
+            copy_on_select: false,
+            notifications: NotificationConfig::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum TabBarPosition {
+    Top,
+    Bottom,
+    /// Shown only while a window has more than one tab.
+    Auto,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum CursorShape {
+    Block,
+    Beam,
+    Underline,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct CursorConfig {
+    pub shape: CursorShape,
+    pub blink: bool,
+}
+
+impl Default for CursorConfig {
+    fn default() -> Self {
+        Self {
+            shape: CursorShape::Block,
+            blink: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum OptionAsAlt {
+    None,
+    Left,
+    Right,
+    Both,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum CloseBehavior {
+    /// Closing a pane, tab or window detaches; the session keeps running.
+    Detach,
+    /// Closing ends the session, asking first if a job is running.
+    End,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct NotificationConfig {
+    pub enabled: bool,
+    /// Commands that run at least this long notify when they finish out of sight.
+    pub min_duration: Millis,
+}
+
+impl Default for NotificationConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            min_duration: Millis(10_000),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemeMode {
+    System,
+    Dark,
+    Light,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct ThemeConfig {
+    pub mode: ThemeMode,
+    pub dark: String,
+    pub light: String,
+}
+
+impl Default for ThemeConfig {
+    fn default() -> Self {
+        Self {
+            mode: ThemeMode::System,
+            dark: "perilune-dark".into(),
+            light: "perilune-light".into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum PromptLayout {
+    TwoLine,
+    SingleLine,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct PromptConfig {
+    pub layout: PromptLayout,
+    /// Segments on the left, written as `$name`. Plugin segments are `$plugin.name`.
+    pub format: String,
+    /// Segments aligned to the right edge of the info line.
+    pub right_format: String,
+    pub character: String,
+    pub error_character: String,
+    /// Collapse finished prompts in scrollback to `transient_format`.
+    pub transient: bool,
+    pub transient_format: String,
+    pub directory: DirectorySegment,
+    pub git: GitSegment,
+    pub status: StatusSegment,
+    pub duration: DurationSegment,
+    pub time: TimeSegment,
+    pub host: HostSegment,
+    pub trust: TrustSegment,
+    pub jobs: JobsSegment,
+}
+
+impl Default for PromptConfig {
+    fn default() -> Self {
+        Self {
+            layout: PromptLayout::TwoLine,
+            format: "$host$directory$git$trust$status".into(),
+            right_format: "$duration$time".into(),
+            character: "❯".into(),
+            error_character: "❯".into(),
+            transient: true,
+            transient_format: "❯".into(),
+            directory: DirectorySegment::default(),
+            git: GitSegment::default(),
+            status: StatusSegment::default(),
+            duration: DurationSegment::default(),
+            time: TimeSegment::default(),
+            host: HostSegment::default(),
+            trust: TrustSegment::default(),
+            jobs: JobsSegment::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct DirectorySegment {
+    /// Keep at most this many trailing path components; 0 keeps the whole path.
+    pub truncate: usize,
+    /// Show the repository root name in place of the leading path inside git repositories.
+    pub repo_relative: bool,
+    pub home_symbol: String,
+    pub read_only_symbol: String,
+}
+
+impl Default for DirectorySegment {
+    fn default() -> Self {
+        Self {
+            truncate: 4,
+            repo_relative: false,
+            home_symbol: "~".into(),
+            read_only_symbol: " ro".into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct GitSegment {
+    pub symbol: String,
+    /// Staged, modified and untracked counts; only computed in trusted repositories.
+    pub show_counts: bool,
+    pub show_ahead_behind: bool,
+    pub timeout: Millis,
+    pub staged_symbol: String,
+    pub modified_symbol: String,
+    pub untracked_symbol: String,
+    pub conflict_symbol: String,
+    pub ahead_symbol: String,
+    pub behind_symbol: String,
+}
+
+impl Default for GitSegment {
+    fn default() -> Self {
+        Self {
+            symbol: String::new(),
+            show_counts: true,
+            show_ahead_behind: true,
+            timeout: Millis(800),
+            staged_symbol: "+".into(),
+            modified_symbol: "!".into(),
+            untracked_symbol: "?".into(),
+            conflict_symbol: "=".into(),
+            ahead_symbol: "⇡".into(),
+            behind_symbol: "⇣".into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct StatusSegment {
+    pub symbol: String,
+    /// Show `SIGINT` rather than 130 for commands ended by a signal.
+    pub signal_names: bool,
+    /// Show every stage's status when a pipeline fails part way.
+    pub pipestatus: bool,
+}
+
+impl Default for StatusSegment {
+    fn default() -> Self {
+        Self {
+            symbol: "✘".into(),
+            signal_names: true,
+            pipestatus: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct DurationSegment {
+    pub min: Millis,
+}
+
+impl Default for DurationSegment {
+    fn default() -> Self {
+        Self { min: Millis(2_000) }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct TimeSegment {
+    /// `strftime`-style: %H, %M, %S, %I and %p are supported.
+    pub format: String,
+}
+
+impl Default for TimeSegment {
+    fn default() -> Self {
+        Self {
+            format: "%H:%M".into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum HostVisibility {
+    /// Over SSH or as root only.
+    Ssh,
+    Always,
+    Never,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct HostSegment {
+    pub show: HostVisibility,
+}
+
+impl Default for HostSegment {
+    fn default() -> Self {
+        Self {
+            show: HostVisibility::Ssh,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct TrustSegment {
+    pub symbol: String,
+}
+
+impl Default for TrustSegment {
+    fn default() -> Self {
+        Self {
+            symbol: "⚑ untrusted".into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct JobsSegment {
+    pub symbol: String,
+}
+
+impl Default for JobsSegment {
+    fn default() -> Self {
+        Self {
+            symbol: "✦".into()
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct SessionConfig {
+    /// Shell to start; a name looked up on PATH or an absolute path. Empty picks fish, then $SHELL.
+    pub shell: String,
+    pub shell_args: Vec<String>,
+    pub login: bool,
+    pub scrollback: usize,
+    /// Replay scrollback into the app's own history when reattaching.
+    pub replay_scrollback: bool,
+    pub detach_key: String,
+    /// End detached sessions after this long; 0ms never does.
+    pub detached_timeout: Millis,
+}
+
+impl Default for SessionConfig {
+    fn default() -> Self {
+        Self {
+            shell: String::new(),
+            shell_args: Vec::new(),
+            login: true,
+            scrollback: 10_000,
+            replay_scrollback: true,
+            detach_key: "ctrl-\\".into(),
+            detached_timeout: Millis(0),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct HistoryConfig {
+    pub enabled: bool,
+    pub filter_secrets: bool,
+    /// Extra regular expressions; matching commands are never saved.
+    pub ignore_patterns: Vec<String>,
+    pub max_entries: usize,
+}
+
+impl Default for HistoryConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            filter_secrets: true,
+            ignore_patterns: Vec::new(),
+            max_entries: 100_000,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum RuleLevel {
+    Off,
+    Warn,
+    Confirm,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct SafetyConfig {
+    pub enabled: bool,
+    /// Offer to move `rm` targets to the system trash instead of deleting them.
+    pub trash: bool,
+    /// `rm` without `-r` asks only when it removes at least this many files.
+    pub rm_file_threshold: usize,
+    pub rules: SafetyRules,
+}
+
+impl Default for SafetyConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            trash: false,
+            rm_file_threshold: 10,
+            rules: SafetyRules::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct SafetyRules {
+    pub rm: RuleLevel,
+    pub mv: RuleLevel,
+    pub cp: RuleLevel,
+    pub chmod: RuleLevel,
+    pub chown: RuleLevel,
+    pub dd: RuleLevel,
+    pub mkfs: RuleLevel,
+    pub find_delete: RuleLevel,
+    pub truncate: RuleLevel,
+    pub git_reset_hard: RuleLevel,
+    pub git_clean: RuleLevel,
+    pub git_force_push: RuleLevel,
+    pub pipe_to_shell: RuleLevel,
+    pub redirect_overwrite: RuleLevel,
+}
+
+impl Default for SafetyRules {
+    fn default() -> Self {
+        use RuleLevel::*;
+        Self {
+            rm: Confirm,
+            mv: Confirm,
+            cp: Confirm,
+            chmod: Confirm,
+            chown: Confirm,
+            dd: Confirm,
+            mkfs: Confirm,
+            find_delete: Confirm,
+            truncate: Confirm,
+            git_reset_hard: Confirm,
+            git_clean: Confirm,
+            git_force_push: Confirm,
+            pipe_to_shell: Confirm,
+            redirect_overwrite: Warn,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct PasteConfig {
+    /// Ask before pasting text that spans several lines.
+    pub confirm_multiline: bool,
+    /// Ask before pasting text with control, zero-width or bidirectional characters.
+    pub confirm_hidden_characters: bool,
+}
+
+impl Default for PasteConfig {
+    fn default() -> Self {
+        Self {
+            confirm_multiline: true,
+            confirm_hidden_characters: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum ClipboardWrites {
+    /// Ask once per session.
+    Ask,
+    Allow,
+    Deny,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct ClipboardConfig {
+    /// What to do when a program writes to the clipboard with OSC 52. Reading is never allowed.
+    pub osc52: ClipboardWrites,
+}
+
+impl Default for ClipboardConfig {
+    fn default() -> Self {
+        Self {
+            osc52: ClipboardWrites::Ask,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct TrustConfig {
+    /// Directories whose contents are trusted without `peri trust allow`, for example your own projects folder.
+    pub trusted_roots: Vec<PathBuf>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct PluginSettings {
+    pub enabled: bool,
+    /// Values handed to the plugin; it cannot read anything else from config.
+    pub settings: BTreeMap<String, String>,
+}
+
+impl Default for PluginSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            settings: BTreeMap::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct PluginsConfig {
+    /// Instructions a plugin may run per call before it is stopped.
+    pub fuel: u64,
+    pub memory_mb: u32,
+    pub timeout: Millis,
+    /// Per-plugin tables, keyed by plugin name.
+    #[serde(flatten)]
+    pub plugins: BTreeMap<String, PluginSettings>,
+}
+
+impl Default for PluginsConfig {
+    fn default() -> Self {
+        Self {
+            fuel: 50_000_000,
+            memory_mb: 64,
+            timeout: Millis(200),
+            plugins: BTreeMap::new(),
+        }
+    }
+}

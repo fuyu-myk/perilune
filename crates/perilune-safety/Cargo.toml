@@ -1,0 +1,14 @@
+[package]
+name = "perilune-safety"
+description = "Destructive-command rules, paste analysis and display-safe text for Perilune"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+perilune-config.workspace = true
+
+[lints]
+workspace = true

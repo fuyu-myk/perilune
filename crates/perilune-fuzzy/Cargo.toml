@@ -1,0 +1,13 @@
+[package]
+name = "perilune-fuzzy"
+description = "Fuzzy matching and pickers for Perilune"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

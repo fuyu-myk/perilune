@@ -1,6 +1,302 @@
 //! Configuration and file locations shared by every Perilune binary.
+//!
+//! Config is declarative TOML. Unknown fields are errors that point at the
+//! exact line and column, and nothing in it is ever executed.
 
+mod color;
 pub mod integration;
+mod keys;
 mod paths;
+mod sections;
+mod theme;
+mod units;
+#[cfg(feature = "watch")]
+mod watch;
 
+use std::fmt;
+use std::path::{Path, PathBuf};
+
+use schemars::JsonSchema;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+
+pub use color::{AnsiColor, ColorRef, InvalidColor, InvalidStyle, Rgb, Style};
+pub use keys::{
+    AppAction, Chord, InvalidChord, KeysConfig, Modifiers, ShellAction, default_app_bindings,
+    default_shell_bindings,
+};
 pub use paths::{PathError, Paths, ensure_private_dir, verify_private_file};
+pub use sections::*;
+pub use theme::{BUILTIN_THEMES, Palette, Roles, Theme, Variant};
+pub use units::{InvalidDuration, Millis};
+#[cfg(feature = "watch")]
+pub use watch::ConfigWatcher;
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct Config {
+    pub app: AppConfig,
+    pub theme: ThemeConfig,
+    pub prompt: PromptConfig,
+    pub keys: KeysConfig,
+    pub session: SessionConfig,
+    pub history: HistoryConfig,
+    pub safety: SafetyConfig,
+    pub paste: PasteConfig,
+    pub clipboard: ClipboardConfig,
+    pub trust: TrustConfig,
+    pub plugins: PluginsConfig,
+}
+
+impl Config {
+    /// Reads the config file, or the defaults when there is none.
+    pub fn load(paths: &Paths) -> Result<Config, ConfigError> {
+        match std::fs::read_to_string(&paths.config_file) {
+            Ok(text) => Config::parse(&text, &paths.config_file),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Config::default()),
+            Err(err) => Err(ConfigError::io(&paths.config_file, err)),
+        }
+    }
+
+    pub fn parse(text: &str, origin: &Path) -> Result<Config, ConfigError> {
+        let config: Config = parse_toml(text, origin)?;
+        config.validate(origin)?;
+        Ok(config)
+    }
+
+    fn validate(&self, origin: &Path) -> Result<(), ConfigError> {
+        let problem = |message: String| {
+            Err(ConfigError {
+                origin: Some(origin.to_path_buf()),
+                line: None,
+                message,
+            })
+        };
+        if !(6.0..=72.0).contains(&self.app.font_size) {
+            return problem(format!(
+                "app.font_size must be between 6 and 72, got {}",
+                self.app.font_size
+            ));
+        }
+        if !(0.8..=3.0).contains(&self.app.line_height) {
+            return problem(format!(
+                "app.line_height must be between 0.8 and 3, got {}",
+                self.app.line_height
+            ));
+        }
+        if !(0.1..=1.0).contains(&self.app.opacity) {
+            return problem(format!(
+                "app.opacity must be between 0.1 and 1, got {}",
+                self.app.opacity
+            ));
+        }
+        if let Err(err) = self.session.detach_key.parse::<Chord>() {
+            return problem(format!("session.detach_key: {err}"));
+        }
+        Ok(())
+    }
+
+    /// The theme for the given system appearance, honouring `theme.mode`.
+    pub fn theme_for(&self, system: Variant, paths: &Paths) -> Result<Theme, ConfigError> {
+        let variant = match self.theme.mode {
+            ThemeMode::System => system,
+            ThemeMode::Dark => Variant::Dark,
+            ThemeMode::Light => Variant::Light,
+        };
+        let id = match variant {
+            Variant::Dark => &self.theme.dark,
+            Variant::Light => &self.theme.light,
+        };
+        Theme::resolve(id, &paths.themes_dir())
+    }
+
+    pub fn json_schema() -> String {
+        let schema = schemars::schema_for!(Config);
+        serde_json::to_string_pretty(&schema).expect("schemas serialize")
+    }
+
+    pub fn theme_json_schema() -> String {
+        let schema = schemars::schema_for!(Theme);
+        serde_json::to_string_pretty(&schema).expect("schemas serialize")
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfigError {
+    pub origin: Option<PathBuf>,
+    pub line: Option<(usize, usize)>,
+    pub message: String,
+}
+
+impl ConfigError {
+    pub fn message(message: impl Into<String>) -> Self {
+        Self {
+            origin: None,
+            line: None,
+            message: message.into(),
+        }
+    }
+
+    fn io(path: &Path, err: std::io::Error) -> Self {
+        Self {
+            origin: Some(path.to_path_buf()),
+            line: None,
+            message: err.to_string(),
+        }
+    }
+}
+
+impl fmt::Display for ConfigError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(origin) = &self.origin {
+            write!(f, "{}", origin.display())?;
+            if let Some((line, column)) = self.line {
+                write!(f, ":{line}:{column}")?;
+            }
+            f.write_str(": ")?;
+        }
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for ConfigError {}
+
+pub(crate) fn parse_toml<T: DeserializeOwned>(text: &str, origin: &Path) -> Result<T, ConfigError> {
+    toml::from_str(text).map_err(|err| ConfigError {
+        origin: Some(origin.to_path_buf()),
+        line: err.span().map(|span| line_and_column(text, span.start)),
+        message: err.message().trim().to_owned(),
+    })
+}
+
+fn line_and_column(text: &str, offset: usize) -> (usize, usize) {
+    let before = &text[..offset.min(text.len())];
+    let line = before.matches('\n').count() + 1;
+    let column = before
+        .rsplit('\n')
+        .next()
+        .map_or(0, |last| last.chars().count())
+        + 1;
+    (line, column)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(text: &str) -> Result<Config, ConfigError> {
+        Config::parse(text, Path::new("config.toml"))
+    }
+
+    #[test]
+    fn empty_config_is_the_default() {
+        assert_eq!(parse("").unwrap(), Config::default());
+    }
+
+    #[test]
+    fn sections_override_defaults() {
+        let config = parse(
+            r#"
+            [app]
+            font_size = 15
+            close = "end"
+
+            [prompt]
+            layout = "single-line"
+
+            [prompt.git]
+            show_counts = false
+
+            [keys.app]
+            "cmd-e" = "split-right"
+
+            [safety.rules]
+            rm = "warn"
+
+            [plugins]
+            fuel = 1000
+
+            [plugins.project]
+            settings = { show_version = "yes" }
+            "#,
+        )
+        .unwrap();
+        assert_eq!(config.app.font_size, 15.0);
+        assert_eq!(config.app.close, CloseBehavior::End);
+        assert_eq!(config.prompt.layout, PromptLayout::SingleLine);
+        assert!(!config.prompt.git.show_counts);
+        assert_eq!(config.safety.rules.rm, RuleLevel::Warn);
+        assert_eq!(config.plugins.fuel, 1000);
+        assert_eq!(
+            config.plugins.plugins["project"].settings["show_version"],
+            "yes"
+        );
+    }
+
+    #[test]
+    fn unknown_fields_point_at_their_line() {
+        let err = parse("[app]\nfont_size = 13\nfonts = 2\n").unwrap_err();
+        assert_eq!(err.line, Some((3, 1)));
+        assert!(
+            err.message.contains("unknown field `fonts`"),
+            "{}",
+            err.message
+        );
+        assert!(err.to_string().starts_with("config.toml:3:1: "));
+    }
+
+    #[test]
+    fn invalid_values_are_explained() {
+        assert!(
+            parse("[app]\nfont_size = 400\n")
+                .unwrap_err()
+                .message
+                .contains("font_size")
+        );
+        assert!(parse("[app.cursor]\nshape = \"triangle\"\n").is_err());
+        assert!(parse("[keys.app]\n\"hyper-x\" = \"new-tab\"\n").is_err());
+        assert!(parse("[prompt.duration]\nmin = \"soon\"\n").is_err());
+    }
+
+    #[test]
+    fn theme_follows_mode_and_system_appearance() {
+        let paths =
+            Paths::from_lookup(|key| (key == "HOME").then(|| "/nonexistent".into())).unwrap();
+        let config = Config::default();
+        assert_eq!(
+            config.theme_for(Variant::Light, &paths).unwrap().variant,
+            Variant::Light
+        );
+        let forced = parse("[theme]\nmode = \"dark\"\ndark = \"tokyo-night\"\n").unwrap();
+        assert_eq!(
+            forced.theme_for(Variant::Light, &paths).unwrap().name,
+            "Tokyo Night"
+        );
+    }
+
+    #[test]
+    fn json_schema_lists_every_section() {
+        let schema = Config::json_schema();
+        for section in [
+            "app",
+            "theme",
+            "prompt",
+            "keys",
+            "session",
+            "history",
+            "safety",
+            "paste",
+            "clipboard",
+            "trust",
+            "plugins",
+        ] {
+            assert!(schema.contains(&format!("\"{section}\"")), "{section}");
+        }
+    }
+
+    #[test]
+    fn default_config_round_trips_through_toml() {
+        let text = toml::to_string(&Config::default()).unwrap();
+        assert_eq!(parse(&text).unwrap(), Config::default());
+    }
+}

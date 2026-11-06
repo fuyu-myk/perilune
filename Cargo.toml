@@ -21,6 +21,12 @@ perilune-config = { path = "crates/perilune-config" }
 perilune-pty = { path = "crates/perilune-pty" }
 perilune-term = { path = "crates/perilune-term" }
 perilune-client = { path = "crates/perilune-client" }
+perilune-safety = { path = "crates/perilune-safety" }
+perilune-history = { path = "crates/perilune-history" }
+perilune-trust = { path = "crates/perilune-trust" }
+perilune-fuzzy = { path = "crates/perilune-fuzzy" }
+perilune-prompt = { path = "crates/perilune-prompt" }
+perilune-plugin = { path = "crates/perilune-plugin" }
 
 anyhow = "1"
 thiserror = "2"
