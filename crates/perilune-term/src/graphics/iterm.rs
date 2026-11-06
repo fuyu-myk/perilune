@@ -59,8 +59,7 @@ impl Graphics {
         if !inline {
             return Outcome::default();
         }
-        let Ok(pixels) = decode::base64(&body[split + 1..]).and_then(|data| decode::png(&data))
-        else {
+        let Ok(image) = decode::base64(&body[split + 1..]).and_then(decode::png) else {
             return Outcome::default();
         };
         let (cell_width, cell_height) = self.cell();
@@ -68,10 +67,10 @@ impl Graphics {
             columns: width.cells(cell_width, room.columns),
             rows: height.cells(cell_height, room.lines),
         };
-        let (columns, rows) = self.fit(pixels.width, pixels.height, size, Some(room));
+        let (columns, rows) = self.fit(image.width, image.height, size, Some(room));
         let id = self.own_id();
         let stretch = !keep_ratio && size.columns.is_some() && size.rows.is_some();
-        self.store(id, pixels, columns, rows, stretch);
+        self.store(id, image, columns, rows, stretch);
         Outcome {
             reply: None,
             place: Some(Placement {

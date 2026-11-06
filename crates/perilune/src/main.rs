@@ -22,6 +22,7 @@ mod pane;
 mod search;
 mod settings;
 mod terminal_view;
+mod unpack;
 mod workspace;
 
 fn main() -> iced::Result {

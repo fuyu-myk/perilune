@@ -141,11 +141,12 @@ impl ImageSpans {
             .into_iter()
             .filter_map(|(id, spans)| {
                 let stored = store.get(id)?;
+                let rgba = stored.data.pixels()?.clone();
                 Some(FrameImage {
                     key: stored.data.key,
                     width: stored.data.width,
                     height: stored.data.height,
-                    rgba: stored.data.rgba.clone(),
+                    rgba,
                     columns: stored.columns,
                     rows: stored.rows,
                     stretch: stored.stretch,

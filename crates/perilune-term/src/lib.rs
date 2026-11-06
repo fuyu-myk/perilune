@@ -142,6 +142,12 @@ impl<L: EventListener + Clone> Screen<L> {
         }
     }
 
+    /// Images stored since the last call whose pixels still need unpacking, which
+    /// whoever draws the screen does away from the drawing path.
+    pub fn take_unpack_queue(&mut self) -> Vec<std::sync::Arc<ImageData>> {
+        self.graphics.take_unpack_queue()
+    }
+
     /// Clears the parser's partial state, for a client that starts from a snapshot.
     pub fn reset_input(&mut self) {
         self.extractor = graphics::Extractor::default();
@@ -555,6 +561,32 @@ mod tests {
             text_of(&client)
         );
         assert_eq!(image_ids(&client).len(), 1);
+    }
+
+    #[test]
+    fn pngs_wait_to_be_unpacked_and_raw_rgba_is_ready_at_once() {
+        let mut screen = screen(20, 6);
+        screen.set_cell_size(10, 20);
+        screen.feed(&kitty_png(20, 20), |_, _, _| {});
+        let queued = screen.take_unpack_queue();
+        assert_eq!(queued.len(), 1);
+        assert!(queued[0].pixels().is_none(), "reading output never unpacks");
+        queued[0].unpack();
+        assert_eq!(
+            queued[0].pixels().map(|pixels| pixels.len()),
+            Some(20 * 20 * 4)
+        );
+        assert!(screen.take_unpack_queue().is_empty());
+
+        let white = "/////////////////////w==";
+        screen.feed(
+            format!("\x1b_Ga=T,f=32,s=2,v=2;{white}\x1b\\").as_bytes(),
+            |_, _, _| {},
+        );
+        assert!(
+            screen.take_unpack_queue().is_empty(),
+            "raw RGBA needs no unpacking"
+        );
     }
 
     #[test]

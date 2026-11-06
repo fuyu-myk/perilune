@@ -117,11 +117,11 @@ impl Graphics {
     fn complete(&mut self, control: Control, payload: &[u8], room: Room) -> Outcome {
         match control.action {
             b'q' => {
-                let checked = pixels(&control, payload).map(drop);
+                let checked = received(&control, payload).map(drop);
                 reply(&control, checked)
             }
-            b't' | b'T' => match pixels(&control, payload) {
-                Ok(pixels) => self.transmit(control, pixels, room),
+            b't' | b'T' => match received(&control, payload) {
+                Ok(image) => self.transmit(control, image, room),
                 Err(err) => reply(&control, Err(err)),
             },
             b'p' => self.put(control, room),
@@ -144,15 +144,15 @@ impl Graphics {
         id
     }
 
-    fn transmit(&mut self, mut control: Control, pixels: decode::Pixels, room: Room) -> Outcome {
+    fn transmit(&mut self, mut control: Control, image: decode::Received, room: Room) -> Outcome {
         let id = self.resolve_id(&control);
         let (columns, rows) = self.fit(
-            pixels.width,
-            pixels.height,
+            image.width,
+            image.height,
             control.size(),
             (!control.unicode).then_some(room),
         );
-        self.store(id, pixels, columns, rows, false);
+        self.store(id, image, columns, rows, false);
         if control.number > 0 {
             control.id = id;
         }
@@ -220,7 +220,7 @@ impl Graphics {
     }
 }
 
-fn pixels(control: &Control, payload: &[u8]) -> Result<decode::Pixels, String> {
+fn received(control: &Control, payload: &[u8]) -> Result<decode::Received, String> {
     if control.medium != b'd' {
         return Err("EBADF:only images sent in the escape sequence are accepted".into());
     }
@@ -228,13 +228,13 @@ fn pixels(control: &Control, payload: &[u8]) -> Result<decode::Pixels, String> {
         return Err("EINVAL:compressed image data is not supported".into());
     }
     let data = decode::base64(payload).map_err(|err| format!("EINVAL:{err}"))?;
-    let decoded = match control.format {
-        24 => decode::raw(&data, 3, control.width, control.height),
-        32 => decode::raw(&data, 4, control.width, control.height),
-        100 => decode::png(&data),
+    let checked = match control.format {
+        24 => decode::raw(data, 3, control.width, control.height),
+        32 => decode::raw(data, 4, control.width, control.height),
+        100 => decode::png(data),
         other => Err(format!("unknown format {other}")),
     };
-    decoded.map_err(|err| format!("EINVAL:{err}"))
+    checked.map_err(|err| format!("EINVAL:{err}"))
 }
 
 /// Kitty answers only commands that carry an id or number, and `q` quiets it.
@@ -311,7 +311,8 @@ mod tests {
         assert_eq!(graphics.kitty(start.as_bytes(), ROOM), Outcome::default());
         let end = format!("q=2,m=0;{rest}");
         assert_eq!(graphics.kitty(end.as_bytes(), ROOM), Outcome::default());
-        assert_eq!(graphics.store.get(5).unwrap().data.rgba.len(), 16);
+        let stored = &graphics.store.get(5).unwrap().data;
+        assert_eq!(stored.pixels().map(|pixels| pixels.len()), Some(16));
     }
 
     #[test]

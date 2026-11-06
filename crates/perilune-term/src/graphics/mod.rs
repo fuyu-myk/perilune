@@ -9,8 +9,9 @@ mod kitty;
 pub mod placeholder;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::Arc;
+use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock, Weak};
 
 use alacritty_terminal::Term;
 use alacritty_terminal::event::EventListener;
@@ -29,6 +30,9 @@ const MIN_CHARGE: usize = 4096;
 /// Recent images are kept even when no cell shows them yet, since a program may send
 /// an image before the placeholders that show it.
 const KEEP_RECENT: usize = 32;
+/// Images waiting to be unpacked are tracked weakly, and only the latest this many, so
+/// a screen nobody draws holds on to nothing.
+const MAX_UNPACK_QUEUE: usize = 256;
 /// Placeholder rows and columns are numbered with this many combining marks.
 const MAX_CELLS: u32 = 297;
 /// Ids Perilune hands out itself, clear of the small ids programs pick.
@@ -38,14 +42,60 @@ const FALLBACK_CELL: (u32, u32) = (10, 20);
 
 static NEXT_KEY: AtomicU64 = AtomicU64::new(1);
 
-/// Decoded pixels. `key` is unique for the life of the process, so renderers can cache
-/// textures by it.
-#[derive(Debug)]
+/// An image as it was sent, and its RGBA pixels once something has unpacked them.
+/// `key` is unique for the life of the process, so renderers can cache textures by it.
 pub struct ImageData {
     pub key: u64,
     pub width: u32,
     pub height: u32,
-    pub rgba: Arc<[u8]>,
+    received: decode::Received,
+    pixels: OnceLock<Option<Arc<[u8]>>>,
+}
+
+impl ImageData {
+    fn new(received: decode::Received) -> Self {
+        let pixels = match &received.encoded {
+            decode::Encoded::Rgba(sent) => OnceLock::from(Some(Arc::clone(sent))),
+            _ => OnceLock::new(),
+        };
+        Self {
+            key: NEXT_KEY.fetch_add(1, Ordering::Relaxed),
+            width: received.width,
+            height: received.height,
+            received,
+            pixels,
+        }
+    }
+
+    /// The pixels, once unpacked; `None` before then or when the data is corrupt.
+    pub fn pixels(&self) -> Option<&Arc<[u8]>> {
+        self.pixels.get().and_then(Option::as_ref)
+    }
+
+    pub fn is_unpacked(&self) -> bool {
+        self.pixels.get().is_some()
+    }
+
+    /// Unpacks the pixels. A large PNG takes a while, so this belongs off any path that
+    /// draws or reads program output.
+    pub fn unpack(&self) {
+        self.pixels
+            .get_or_init(|| decode::pixels(&self.received).ok());
+    }
+
+    fn pixel_bytes(&self) -> usize {
+        self.width as usize * self.height as usize * 4
+    }
+}
+
+impl fmt::Debug for ImageData {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ImageData")
+            .field("key", &self.key)
+            .field("size", &(self.width, self.height))
+            .field("unpacked", &self.is_unpacked())
+            .finish()
+    }
 }
 
 /// An image and the box of cells its placeholders cover.
@@ -62,7 +112,7 @@ pub struct StoredImage {
 
 impl StoredImage {
     fn charge(&self) -> usize {
-        self.data.rgba.len().max(MIN_CHARGE)
+        self.data.pixel_bytes().max(MIN_CHARGE)
     }
 }
 
@@ -200,6 +250,7 @@ pub struct Graphics {
     next_id: u32,
     cell: (u32, u32),
     collect_at: usize,
+    unpack_queue: Vec<Weak<ImageData>>,
 }
 
 impl Graphics {
@@ -234,15 +285,23 @@ impl Graphics {
         }
     }
 
-    fn store(&mut self, id: u32, pixels: decode::Pixels, columns: u16, rows: u16, stretch: bool) {
-        let data = ImageData {
-            key: NEXT_KEY.fetch_add(1, Ordering::Relaxed),
-            width: pixels.width,
-            height: pixels.height,
-            rgba: pixels.rgba.into(),
-        };
+    fn store(
+        &mut self,
+        id: u32,
+        received: decode::Received,
+        columns: u16,
+        rows: u16,
+        stretch: bool,
+    ) {
+        let data = Arc::new(ImageData::new(received));
+        if !data.is_unpacked() {
+            if self.unpack_queue.len() >= MAX_UNPACK_QUEUE {
+                self.unpack_queue.remove(0);
+            }
+            self.unpack_queue.push(Arc::downgrade(&data));
+        }
         let image = StoredImage {
-            data: Arc::new(data),
+            data,
             columns,
             rows,
             stretch,
@@ -262,6 +321,14 @@ impl Graphics {
             let store = &self.store;
             self.numbers.retain(|_, id| store.contains(*id));
         }
+    }
+
+    /// Images stored since the last call whose pixels still need unpacking.
+    pub fn take_unpack_queue(&mut self) -> Vec<Arc<ImageData>> {
+        self.unpack_queue
+            .drain(..)
+            .filter_map(|image| image.upgrade())
+            .collect()
     }
 
     pub fn forget_transfer(&mut self) {
@@ -325,13 +392,18 @@ pub fn transmissions<L: EventListener>(store: &ImageStore, term: &mut Term<L>) -
     let shown = shown_images(term);
     let mut out = Vec::new();
     for (id, image) in store.iter().filter(|(id, _)| shown.contains(id)) {
-        let encoded = base64::engine::general_purpose::STANDARD.encode(&image.data.rgba[..]);
+        let (format, bytes) = match &image.data.received.encoded {
+            decode::Encoded::Png(bytes) => (100, bytes),
+            decode::Encoded::Rgb(bytes) => (24, bytes),
+            decode::Encoded::Rgba(bytes) => (32, bytes),
+        };
+        let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes[..]);
         let chunks: Vec<&[u8]> = encoded.as_bytes().chunks(4096).collect();
         for (index, chunk) in chunks.iter().enumerate() {
             let more = u8::from(index + 1 < chunks.len());
             let keys = if index == 0 {
                 format!(
-                    "a=t,q=2,f=32,i={id},s={},v={},m={more}",
+                    "a=t,q=2,f={format},i={id},s={},v={},m={more}",
                     image.data.width, image.data.height
                 )
             } else {
@@ -405,17 +477,16 @@ mod tests {
     #[test]
     fn the_store_drops_the_oldest_images_when_full() {
         let mut store = ImageStore::default();
-        let big = MAX_STORED_BYTES / 2 + 1;
+        let half_the_limit = decode::Received {
+            width: 8192,
+            height: (MAX_STORED_BYTES / 2 / 4 / 8192 + 1) as u32,
+            encoded: decode::Encoded::Png(Vec::new().into()),
+        };
         for id in [1, 2] {
             store.insert(
                 id,
                 StoredImage {
-                    data: Arc::new(ImageData {
-                        key: u64::from(id),
-                        width: 1,
-                        height: 1,
-                        rgba: vec![0; big].into(),
-                    }),
+                    data: Arc::new(ImageData::new(half_the_limit.clone())),
                     columns: 1,
                     rows: 1,
                     stretch: false,

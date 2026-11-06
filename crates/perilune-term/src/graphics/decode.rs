@@ -1,6 +1,8 @@
-//! Turns transmitted image data into RGBA pixels, within fixed size limits.
+//! Image data as programs send it. Receiving an image only checks its size; unpacking
+//! the pixels is a separate, slower step for whoever draws it.
 
 use std::io::Cursor;
+use std::sync::Arc;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -10,11 +12,20 @@ pub const MAX_SIDE: u32 = 8192;
 /// Pixel memory one image may take.
 pub const MAX_PIXEL_BYTES: usize = 64 * 1024 * 1024;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Pixels {
+/// The bytes of an image in the form they were sent.
+#[derive(Clone)]
+pub enum Encoded {
+    Png(Arc<[u8]>),
+    Rgb(Arc<[u8]>),
+    Rgba(Arc<[u8]>),
+}
+
+/// An image whose size is known and whose bytes are kept as sent.
+#[derive(Clone)]
+pub struct Received {
     pub width: u32,
     pub height: u32,
-    pub rgba: Vec<u8>,
+    pub encoded: Encoded,
 }
 
 pub fn base64(text: &[u8]) -> Result<Vec<u8>, String> {
@@ -28,7 +39,7 @@ pub fn base64(text: &[u8]) -> Result<Vec<u8>, String> {
         .map_err(|err| format!("the image data is not base64: {err}"))
 }
 
-fn check_size(width: u32, height: u32) -> Result<usize, String> {
+pub fn pixel_bytes(width: u32, height: u32) -> Result<usize, String> {
     let bytes = (width as usize)
         .checked_mul(height as usize)
         .and_then(|pixels| pixels.checked_mul(4));
@@ -42,30 +53,64 @@ fn check_size(width: u32, height: u32) -> Result<usize, String> {
 }
 
 /// Raw 8-bit RGB or RGBA rows, as Kitty's formats 24 and 32 send them.
-pub fn raw(data: &[u8], channels: usize, width: u32, height: u32) -> Result<Pixels, String> {
-    let bytes = check_size(width, height)?;
-    if data.len() != bytes / 4 * channels {
+pub fn raw(data: Vec<u8>, channels: usize, width: u32, height: u32) -> Result<Received, String> {
+    let expected = pixel_bytes(width, height)? / 4 * channels;
+    if data.len() != expected {
         return Err(format!(
-            "expected {} bytes for a {width}x{height} image, got {}",
-            bytes / 4 * channels,
+            "expected {expected} bytes for a {width}x{height} image, got {}",
             data.len()
         ));
     }
-    let rgba = match channels {
-        4 => data.to_vec(),
-        _ => data
-            .chunks_exact(3)
-            .flat_map(|pixel| [pixel[0], pixel[1], pixel[2], 255])
-            .collect(),
+    let encoded = match channels {
+        4 => Encoded::Rgba(data.into()),
+        _ => Encoded::Rgb(data.into()),
     };
-    Ok(Pixels {
+    Ok(Received {
         width,
         height,
-        rgba,
+        encoded,
     })
 }
 
-pub fn png(data: &[u8]) -> Result<Pixels, String> {
+/// Reads only the PNG header, which is enough to place the image.
+pub fn png(data: Vec<u8>) -> Result<Received, String> {
+    let decoder = png::Decoder::new(Cursor::new(&data[..]));
+    let reader = decoder
+        .read_info()
+        .map_err(|err| format!("the PNG could not be read: {err}"))?;
+    let (width, height) = reader.info().size();
+    pixel_bytes(width, height)?;
+    Ok(Received {
+        width,
+        height,
+        encoded: Encoded::Png(data.into()),
+    })
+}
+
+/// Unpacks RGBA pixels. Raw RGBA needs no work; a large PNG can take a while.
+pub fn pixels(received: &Received) -> Result<Arc<[u8]>, String> {
+    match &received.encoded {
+        Encoded::Rgba(data) => Ok(Arc::clone(data)),
+        Encoded::Rgb(data) => Ok(expand_rgb(data).into()),
+        Encoded::Png(data) => {
+            let rgba = unpack_png(data)?;
+            let expected = pixel_bytes(received.width, received.height)?;
+            if rgba.len() == expected {
+                Ok(rgba.into())
+            } else {
+                Err("the PNG frame does not match its header".into())
+            }
+        }
+    }
+}
+
+fn expand_rgb(data: &[u8]) -> Vec<u8> {
+    data.chunks_exact(3)
+        .flat_map(|pixel| [pixel[0], pixel[1], pixel[2], 255])
+        .collect()
+}
+
+fn unpack_png(data: &[u8]) -> Result<Vec<u8>, String> {
     let limits = png::Limits {
         bytes: MAX_PIXEL_BYTES,
     };
@@ -74,8 +119,6 @@ pub fn png(data: &[u8]) -> Result<Pixels, String> {
     let mut reader = decoder
         .read_info()
         .map_err(|err| format!("the PNG could not be read: {err}"))?;
-    let (width, height) = reader.info().size();
-    check_size(width, height)?;
     let size = reader
         .output_buffer_size()
         .ok_or("the PNG is too large to decode")?;
@@ -84,12 +127,9 @@ pub fn png(data: &[u8]) -> Result<Pixels, String> {
         .next_frame(&mut buffer)
         .map_err(|err| format!("the PNG could not be decoded: {err}"))?;
     buffer.truncate(info.buffer_size());
-    let rgba = match info.color_type {
+    Ok(match info.color_type {
         png::ColorType::Rgba => buffer,
-        png::ColorType::Rgb => buffer
-            .chunks_exact(3)
-            .flat_map(|pixel| [pixel[0], pixel[1], pixel[2], 255])
-            .collect(),
+        png::ColorType::Rgb => expand_rgb(&buffer),
         png::ColorType::GrayscaleAlpha => buffer
             .chunks_exact(2)
             .flat_map(|pixel| [pixel[0], pixel[0], pixel[0], pixel[1]])
@@ -99,11 +139,6 @@ pub fn png(data: &[u8]) -> Result<Pixels, String> {
             .flat_map(|gray| [*gray, *gray, *gray, 255])
             .collect(),
         png::ColorType::Indexed => return Err("the PNG palette could not be expanded".into()),
-    };
-    Ok(Pixels {
-        width,
-        height,
-        rgba,
     })
 }
 
@@ -124,24 +159,38 @@ mod tests {
     use super::*;
 
     #[test]
-    fn png_round_trips_to_rgba() {
-        let pixels = [255, 0, 0, 255, 0, 255, 0, 128];
-        let decoded = png(&encode_png(2, 1, &pixels)).unwrap();
-        assert_eq!((decoded.width, decoded.height), (2, 1));
-        assert_eq!(decoded.rgba, pixels);
+    fn png_headers_give_the_size_and_unpacking_gives_rgba() {
+        let rgba = [255, 0, 0, 255, 0, 255, 0, 128];
+        let received = png(encode_png(2, 1, &rgba)).unwrap();
+        assert_eq!((received.width, received.height), (2, 1));
+        assert_eq!(&pixels(&received).unwrap()[..], rgba);
     }
 
     #[test]
-    fn raw_rgb_gains_an_opaque_alpha() {
-        let decoded = raw(&[1, 2, 3, 4, 5, 6], 3, 2, 1).unwrap();
-        assert_eq!(decoded.rgba, [1, 2, 3, 255, 4, 5, 6, 255]);
-        assert!(raw(&[1, 2, 3], 3, 2, 1).is_err());
+    fn raw_rgb_gains_an_opaque_alpha_and_rgba_is_shared() {
+        let rgb = raw(vec![1, 2, 3, 4, 5, 6], 3, 2, 1).unwrap();
+        assert_eq!(&pixels(&rgb).unwrap()[..], [1, 2, 3, 255, 4, 5, 6, 255]);
+        assert!(raw(vec![1, 2, 3], 3, 2, 1).is_err());
+        let rgba = raw(vec![9; 4], 4, 1, 1).unwrap();
+        let Encoded::Rgba(sent) = &rgba.encoded else {
+            panic!("raw RGBA stays RGBA");
+        };
+        assert!(Arc::ptr_eq(sent, &pixels(&rgba).unwrap()));
     }
 
     #[test]
     fn oversized_and_empty_images_are_refused() {
-        assert!(raw(&[], 4, 0, 0).is_err());
-        assert!(check_size(MAX_SIDE + 1, 1).is_err());
-        assert!(check_size(8192, 8192).is_err());
+        assert!(raw(Vec::new(), 4, 0, 0).is_err());
+        assert!(pixel_bytes(MAX_SIDE + 1, 1).is_err());
+        assert!(pixel_bytes(8192, 8192).is_err());
+    }
+
+    #[test]
+    fn a_corrupt_png_body_fails_when_unpacked_not_when_received() {
+        let mut data = encode_png(4, 4, &[7; 64]);
+        let body = data.len() - 20;
+        data[body] ^= 0xff;
+        let received = png(data).unwrap();
+        assert!(pixels(&received).is_err());
     }
 }

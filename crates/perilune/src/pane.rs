@@ -363,7 +363,17 @@ impl Reader {
         if let Some(deadline) = screen.sync_deadline() {
             self.flush_sync_at(deadline);
         }
+        let to_unpack = screen.take_unpack_queue();
         drop(screen);
+        for image in to_unpack {
+            let dirty = Arc::clone(&self.dirty);
+            let pane = self.id;
+            crate::unpack::unpack(image, move || {
+                if !dirty.swap(true, Ordering::AcqRel) {
+                    events::send(AppEvent::Dirty(pane));
+                }
+            });
+        }
         if let Some(path) = cwd {
             events::send(AppEvent::WorkingDirectory {
                 pane: self.id,
