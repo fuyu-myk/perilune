@@ -139,6 +139,24 @@ __perilune_line_finish() {
 }
 add-zle-hook-widget zle-line-finish __perilune_line_finish
 
+typeset -g __perilune_risky='(^|[[:space:];|&(])(sudo|doas|rm|mv|cp|chmod|chown|dd|mkfs[^[:space:]]*|newfs[^[:space:]]*|diskutil|find|truncate|git|curl|wget|fetch|https?|xhs?|aria2c|source|eval|sh|bash|zsh)([[:space:]]|$)|>'
+
+# zsh has no expanded-token view of the line, so words are checked as written.
+__perilune_accept_line() {
+    if (( __perilune_safety )) && [[ "$BUFFER" =~ $__perilune_risky ]]; then
+        local output
+        output=$("$__perilune_peri" check --unexpanded --line "$BUFFER")
+        case $? in
+            0) ;;
+            3) BUFFER="trash -- ${(j: :)${(q)${(0)output}}}" ;;
+            *) zle reset-prompt; return ;;
+        esac
+    fi
+    zle .accept-line
+}
+zle -N accept-line __perilune_accept_line
+trash() { "$__perilune_peri" trash "$@" }
+
 zle -N __perilune_files_widget
 zle -N __perilune_dirs_widget
 zle -N __perilune_history_widget

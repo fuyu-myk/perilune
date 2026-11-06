@@ -277,17 +277,10 @@ fn overlay_view<'a>(
     let card: Element<'a, Message> = match overlay {
         Overlay::Paste {
             text: pasted,
-            lines,
-            hidden,
+            summary,
             ..
         } => {
-            let mut heading = format!("Paste {lines} line{}?", if *lines == 1 { "" } else { "s" });
-            if *hidden > 0 {
-                heading.push_str(&format!(
-                    " It contains {hidden} hidden character{}.",
-                    if *hidden == 1 { "" } else { "s" }
-                ));
-            }
+            let heading = format!("Paste this? {summary}");
             let preview: Vec<&str> = pasted.lines().take(PREVIEW_LINES).collect();
             let mut shown = reveal(&preview.join("\n"));
             if pasted.lines().count() > PREVIEW_LINES {

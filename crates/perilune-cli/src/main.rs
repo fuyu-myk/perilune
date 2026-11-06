@@ -1,6 +1,7 @@
 //! `peri`: reach Perilune sessions from any terminal, and the helpers the shell plugin calls.
 
 mod attach;
+mod check;
 mod config_cmd;
 mod dirs;
 mod doctor;
@@ -133,6 +134,13 @@ enum Command {
     /// Sandboxed WASM plugins.
     #[command(subcommand)]
     Plugin(plugin_cmd::PluginCommand),
+    /// Preview a destructive command before it runs (used by the shell plugin).
+    Check(check::CheckArgs),
+    /// Move files to the system trash.
+    Trash {
+        #[arg(required = true)]
+        paths: Vec<PathBuf>,
+    },
 }
 
 fn main() -> ExitCode {
@@ -184,5 +192,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Trust(command) => trust::run(&paths, command),
         Command::Env { shell, applied } => project_env::run(&paths, shell, &applied),
         Command::Plugin(command) => plugin_cmd::run(&paths, command),
+        Command::Check(args) => check::run(&paths, args),
+        Command::Trash { paths } => check::trash(&paths),
     }
 }

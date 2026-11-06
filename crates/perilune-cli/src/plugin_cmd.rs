@@ -113,7 +113,8 @@ impl<'a> PluginSegments<'a> {
                 .iter()
                 .any(|item| matches!(item, FormatItem::Plugin { .. }))
         };
-        let wanted = uses_plugins(&config.prompt.format) || uses_plugins(&config.prompt.right_format);
+        let wanted =
+            uses_plugins(&config.prompt.format) || uses_plugins(&config.prompt.right_format);
         let host = wanted
             .then(|| {
                 PluginHost::load(paths, &config.plugins)

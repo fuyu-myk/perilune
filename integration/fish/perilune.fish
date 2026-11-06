@@ -119,6 +119,44 @@ function __perilune_history_widget
     commandline -f repaint
 end
 
+# Destructive commands are previewed before they run. The pattern only decides whether
+# to ask Perilune at all; Perilune checks the parsed, expanded command.
+set -g __perilune_risky '(^|[\s;|&(])(sudo|doas|rm|mv|cp|chmod|chown|dd|mkfs\S*|newfs\S*|diskutil|find|truncate|git|curl|wget|fetch|https?|xhs?|aria2c|source|eval|sh|bash|zsh|fish)(\s|$)|>'
+
+function __perilune_execute
+    set -l line (commandline | string collect)
+    if test "$__perilune_safety" != 1
+        or not commandline --is-valid >/dev/null 2>&1
+        or not string match -rq -- $__perilune_risky $line
+        commandline -f execute
+        return
+    end
+    set -l counts
+    set -l words
+    for segment in (command $__perilune_peri check --segments --line $line | string split0)
+        set -l expanded (commandline --input=$segment -x)
+        set -a counts (count $expanded)
+        set -a words $expanded
+    end
+    set -l targets (command $__perilune_peri check --line $line --counts $counts -- $words | string split0)
+    switch $pipestatus[1]
+        case 0
+            commandline -f execute
+        case 3
+            commandline -r -- (string join ' ' -- trash (string escape -- $targets))
+            commandline -f execute
+        case '*'
+            commandline -f repaint
+    end
+end
+
+function trash --description 'Move files to the system trash'
+    command $__perilune_peri trash $argv
+end
+
+bind -M default enter __perilune_execute
+bind -M insert enter __perilune_execute
+
 # History: secret-looking commands never reach fish's history or Perilune's store.
 function fish_should_add_to_history
     string match -q -- ' *' $argv[1]; and return 1

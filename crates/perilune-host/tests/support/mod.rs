@@ -129,6 +129,10 @@ impl VirtualTerminal {
         }
     }
 
+    pub fn send(&mut self, bytes: &[u8]) {
+        self.sender.input(bytes).unwrap();
+    }
+
     pub fn type_line(&mut self, line: &str) {
         self.sender.input(format!("{line}\r").as_bytes()).unwrap();
     }

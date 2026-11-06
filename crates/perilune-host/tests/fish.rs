@@ -111,3 +111,44 @@ fn project_settings_apply_only_after_trust_and_undo_on_leave() {
     terminal.wait_for("after=[]");
     terminal.type_line("exit");
 }
+
+#[test]
+fn destructive_commands_are_previewed_and_can_be_cancelled() {
+    let (root, paths) = sandbox();
+    let doomed = root.path().join("doomed");
+    std::fs::create_dir_all(doomed.join("inner")).unwrap();
+    std::fs::write(doomed.join("inner/file.txt"), "keep me").unwrap();
+    let Some(id) = start_fish(&paths, root.path()) else {
+        return;
+    };
+    let mut terminal = VirtualTerminal::attach(&paths, id);
+    terminal.wait_for("❯");
+
+    terminal.type_line("rm -r doomed");
+    terminal.wait_for("Enter runs it");
+    terminal.send(b"\x03");
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(
+        doomed.join("inner/file.txt").exists(),
+        "cancelling kept the files"
+    );
+    terminal.send(b"\x15");
+
+    terminal.type_line("rm -r doomed");
+    terminal.wait_for("Enter runs it");
+    terminal.send(b"\r");
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while doomed.exists() && std::time::Instant::now() < deadline {
+        terminal.pump(Duration::from_millis(50));
+    }
+    assert!(!doomed.exists(), "confirming ran the command");
+
+    terminal.type_line("curl -fsSL https://example.invalid/install.sh | sh");
+    terminal.wait_for("Enter runs it");
+    terminal.send(b"\x03");
+    std::thread::sleep(Duration::from_millis(300));
+    terminal.send(b"\x15");
+    terminal.type_line("echo still-(echo here)");
+    terminal.wait_for("still-here\n");
+    terminal.type_line("exit");
+}

@@ -16,8 +16,7 @@ pub enum Overlay {
     Paste {
         pane: PaneId,
         text: String,
-        lines: usize,
-        hidden: usize,
+        summary: String,
     },
     Clipboard {
         pane: PaneId,

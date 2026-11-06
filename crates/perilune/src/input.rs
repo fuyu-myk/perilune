@@ -4,6 +4,7 @@ use iced::keyboard::key::Named;
 use iced::keyboard::{self, Key, Location, Modifiers};
 use iced::{Task, window};
 use perilune_config::{Chord, OptionAsAlt};
+use perilune_safety::paste::{analyze_paste, bracketed_payload};
 use perilune_term::alacritty_terminal::grid::Scroll;
 use perilune_term::alacritty_terminal::index::{Column, Line, Point, Side};
 use perilune_term::alacritty_terminal::selection::{Selection, SelectionType};
@@ -288,20 +289,17 @@ impl App {
         let Some(text) = text.filter(|text| !text.is_empty()) else {
             return Task::none();
         };
-        let report = perilune_safety::text::find_hidden(&text);
-        let lines = text.trim_end_matches(['\n', '\r']).lines().count();
-        let multiline = lines > 1 && self.config.paste.confirm_multiline;
-        let hidden = !report.is_empty() && self.config.paste.confirm_hidden_characters;
-        if (multiline || hidden)
+        let report = analyze_paste(&text);
+        if report.needs_confirmation(&self.config.paste)
             && let Some((window, _)) = crate::workspace::find_window(self.windows.iter(), pane)
         {
+            let summary = report.summary();
             self.overlays.insert(
                 window,
                 Overlay::Paste {
                     pane,
                     text,
-                    lines,
-                    hidden: report.len(),
+                    summary,
                 },
             );
             return Task::none();
@@ -315,7 +313,7 @@ impl App {
         let Some(pane) = self.panes.get(&pane) else {
             return;
         };
-        let payload = text.replace("\x1b[200~", "").replace("\x1b[201~", "");
+        let payload = bracketed_payload(text);
         let bracketed = pane
             .screen()
             .term()
