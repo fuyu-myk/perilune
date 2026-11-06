@@ -23,6 +23,7 @@ anyhow.workspace = true
 clap.workspace = true
 crossterm.workspace = true
 signal-hook = "0.4"
+keyring = { version = "3.6", features = ["apple-native", "linux-native"] }
 
 [dev-dependencies]
 tempfile.workspace = true

@@ -3,8 +3,10 @@
 mod attach;
 mod config_cmd;
 mod dirs;
+mod doctor;
 mod pick;
 mod prompt;
+mod secrets;
 mod sessions;
 mod shell_init;
 mod suggest;
@@ -90,6 +92,27 @@ enum Command {
     /// Inspect the configuration.
     #[command(subcommand)]
     Config(config_cmd::ConfigCommand),
+    /// Check permissions, config, PATH and the terminal in one report.
+    Doctor {
+        /// Only check PATH, as the shell does at startup.
+        #[arg(long)]
+        path_only: bool,
+        /// Print only problems.
+        #[arg(long)]
+        quiet: bool,
+        /// One summary line about PATH, or nothing when it is clean.
+        #[arg(long)]
+        brief: bool,
+    },
+    /// Run a command with one secret from the keychain in its environment.
+    WithSecret {
+        name: String,
+        #[arg(trailing_var_arg = true, required = true)]
+        command: Vec<String>,
+    },
+    /// Store or remove keychain secrets used by with-secret.
+    #[command(subcommand)]
+    Secret(secrets::SecretCommand),
 }
 
 fn main() -> ExitCode {
@@ -130,5 +153,12 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Suggest { command, extra } => suggest::run(&command, &extra),
         Command::Init { shell } => shell_init::run(&paths, &shell),
         Command::Config(command) => config_cmd::run(&paths, command),
+        Command::Doctor {
+            path_only,
+            quiet,
+            brief,
+        } => doctor::run(&paths, path_only, quiet, brief),
+        Command::WithSecret { name, command } => secrets::run_with(&name, &command),
+        Command::Secret(command) => secrets::manage(command),
     }
 }

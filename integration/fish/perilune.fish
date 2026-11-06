@@ -27,6 +27,8 @@ command $__perilune_peri init fish | source
 
 test "$__perilune_transient" = 1; and set -g fish_transient_prompt 1
 
+command $__perilune_peri doctor --brief
+
 function __perilune_appearance
     if test "$fish_terminal_color_theme" = light
         echo light
@@ -128,4 +130,8 @@ end
 
 function last-output --description 'Print the output of the last command'
     command $__perilune_peri last-output
+end
+
+function with-secret --description 'Run a command with a keychain secret in its environment'
+    command $__perilune_peri with-secret $argv
 end
