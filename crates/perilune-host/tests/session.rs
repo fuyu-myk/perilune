@@ -15,6 +15,18 @@ const WAIT: Duration = Duration::from_secs(10);
 struct Sandbox {
     _root: tempfile::TempDir,
     paths: Paths,
+    spawned: std::cell::RefCell<Vec<SessionId>>,
+}
+
+/// Sessions outlive their clients by design, so a failing test must end its own.
+impl Drop for Sandbox {
+    fn drop(&mut self) {
+        for id in self.spawned.borrow().iter() {
+            if let Ok(connection) = Connection::open(&self.paths, *id) {
+                connection.kill().ok();
+            }
+        }
+    }
 }
 
 impl Sandbox {
@@ -29,7 +41,11 @@ impl Sandbox {
             _ => None,
         })
         .unwrap();
-        Self { _root: root, paths }
+        Self {
+            _root: root,
+            paths,
+            spawned: std::cell::RefCell::default(),
+        }
     }
 
     fn spawn(&self, command: &[&str]) -> SessionId {
@@ -38,7 +54,9 @@ impl Sandbox {
         options.login = false;
         options.cwd = Some(PathBuf::from("/"));
         options.host_binary = Some(env!("CARGO_BIN_EXE_perilune-host").into());
-        spawn_host(&self.paths, &options).unwrap()
+        let id = spawn_host(&self.paths, &options).unwrap();
+        self.spawned.borrow_mut().push(id);
+        id
     }
 
     fn attach(&self, id: SessionId) -> (SessionSender, mpsc::Receiver<HostMessage>) {

@@ -35,6 +35,17 @@ pub struct VirtualTerminal {
     replies: Replies,
     sender: SessionSender,
     incoming: mpsc::Receiver<HostMessage>,
+    paths: Paths,
+    id: SessionId,
+}
+
+/// Sessions outlive their clients by design, so a failing test must end its own.
+impl Drop for VirtualTerminal {
+    fn drop(&mut self) {
+        if let Ok(connection) = Connection::open(&self.paths, self.id) {
+            connection.kill().ok();
+        }
+    }
 }
 
 impl VirtualTerminal {
@@ -71,6 +82,8 @@ impl VirtualTerminal {
             replies,
             sender,
             incoming,
+            paths: paths.clone(),
+            id,
         }
     }
 
