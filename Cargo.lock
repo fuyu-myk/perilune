@@ -3476,6 +3476,7 @@ dependencies = [
  "percent-encoding",
  "perilune-client",
  "perilune-config",
+ "perilune-fetch",
  "perilune-macos",
  "perilune-prompt",
  "perilune-proto",

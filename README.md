@@ -53,7 +53,9 @@ Tab completion for `peri` loads automatically inside Perilune; elsewhere, add `p
 | Cmd-Shift-C | Copy the last command's output |
 | Cmd-, | Settings |
 
-Every shortcut can be changed under `[keys.app]`; `peri config keys` lists them all and where each came from. On macOS the menu bar offers every action with its current shortcut, and Settings opens in its own window.
+Every shortcut can be changed under `[keys.app]`; `peri config keys` lists them all and where each came from. On macOS the menu bar offers every action with its current shortcut. Drag a tab onto a pane of the tab in front to split that pane and move the tab there.
+
+Settings opens in its own window, with a page each for appearance, the window, the prompt, the system summary, the shell and safety. The prompt page previews the prompt as you rearrange its segments, change its symbols and recolour each part; the system summary page takes pasted art, checks its characters and colours it row by row.
 
 Images shown with the Kitty graphics protocol (including its Unicode placeholders) or iTerm2's inline images scroll with the text and come back when a session is reattached. Images are only ever read from the escape sequence itself, never from files a program names.
 
@@ -115,6 +117,10 @@ light = "catppuccin-latte"
 layout = "two-line"
 format = "$host$directory$git$trust$status"
 right_format = "$duration$time"
+
+[prompt.colors]             # replaces the theme's style for each part named
+path = "bold #89b4fa"
+git_branch = "magenta"
 
 [safety.rules]
 rm = "confirm"              # off, warn or confirm

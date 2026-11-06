@@ -2,6 +2,7 @@
 //! keeping comments and formatting, and the config watcher applies it everywhere.
 
 mod controls;
+mod fetch;
 mod pages;
 mod prompt;
 
@@ -56,6 +57,12 @@ pub enum Field {
     HistoryEnabled,
     HistorySecrets,
     Notifications,
+    FetchOnNewSession,
+    FetchArt,
+    FetchArtColors,
+    FetchKeyColor,
+    FetchFields,
+    FetchGap,
 }
 
 impl Field {
@@ -97,6 +104,12 @@ impl Field {
             Field::HistoryEnabled => vec!["history", "enabled"],
             Field::HistorySecrets => vec!["history", "filter_secrets"],
             Field::Notifications => vec!["app", "notifications", "enabled"],
+            Field::FetchOnNewSession => vec!["fetch", "on_new_session"],
+            Field::FetchArt => vec!["fetch", "art"],
+            Field::FetchArtColors => vec!["fetch", "art_colors"],
+            Field::FetchKeyColor => vec!["fetch", "key_color"],
+            Field::FetchFields => vec!["fetch", "fields"],
+            Field::FetchGap => vec!["fetch", "gap"],
         }
     }
 }
@@ -106,6 +119,7 @@ pub enum Value {
     Bool(bool),
     Text(String),
     Number(f64),
+    List(Vec<String>),
     /// Takes the key out of config.toml, so the default applies again.
     Remove,
 }
@@ -117,6 +131,7 @@ impl Value {
             Value::Text(text) => text.as_str().into(),
             Value::Number(number) if integer => (number.round() as i64).into(),
             Value::Number(number) => ((number * 100.0).round() / 100.0).into(),
+            Value::List(items) => TomlValue::Array(items.iter().map(String::as_str).collect()),
             Value::Remove => return None,
         })
     }
@@ -127,15 +142,17 @@ pub enum Page {
     Appearance,
     Window,
     Prompt,
+    Fetch,
     Shell,
     Safety,
 }
 
 impl Page {
-    const ALL: [Page; 5] = [
+    const ALL: [Page; 6] = [
         Page::Appearance,
         Page::Window,
         Page::Prompt,
+        Page::Fetch,
         Page::Shell,
         Page::Safety,
     ];
@@ -145,6 +162,7 @@ impl Page {
             Page::Appearance => "Appearance",
             Page::Window => "Window",
             Page::Prompt => "Prompt",
+            Page::Fetch => "Fetch",
             Page::Shell => "Shell",
             Page::Safety => "Safety",
         }
@@ -160,6 +178,7 @@ pub enum SettingsMessage {
     Commit(Field),
     Page(Page),
     ShowFailure(bool),
+    Fetch(fetch::FetchMessage),
     Close,
 }
 
@@ -176,6 +195,7 @@ pub struct SettingsState {
     page: Page,
     /// The prompt preview shows the state after a failed command.
     show_failure: bool,
+    fetch: fetch::FetchPage,
 }
 
 impl SettingsState {
@@ -186,6 +206,7 @@ impl SettingsState {
             error: None,
             page: Page::Appearance,
             show_failure: false,
+            fetch: fetch::FetchPage::new(&config.fetch),
         }
     }
 }
@@ -233,6 +254,19 @@ fn current(config: &Config, field: Field) -> Value {
         Field::HistoryEnabled => Value::Bool(config.history.enabled),
         Field::HistorySecrets => Value::Bool(config.history.filter_secrets),
         Field::Notifications => Value::Bool(config.app.notifications.enabled),
+        Field::FetchOnNewSession => Value::Bool(config.fetch.on_new_session),
+        Field::FetchArt => Value::Text(config.fetch.art.clone()),
+        Field::FetchArtColors => Value::List(config.fetch.art_colors.clone()),
+        Field::FetchKeyColor => Value::Text(config.fetch.key_color.clone()),
+        Field::FetchFields => Value::List(
+            config
+                .fetch
+                .fields
+                .iter()
+                .map(erased::Named::name)
+                .collect(),
+        ),
+        Field::FetchGap => Value::Number(f64::from(config.fetch.gap)),
     }
 }
 
@@ -251,7 +285,7 @@ mod erased {
     }
 }
 
-const INTEGER_FIELDS: &[Field] = &[Field::Padding, Field::DirectoryTruncate];
+const INTEGER_FIELDS: &[Field] = &[Field::Padding, Field::DirectoryTruncate, Field::FetchGap];
 /// A solid background would hide the glass entirely, so turning glass on lowers it.
 const GLASS_OPACITY: f64 = 0.75;
 const SIDEBAR_WIDTH: f32 = 180.0;
@@ -275,7 +309,11 @@ fn write_setting(paths: &Paths, field: Field, value: &Value) -> Result<Config, S
             .as_table_mut()
             .ok_or_else(|| format!("[{name}] is not a table in config.toml"))?;
     }
-    match value.toml(INTEGER_FIELDS.contains(&field)) {
+    let stored = match value {
+        Value::Text(art) if field == Field::FetchArt => literal_block(art),
+        value => value.toml(INTEGER_FIELDS.contains(&field)),
+    };
+    match stored {
         Some(value) => {
             cursor.insert(key, Item::Value(value));
         }
@@ -287,6 +325,20 @@ fn write_setting(paths: &Paths, field: Field, value: &Value) -> Result<Config, S
     let config = Config::parse(&updated, &paths.config_file).map_err(|err| err.to_string())?;
     write_atomically(&paths.config_file, &updated).map_err(|err| err.to_string())?;
     Ok(config)
+}
+
+/// Multi-line text as a `'''` block, so pasted art reads the same in config.toml.
+fn literal_block(text: &str) -> Option<TomlValue> {
+    let plain = || Some(TomlValue::from(text));
+    if !text.contains('\n') || text.contains("'''") {
+        return plain();
+    }
+    format!("value = '''\n{text}'''\n")
+        .parse::<DocumentMut>()
+        .ok()
+        .and_then(|document| document.get("value")?.as_value().cloned())
+        .filter(|value| value.as_str() == Some(text))
+        .or_else(plain)
 }
 
 /// Replaces the file a symlinked config points at, keeping its permissions.
@@ -389,16 +441,21 @@ impl App {
 
     pub fn on_settings(&mut self, message: SettingsMessage) -> Task<Message> {
         let paths = self.paths.clone();
-        if matches!(message, SettingsMessage::Close) {
-            return self.close_settings();
-        }
+        let message = match message {
+            SettingsMessage::Close => return self.close_settings(),
+            SettingsMessage::Fetch(message) => return self.on_fetch_page(message),
+            message => message,
+        };
         let Some(SettingsWindow { state, .. }) = self.settings.as_mut() else {
             return Task::none();
         };
         let edits = match message {
-            SettingsMessage::Close => Vec::new(),
+            SettingsMessage::Close | SettingsMessage::Fetch(_) => Vec::new(),
             SettingsMessage::Page(page) => {
                 state.page = page;
+                if page == Page::Fetch && state.fetch.needs_details() {
+                    return fetch::gather(paths.cache_dir.join("fetch"));
+                }
                 Vec::new()
             }
             SettingsMessage::ShowFailure(failed) => {
@@ -446,6 +503,7 @@ pub fn window_view<'a>(app: &'a App, state: &'a SettingsState) -> Element<'a, Me
         Page::Appearance => pages::appearance(&controls),
         Page::Window => pages::window(&controls),
         Page::Prompt => prompt::page(app, state, &controls),
+        Page::Fetch => fetch::page(app, state, &controls),
         Page::Shell => pages::shell(&controls),
         Page::Safety => pages::safety(&controls),
     };
@@ -609,6 +667,44 @@ mod tests {
         let duration = stored_form(&state, &roles, Field::DurationMin, Value::Number(3.0));
         let config = write_setting(&paths, Field::DurationMin, &duration).unwrap();
         assert_eq!(config.prompt.duration.min.0, 3000);
+    }
+
+    const BRAILLE_ART: &str = "⣤⣤⣄⣀⠀⠀⠀⠀⠀⠀⢀⣠⣾⡿⣿⣇\n⣿⢏⣹⣳⣯⣗⣤⡀⠀⠀⣠⣾⣿⡿⠃⠒\n⠀⠀⠀⠀⠀⠋⠀⠀⠀⠀⠀⠀⠀⠀⣿⠀";
+
+    #[test]
+    fn pasted_art_is_stored_as_a_readable_block_and_reads_back_exactly() {
+        assert!(perilune_fetch::art::check(BRAILLE_ART).is_ok());
+        let (_dir, paths) = sandbox(None);
+        let art = Value::Text(BRAILLE_ART.into());
+        let config = write_setting(&paths, Field::FetchArt, &art).unwrap();
+        assert_eq!(config.fetch.art, BRAILLE_ART);
+        let written = fs::read_to_string(&paths.config_file).unwrap();
+        assert!(written.contains("art = '''\n⣤⣤⣄⣀"), "{written}");
+    }
+
+    #[test]
+    fn colour_and_row_lists_are_written_as_arrays() {
+        let (_dir, paths) = sandbox(None);
+        let colours = Value::List(vec!["#f5e0dc".into(), "bright-blue".into()]);
+        write_setting(&paths, Field::FetchArtColors, &colours).unwrap();
+        let fields = Value::List(vec!["title".into(), "memory".into()]);
+        let config = write_setting(&paths, Field::FetchFields, &fields).unwrap();
+        assert_eq!(config.fetch.art_colors, ["#f5e0dc", "bright-blue"]);
+        assert_eq!(
+            config.fetch.fields,
+            [
+                perilune_config::FetchField::Title,
+                perilune_config::FetchField::Memory
+            ]
+        );
+        assert!(
+            write_setting(
+                &paths,
+                Field::FetchArtColors,
+                &Value::List(vec!["nope".into()])
+            )
+            .is_err()
+        );
     }
 
     #[test]
