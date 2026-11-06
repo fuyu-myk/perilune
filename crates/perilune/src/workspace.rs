@@ -100,7 +100,12 @@ pub struct WindowState {
     pub focused: bool,
     pub size: Size,
     pub cell: Size,
+    /// Content extends under the macOS title bar, so this much stays clear at the top.
+    pub titlebar: f32,
 }
+
+/// The usual macOS title bar height, until the window reports its own.
+const DEFAULT_TITLEBAR: f32 = if cfg!(target_os = "macos") { 28.0 } else { 0.0 };
 
 impl WindowState {
     pub fn new() -> Self {
@@ -111,6 +116,7 @@ impl WindowState {
             focused: true,
             size: Size::new(960.0, 640.0),
             cell: Size::new(8.0, 16.0),
+            titlebar: DEFAULT_TITLEBAR,
         }
     }
 

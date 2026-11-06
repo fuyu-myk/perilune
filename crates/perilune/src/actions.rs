@@ -180,7 +180,7 @@ impl App {
                     self.notice = Some("Settings reloaded.".into());
                     return self.apply_config(config);
                 }
-                Err(err) => self.notice = Some(format!("Kept the previous settings: {err}")),
+                Err(err) => self.notice = Some(format!("Kept the previous settings: {err}").into()),
             },
             Quit => return self.quit(),
             Unbound => {}

@@ -1,54 +1,86 @@
-//! A glass backdrop behind a window's content: Liquid Glass on macOS 26, a blurred
-//! window background on earlier releases.
+//! AppKit calls the window toolkit does not expose: a translucent backdrop behind a
+//! window's content, the window's light or dark appearance, and its title bar height.
 
 use raw_window_handle::{HandleError, HasWindowHandle};
 
 #[derive(Debug, thiserror::Error)]
-pub enum GlassError {
+pub enum WindowError {
     #[error("the window has no native handle: {0}")]
     Handle(#[from] HandleError),
-    #[error("glass windows need macOS")]
+    #[error("this needs a macOS window")]
     Unsupported,
-    #[error("glass can only change on the main thread")]
+    #[error("windows can only change on the main thread")]
     NotMainThread,
 }
 
 /// Adds or removes the backdrop. The window must have been created transparent.
-pub fn set_glass(window: &impl HasWindowHandle, enabled: bool) -> Result<(), GlassError> {
+pub fn set_glass(window: &impl HasWindowHandle, enabled: bool) -> Result<(), WindowError> {
     platform::set_glass(window, enabled)
+}
+
+/// Matches the title bar, traffic lights and backdrop to a dark or light theme.
+pub fn set_appearance(window: &impl HasWindowHandle, dark: bool) -> Result<(), WindowError> {
+    platform::set_appearance(window, dark)
+}
+
+/// Points between the top of the window and its content area, which a window whose
+/// content extends under the title bar keeps clear.
+pub fn titlebar_height(window: &impl HasWindowHandle) -> Result<f64, WindowError> {
+    platform::titlebar_height(window)
 }
 
 #[cfg(target_os = "macos")]
 #[allow(unsafe_code)]
 mod platform {
     use objc2::rc::Retained;
-    use objc2::runtime::{AnyClass, NSObjectProtocol};
+    use objc2::runtime::NSObjectProtocol;
     use objc2::{ClassType, MainThreadMarker};
     use objc2_app_kit::{
-        NSAutoresizingMaskOptions, NSGlassEffectView, NSView, NSVisualEffectBlendingMode,
-        NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView, NSWindowOrderingMode,
+        NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
+        NSAutoresizingMaskOptions, NSView, NSVisualEffectBlendingMode, NSVisualEffectMaterial,
+        NSVisualEffectState, NSVisualEffectView, NSWindow, NSWindowOrderingMode,
     };
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
-    use super::GlassError;
+    use super::WindowError;
 
     /// Below the Metal layer the window's content view renders into, which is a
     /// sibling of the layers of its subviews.
     const BEHIND_CONTENT: f64 = -1.0;
 
-    pub fn set_glass(window: &impl HasWindowHandle, enabled: bool) -> Result<(), GlassError> {
+    /// Runs `with` on the window's content view, on the main thread.
+    fn with_view<T>(
+        window: &impl HasWindowHandle,
+        with: impl FnOnce(MainThreadMarker, &NSView) -> T,
+    ) -> Result<T, WindowError> {
         let handle = window.window_handle()?;
         let RawWindowHandle::AppKit(appkit) = handle.as_raw() else {
-            return Err(GlassError::Unsupported);
+            return Err(WindowError::Unsupported);
         };
-        let main = MainThreadMarker::new().ok_or(GlassError::NotMainThread)?;
+        let main = MainThreadMarker::new().ok_or(WindowError::NotMainThread)?;
         // SAFETY: an AppKit window handle points at the window's live content view, and
         // the toolkit only hands it out on the main thread while the window exists. The
         // view is borrowed no longer than `handle`, which keeps that guarantee in force.
         let view: &NSView = unsafe { appkit.ns_view.cast::<NSView>().as_ref() };
-        remove_backdrops(view);
-        if enabled {
-            let backdrop = backdrop(main, view);
+        Ok(with(main, view))
+    }
+
+    fn window_of(view: &NSView) -> Result<Retained<NSWindow>, WindowError> {
+        view.window().ok_or(WindowError::Unsupported)
+    }
+
+    /// The HUD material kept active, so it looks the same whether or not the window has
+    /// focus instead of dimming and darkening again as focus comes and goes.
+    pub fn set_glass(window: &impl HasWindowHandle, enabled: bool) -> Result<(), WindowError> {
+        with_view(window, |main, view| {
+            remove_backdrops(view);
+            if !enabled {
+                return;
+            }
+            let backdrop = NSVisualEffectView::initWithFrame(main.alloc(), view.bounds());
+            backdrop.setMaterial(NSVisualEffectMaterial::HUDWindow);
+            backdrop.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
+            backdrop.setState(NSVisualEffectState::Active);
             backdrop.setAutoresizingMask(
                 NSAutoresizingMaskOptions::ViewWidthSizable
                     | NSAutoresizingMaskOptions::ViewHeightSizable,
@@ -58,35 +90,39 @@ mod platform {
             if let Some(layer) = backdrop.layer() {
                 layer.setZPosition(BEHIND_CONTENT);
             }
-        }
-        Ok(())
-    }
-
-    fn glass_class() -> Option<&'static AnyClass> {
-        AnyClass::get(c"NSGlassEffectView")
-    }
-
-    fn backdrop(main: MainThreadMarker, view: &NSView) -> Retained<NSView> {
-        let frame = view.bounds();
-        if glass_class().is_some() {
-            return Retained::into_super(NSGlassEffectView::initWithFrame(main.alloc(), frame));
-        }
-        let blur = NSVisualEffectView::initWithFrame(main.alloc(), frame);
-        blur.setMaterial(NSVisualEffectMaterial::UnderWindowBackground);
-        blur.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
-        blur.setState(NSVisualEffectState::Active);
-        Retained::into_super(blur)
+        })
     }
 
     fn remove_backdrops(view: &NSView) {
-        let glass = glass_class();
         for subview in view.subviews().iter() {
-            let is_backdrop = subview.isKindOfClass(NSVisualEffectView::class())
-                || glass.is_some_and(|class| subview.isKindOfClass(class));
-            if is_backdrop {
+            if subview.isKindOfClass(NSVisualEffectView::class()) {
                 subview.removeFromSuperview();
             }
         }
+    }
+
+    pub fn set_appearance(window: &impl HasWindowHandle, dark: bool) -> Result<(), WindowError> {
+        with_view(window, |_, view| {
+            let window = window_of(view)?;
+            // SAFETY: AppKit's appearance names are immutable strings it initialises
+            // before any window exists.
+            let name = unsafe {
+                if dark {
+                    NSAppearanceNameDarkAqua
+                } else {
+                    NSAppearanceNameAqua
+                }
+            };
+            window.setAppearance(NSAppearance::appearanceNamed(name).as_deref());
+            Ok(())
+        })?
+    }
+
+    pub fn titlebar_height(window: &impl HasWindowHandle) -> Result<f64, WindowError> {
+        with_view(window, |_, view| {
+            let window = window_of(view)?;
+            Ok(window.frame().size.height - window.contentLayoutRect().size.height)
+        })?
     }
 }
 
@@ -94,13 +130,21 @@ mod platform {
 mod platform {
     use raw_window_handle::HasWindowHandle;
 
-    use super::GlassError;
+    use super::WindowError;
 
-    pub fn set_glass(_window: &impl HasWindowHandle, enabled: bool) -> Result<(), GlassError> {
+    pub fn set_glass(_window: &impl HasWindowHandle, enabled: bool) -> Result<(), WindowError> {
         if enabled {
-            Err(GlassError::Unsupported)
+            Err(WindowError::Unsupported)
         } else {
             Ok(())
         }
+    }
+
+    pub fn set_appearance(_window: &impl HasWindowHandle, _dark: bool) -> Result<(), WindowError> {
+        Ok(())
+    }
+
+    pub fn titlebar_height(_window: &impl HasWindowHandle) -> Result<f64, WindowError> {
+        Ok(0.0)
     }
 }

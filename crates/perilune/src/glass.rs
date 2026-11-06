@@ -16,11 +16,31 @@ pub fn background_alpha(config: &perilune_config::Config) -> f32 {
 }
 
 pub fn set(window: window::Id, enabled: bool) -> Task<Message> {
-    window::run(window, move |handle| apply(handle, enabled)).discard()
+    window::run(window, move |handle| {
+        if let Err(err) = perilune_macos::set_glass(&handle, enabled) {
+            eprintln!("perilune: could not change the window glass: {err}");
+        }
+    })
+    .discard()
 }
 
-fn apply(handle: &dyn window::Window, enabled: bool) {
-    if let Err(err) = perilune_macos::set_glass(&handle, enabled) {
-        eprintln!("perilune: could not change the window glass: {err}");
-    }
+pub fn appearance(window: window::Id, dark: bool) -> Task<Message> {
+    window::run(window, move |handle| {
+        if let Err(err) = perilune_macos::set_appearance(&handle, dark) {
+            eprintln!("perilune: could not match the window to the theme: {err}");
+        }
+    })
+    .discard()
+}
+
+pub fn measure_titlebar(window: window::Id) -> Task<Message> {
+    window::run(window, |handle| perilune_macos::titlebar_height(&handle)).then(move |height| {
+        match height {
+            Ok(height) => Task::done(Message::TitlebarHeight(window, height as f32)),
+            Err(err) => {
+                eprintln!("perilune: could not measure the title bar: {err}");
+                Task::none()
+            }
+        }
+    })
 }

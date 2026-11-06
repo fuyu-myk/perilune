@@ -12,6 +12,8 @@ use perilune_config::Paths;
 use perilune_proto::{AttachRequest, HostMessage, SessionId, SessionInfo, WinSize};
 use perilune_safety::text::strip;
 use perilune_term::alacritty_terminal::event::{Event as TermEvent, EventListener, WindowSize};
+use perilune_term::alacritty_terminal::index::Point as GridPoint;
+use perilune_term::alacritty_terminal::selection::SelectionType;
 use perilune_term::alacritty_terminal::term::Config as TermConfig;
 use perilune_term::alacritty_terminal::vte::ansi::Rgb;
 use perilune_term::{Marker, Screen, TermSize, sanitize_title};
@@ -81,6 +83,8 @@ pub struct Pane {
     pub size: WinSize,
     pub clipboard: ClipboardPermission,
     pub scroll_remainder: f32,
+    /// Where the current mouse selection started, and how it grows.
+    pub selection_anchor: Option<(GridPoint, SelectionType)>,
     pub new_session: bool,
     released: Arc<AtomicBool>,
     reported_size: Arc<Mutex<WinSize>>,
@@ -135,6 +139,7 @@ impl Pane {
             size,
             clipboard: ClipboardPermission::Ask,
             scroll_remainder: 0.0,
+            selection_anchor: None,
             new_session,
             released,
             reported_size,

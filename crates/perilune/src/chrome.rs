@@ -1,8 +1,7 @@
 //! Everything drawn around the terminal grids.
 
 use iced::widget::{
-    Column, Row, Space, button, center, column, container, mouse_area, opaque, pane_grid, row,
-    scrollable, stack, text,
+    Column, Row, Space, button, center, column, container, pane_grid, row, scrollable, stack, text,
 };
 use iced::{Background, Border, Color, Element, Fill, Length, Theme as IcedTheme, window};
 use perilune_config::{AppAction, TabBarPosition, Theme};
@@ -10,7 +9,8 @@ use perilune_safety::text::{reveal, reveal_line};
 
 use crate::app::{App, Message};
 use crate::colors::{mix, to_iced};
-use crate::overlay::{Overlay, OverlayMessage};
+use crate::dialog::{Dialog, Tone};
+use crate::overlay::Overlay;
 use crate::pane::{Pane, PaneId, PaneState};
 use crate::terminal_view::TerminalView;
 use crate::workspace::WindowState;
@@ -86,32 +86,39 @@ pub fn window_view(app: &App, window: window::Id) -> Element<'_, Message> {
         TabBarPosition::Top | TabBarPosition::Bottom => true,
         TabBarPosition::Auto => state.tabs.len() > 1,
     };
+    let tabs_on_top = show_tabs && app.config.app.tab_bar != TabBarPosition::Bottom;
     let mut layout = Column::new();
-    if show_tabs && app.config.app.tab_bar != TabBarPosition::Bottom {
-        layout = layout.push(tab_bar(app, window, state));
+    if state.titlebar > 0.0 || tabs_on_top {
+        let mut header = Column::new().push(Space::new().height(state.titlebar));
+        if tabs_on_top {
+            header = header.push(tab_bar(app, window, state));
+        }
+        layout = layout.push(bar_background(app, header));
     }
     if let Some(Overlay::Search(search)) = app.overlays.get(&window) {
         layout = layout.push(crate::search::bar(app, window, search));
     }
-    layout = layout.push(container(body).width(Fill).height(Fill));
-    if show_tabs && app.config.app.tab_bar == TabBarPosition::Bottom {
-        layout = layout.push(tab_bar(app, window, state));
-    }
-    if let Some(notice) = &app.notice {
-        layout = layout.push(notice_bar(app, notice));
-    }
-
     let background =
         to_iced(app.palette.background).scale_alpha(crate::glass::background_alpha(&app.config));
-    let base = container(layout)
-        .width(Fill)
-        .height(Fill)
-        .style(move |_| container::Style {
-            background: Some(Background::Color(background)),
-            ..container::Style::default()
-        });
+    layout =
+        layout.push(
+            container(body)
+                .width(Fill)
+                .height(Fill)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(background)),
+                    ..container::Style::default()
+                }),
+        );
+    if show_tabs && app.config.app.tab_bar == TabBarPosition::Bottom {
+        layout = layout.push(bar_background(app, tab_bar(app, window, state)));
+    }
+    let mut base: Element<'_, Message> = container(layout).width(Fill).height(Fill).into();
+    if let Some(notice) = &app.notice {
+        base = stack![base, crate::dialog::toast(app, window, notice)].into();
+    }
     match app.overlays.get(&window) {
-        Some(Overlay::Search(_)) | None => base.into(),
+        Some(Overlay::Search(_)) | None => base,
         Some(overlay) => stack![base, overlay_view(app, window, overlay)].into(),
     }
 }
@@ -210,14 +217,28 @@ fn pane_banner<'a>(app: &'a App, message: String) -> Element<'a, Message> {
     container(card).padding(16).width(Fill).into()
 }
 
+/// The title bar band and tab bar: clear over glass, so only the tabs themselves are
+/// solid, and otherwise a strip a shade off the background.
+fn bar_background<'a>(app: &App, content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+    let strip = (!app.config.app.glass).then(|| {
+        to_iced(mix(app.palette.background, app.palette.foreground, 0.06))
+            .scale_alpha(crate::glass::background_alpha(&app.config))
+    });
+    container(content)
+        .width(Fill)
+        .style(move |_| container::Style {
+            background: strip.map(Background::Color),
+            ..container::Style::default()
+        })
+        .into()
+}
+
 fn tab_bar<'a>(app: &'a App, window: window::Id, state: &WindowState) -> Element<'a, Message> {
     let accent = to_iced(app.palette.indexed[4]);
     let foreground = to_iced(app.palette.foreground);
     let muted = to_iced(mix(app.palette.foreground, app.palette.background, 0.45));
-    let alpha = crate::glass::background_alpha(&app.config);
-    let strip =
-        to_iced(mix(app.palette.background, app.palette.foreground, 0.06)).scale_alpha(alpha);
-    let active_bg = to_iced(app.palette.background).scale_alpha(alpha);
+    let strip = to_iced(mix(app.palette.background, app.palette.foreground, 0.1));
+    let active_bg = to_iced(app.palette.background);
 
     let mut tabs = Row::new().spacing(2).height(Length::Fill);
     for (index, tab) in state.tabs.iter().enumerate() {
@@ -282,30 +303,7 @@ fn tab_bar<'a>(app: &'a App, window: window::Id, state: &WindowState) -> Element
         .height(TAB_BAR_HEIGHT)
         .padding([3, 6])
         .width(Fill)
-        .style(move |_| container::Style {
-            background: Some(Background::Color(strip)),
-            ..container::Style::default()
-        })
         .into()
-}
-
-fn notice_bar<'a>(app: &'a App, notice: &'a str) -> Element<'a, Message> {
-    let strip = to_iced(mix(app.palette.background, app.palette.indexed[3], 0.18));
-    container(
-        row![
-            text(notice).size(12),
-            Space::new().width(Fill),
-            button(text("Dismiss").size(12)).on_press(Message::DismissNotice)
-        ]
-        .align_y(iced::Center),
-    )
-    .padding([4, 10])
-    .width(Fill)
-    .style(move |_| container::Style {
-        background: Some(Background::Color(strip)),
-        ..container::Style::default()
-    })
-    .into()
 }
 
 pub fn card_style(app: &App) -> impl Fn(&IcedTheme) -> container::Style + 'static {
@@ -334,81 +332,68 @@ fn overlay_view<'a>(
     window: window::Id,
     overlay: &'a Overlay,
 ) -> Element<'a, Message> {
-    let card: Element<'a, Message> = match overlay {
+    let dialog = match overlay {
         Overlay::Paste {
             text: pasted,
             summary,
             ..
         } => {
-            let heading = format!("Paste this? {summary}");
+            let lines = pasted.lines().count().max(1);
             let preview: Vec<&str> = pasted.lines().take(PREVIEW_LINES).collect();
             let mut shown = reveal(&preview.join("\n"));
-            if pasted.lines().count() > PREVIEW_LINES {
+            if lines > PREVIEW_LINES {
                 shown.push_str("\n…");
             }
-            confirm_card(app, window, heading, Some(shown), "Paste", "Cancel")
+            Dialog {
+                title: if lines == 1 {
+                    "Paste this text?".to_owned()
+                } else {
+                    format!("Paste {lines} lines?")
+                },
+                detail: summary.clone(),
+                preview: Some(shown),
+                confirm: "Paste",
+                tone: Tone::Accent,
+                cancel: "Cancel",
+                hint: "Return pastes · Esc cancels",
+            }
         }
-        Overlay::Clipboard { text: copied, .. } => confirm_card(
-            app,
-            window,
-            format!(
-                "A program in this pane wants to copy {} characters to your clipboard. Allow it for this session?",
-                copied.chars().count()
-            ),
-            None,
-            "Allow",
-            "Deny",
-        ),
-        Overlay::ConfirmEnd { job, .. } => confirm_card(
-            app,
-            window,
-            format!("{job} is still running. End the session anyway?"),
-            None,
-            "End session",
-            "Keep it",
-        ),
-        Overlay::Palette(state) => crate::palette::view(app, window, state),
+        Overlay::Clipboard { text: copied, .. } => {
+            let first: String = copied
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .chars()
+                .take(80)
+                .collect();
+            Dialog {
+                title: "Allow clipboard access?".to_owned(),
+                detail: format!(
+                    "A program in this pane wants to copy {} characters to your clipboard.",
+                    copied.chars().count()
+                ),
+                preview: Some(reveal_line(&first)),
+                confirm: "Allow",
+                tone: Tone::Accent,
+                cancel: "Deny",
+                hint: "Allowing lasts for this session · Esc denies",
+            }
+        }
+        Overlay::ConfirmEnd { job, .. } => Dialog {
+            title: "End this session?".to_owned(),
+            detail: format!("{job} is still running and will be stopped."),
+            preview: None,
+            confirm: "End session",
+            tone: Tone::Danger,
+            cancel: "Keep it",
+            hint: "Return ends it · Esc keeps it",
+        },
+        Overlay::Palette(state) => {
+            return crate::dialog::scrim(window, crate::palette::view(app, window, state));
+        }
         Overlay::Search(_) => return Space::new().into(),
     };
-    opaque(
-        mouse_area(center(card).padding(24))
-            .on_press(Message::Overlay(window, OverlayMessage::Cancel)),
-    )
-}
-
-fn confirm_card<'a>(
-    app: &'a App,
-    window: window::Id,
-    heading: String,
-    detail: Option<String>,
-    confirm: &'a str,
-    cancel: &'a str,
-) -> Element<'a, Message> {
-    let mut content = column![text(heading).size(14).width(Fill).center()]
-        .spacing(12)
-        .max_width(560)
-        .align_x(iced::Center);
-    if let Some(detail) = detail {
-        let mono = iced::Font::MONOSPACE;
-        content = content.push(
-            container(text(detail).size(12).font(mono).width(Fill).center())
-                .padding(8)
-                .width(Fill)
-                .style(container::rounded_box),
-        );
-    }
-    let buttons = row![
-        button(text(cancel).size(13))
-            .on_press(Message::Overlay(window, OverlayMessage::Cancel))
-            .style(button::secondary),
-        button(text(confirm).size(13)).on_press(Message::Overlay(window, OverlayMessage::Confirm)),
-    ]
-    .spacing(8);
-    opaque(
-        container(content.push(buttons))
-            .padding(18)
-            .style(card_style(app)),
-    )
+    crate::dialog::scrim(window, crate::dialog::confirm(app, window, dialog))
 }
 
 /// A scrollbar that stays out of sight until the list is hovered, with its own gutter so

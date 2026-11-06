@@ -52,6 +52,7 @@ pub enum Message {
     Paste(PaneId, Option<String>),
     Overlay(window::Id, crate::overlay::OverlayMessage),
     Settings(crate::settings::SettingsMessage),
+    TitlebarHeight(window::Id, f32),
     LastOutput(window::Id, Result<Option<String>, String>),
     Blink,
     DismissNotice,
@@ -72,7 +73,7 @@ pub struct App {
     pub panes: HashMap<PaneId, Pane>,
     pub next_pane: PaneId,
     pub overlays: HashMap<window::Id, Overlay>,
-    pub notice: Option<String>,
+    pub notice: Option<crate::dialog::Notice>,
     pub blink_on: bool,
     pub composing: Option<PaneId>,
     pub option_held: (bool, bool),
@@ -100,7 +101,7 @@ pub fn boot() -> (App, Task<Message>) {
         Ok(config) => (config, None),
         Err(err) => (
             Config::default(),
-            Some(format!("Using default settings: {err}")),
+            Some(format!("Using default settings: {err}").into()),
         ),
     };
     let watcher = ConfigWatcher::spawn(paths.clone(), |result| {
@@ -167,6 +168,11 @@ impl App {
             min_size: Some(Size::new(320.0, 200.0)),
             exit_on_close_request: false,
             transparent: cfg!(target_os = "macos") || self.config.app.opacity < 1.0,
+            platform_specific: window::settings::PlatformSpecific {
+                titlebar_transparent: true,
+                fullsize_content_view: true,
+                ..window::settings::PlatformSpecific::default()
+            },
             ..window::Settings::default()
         });
         self.windows.insert(id, WindowState::new());
@@ -253,8 +259,12 @@ impl App {
                 }
                 let scale = window::scale_factor(window)
                     .map(move |scale| Message::ScaleFactor(window, scale));
-                let glass = crate::glass::set(window, self.config.app.glass);
-                Task::batch([scale, glass, self.restore_or_start(window)])
+                let chrome = Task::batch([
+                    crate::glass::set(window, self.config.app.glass),
+                    crate::glass::appearance(window, self.dark()),
+                    crate::glass::measure_titlebar(window),
+                ]);
+                Task::batch([scale, chrome, self.restore_or_start(window)])
             }
             Message::ScaleFactor(window, scale) => {
                 if let Some(state) = self.windows.get_mut(&window) {
@@ -270,6 +280,12 @@ impl App {
                     Variant::Dark
                 };
                 self.apply_theme();
+                self.match_appearance()
+            }
+            Message::TitlebarHeight(window, height) => {
+                if let Some(state) = self.windows.get_mut(&window) {
+                    state.titlebar = height;
+                }
                 Task::none()
             }
             Message::PaneClicked(window, handle) => {
@@ -370,7 +386,7 @@ impl App {
                 Task::none()
             }
             Message::LastOutput(_, Err(err)) => {
-                self.notice = Some(format!("Could not read the last output: {err}"));
+                self.notice = Some(format!("Could not read the last output: {err}").into());
                 Task::none()
             }
             Message::Blink => {
@@ -455,7 +471,8 @@ impl App {
         let cell = state.cell;
         let padding = f32::from(self.config.app.padding) * 2.0;
         let columns = ((state.size.width - padding) / cell.width).floor().max(2.0) as u16;
-        let rows = ((state.size.height - padding - crate::chrome::TAB_BAR_HEIGHT) / cell.height)
+        let chrome = crate::chrome::TAB_BAR_HEIGHT + state.titlebar;
+        let rows = ((state.size.height - padding - chrome) / cell.height)
             .floor()
             .max(1.0) as u16;
         Some(WinSize::cells(columns, rows))
@@ -487,7 +504,7 @@ impl App {
                 self.iced_theme = crate::chrome::iced_theme(&theme);
                 self.theme = theme;
             }
-            Err(err) => self.notice = Some(err.to_string()),
+            Err(err) => self.notice = Some(err.to_string().into()),
         }
     }
 
@@ -505,14 +522,29 @@ impl App {
         for pane in self.panes.values() {
             pane.screen().term_mut().set_options(term_config.clone());
         }
-        if !glass_changed {
-            return Task::none();
-        }
         let glass = self.config.app.glass;
+        let glass_tasks: Vec<Task<Message>> = if glass_changed {
+            self.windows
+                .keys()
+                .map(|window| crate::glass::set(*window, glass))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        Task::batch(glass_tasks.into_iter().chain([self.match_appearance()]))
+    }
+
+    fn dark(&self) -> bool {
+        self.theme.variant == Variant::Dark
+    }
+
+    /// Title bars and traffic lights follow the theme rather than the system.
+    fn match_appearance(&self) -> Task<Message> {
+        let dark = self.dark();
         Task::batch(
             self.windows
                 .keys()
-                .map(|window| crate::glass::set(*window, glass)),
+                .map(|window| crate::glass::appearance(*window, dark)),
         )
     }
 }

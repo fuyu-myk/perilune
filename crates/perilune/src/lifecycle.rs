@@ -73,10 +73,13 @@ impl App {
                 .filter(|info| !info.attached && !restored.contains(&info.id))
                 .count();
             if others > 0 {
-                self.notice = Some(format!(
-                    "{others} detached session{} running. Open the session list with Cmd-Shift-S.",
-                    if others == 1 { " is" } else { "s are" }
-                ));
+                self.notice = Some(crate::dialog::Notice {
+                    text: format!(
+                        "{others} detached session{} still running.",
+                        if others == 1 { " is" } else { "s are" }
+                    ),
+                    action: Some(("Show sessions", perilune_config::AppAction::Sessions)),
+                });
             }
             self.pending_restore = layout.windows.into();
         }
@@ -136,7 +139,7 @@ impl App {
                 if let Some(pane) = self.panes.get_mut(&pane) {
                     pane.state = PaneState::Failed(error.clone());
                 }
-                self.notice = Some(format!("Could not start a session: {error}"));
+                self.notice = Some(format!("Could not start a session: {error}").into());
             }
             AppEvent::Dirty(pane) => {
                 if let Some(pane) = self.panes.get(&pane) {
@@ -177,7 +180,7 @@ impl App {
                 return self.apply_config(*config);
             }
             AppEvent::ConfigChanged(Err(err)) => {
-                self.notice = Some(format!("Kept the previous settings: {err}"))
+                self.notice = Some(format!("Kept the previous settings: {err}").into())
             }
             AppEvent::Menu(id) => return self.on_menu(&id),
         }

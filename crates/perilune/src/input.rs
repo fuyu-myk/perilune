@@ -176,6 +176,8 @@ impl App {
             alt: pointer.modifiers.alt(),
             ctrl: pointer.modifiers.control(),
         };
+        let anchor = pane.selection_anchor;
+        let mut new_anchor = None;
         let mut screen = pane.screen();
         let mode = *screen.term().mode();
         let reporting = mouse::wants_reports(mode) && !pointer.modifiers.shift();
@@ -262,12 +264,21 @@ impl App {
                             _ => SelectionType::Simple,
                         };
                         term.selection = Some(Selection::new(kind, point, side));
+                        new_anchor = Some((point, kind));
                     }
                 }
             }
             PointerKind::Drag(PointerButton::Left) => {
-                if let Some(selection) = screen.term_mut().selection.as_mut() {
-                    selection.update(point, side);
+                let term = screen.term_mut();
+                match anchor {
+                    Some((start, kind @ (SelectionType::Simple | SelectionType::Block))) => {
+                        term.selection = Some(drag_selection(kind, start, point, side));
+                    }
+                    _ => {
+                        if let Some(selection) = term.selection.as_mut() {
+                            selection.update(point, side);
+                        }
+                    }
                 }
             }
             PointerKind::Release(PointerButton::Left) => {
@@ -283,6 +294,9 @@ impl App {
             _ => {}
         }
         drop(screen);
+        if new_anchor.is_some() {
+            pane.selection_anchor = new_anchor;
+        }
         if !outgoing.is_empty() {
             pane.send(&outgoing);
         }
@@ -290,7 +304,7 @@ impl App {
             self.hovered_link = hovered.map(|uri| (pane_id, uri));
         }
         if link_problem.is_some() {
-            self.notice = link_problem;
+            self.notice = link_problem.map(Into::into);
         }
         task
     }
@@ -371,6 +385,19 @@ fn report_button(button: PointerButton) -> mouse::Button {
         PointerButton::Middle => mouse::Button::Middle,
         PointerButton::Right => mouse::Button::Right,
     }
+}
+
+/// The cell a drag started on is always part of the selection, whichever half of it was
+/// pressed and whichever way the drag goes.
+fn drag_selection(kind: SelectionType, start: Point, end: Point, end_side: Side) -> Selection {
+    let start_side = if end >= start {
+        Side::Left
+    } else {
+        Side::Right
+    };
+    let mut selection = Selection::new(kind, start, start_side);
+    selection.update(end, end_side);
+    selection
 }
 
 fn link_at<T>(term: &Term<T>, point: Point) -> Option<String> {
@@ -515,6 +542,27 @@ mod tests {
         assert_eq!(minus, "cmd-minus".parse().unwrap());
         let plus = chord_of(&Key::Character("+".into()), Modifiers::LOGO).unwrap();
         assert_eq!(plus, "cmd-plus".parse().unwrap());
+    }
+
+    fn selected_columns(selection: &Selection, columns: usize) -> Vec<usize> {
+        let screen = perilune_term::Screen::new(
+            perilune_term::TermSize::new(columns, 1),
+            Default::default(),
+            crate::pane::PaneListener::default(),
+        );
+        let range = selection.to_range(screen.term()).unwrap();
+        (0..columns)
+            .filter(|column| range.contains(Point::new(Line(0), Column(*column))))
+            .collect()
+    }
+
+    #[test]
+    fn the_cell_a_drag_starts_on_is_always_selected() {
+        let at = |column| Point::new(Line(0), Column(column));
+        let rightwards = drag_selection(SelectionType::Simple, at(0), at(3), Side::Right);
+        assert_eq!(selected_columns(&rightwards, 10), [0, 1, 2, 3]);
+        let leftwards = drag_selection(SelectionType::Simple, at(5), at(2), Side::Left);
+        assert_eq!(selected_columns(&leftwards, 10), [2, 3, 4, 5]);
     }
 
     #[test]
