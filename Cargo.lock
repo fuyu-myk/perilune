@@ -3557,6 +3557,8 @@ name = "perilune-safety"
 version = "0.1.0"
 dependencies = [
  "perilune-config",
+ "tempfile",
+ "thiserror",
 ]
 
 [[package]]

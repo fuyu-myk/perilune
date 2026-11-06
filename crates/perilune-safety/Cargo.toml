@@ -9,6 +9,10 @@ repository.workspace = true
 
 [dependencies]
 perilune-config.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true
