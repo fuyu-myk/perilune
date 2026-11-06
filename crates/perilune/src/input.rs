@@ -5,6 +5,7 @@ use iced::keyboard::{self, Key, Location, Modifiers};
 use iced::{Task, window};
 use perilune_config::{Chord, OptionAsAlt};
 use perilune_safety::paste::{analyze_paste, bracketed_payload};
+use perilune_safety::text::reveal_line;
 use perilune_term::alacritty_terminal::grid::{Dimensions, Scroll};
 use perilune_term::alacritty_terminal::index::{Column, Line, Point, Side};
 use perilune_term::alacritty_terminal::selection::{Selection, SelectionType};
@@ -171,6 +172,7 @@ impl App {
         };
         let mut outgoing = Vec::new();
         let mut task = Task::none();
+        let mut link_problem = None;
 
         match pointer.kind {
             PointerKind::Scroll { .. } => {
@@ -226,7 +228,7 @@ impl App {
             }
             PointerKind::Press(PointerButton::Left) if pointer.modifiers.logo() => {
                 if let Some(uri) = link_at(screen.term(), point) {
-                    open_link(&uri);
+                    link_problem = open_link(&uri).err();
                 }
             }
             PointerKind::Press(PointerButton::Left) => {
@@ -267,6 +269,9 @@ impl App {
         }
         if matches!(pointer.kind, PointerKind::Move) {
             self.hovered_link = hovered.map(|uri| (pane_id, uri));
+        }
+        if link_problem.is_some() {
+            self.notice = link_problem;
         }
         task
     }
@@ -360,7 +365,7 @@ fn link_at<T>(term: &Term<T>, point: Point) -> Option<String> {
 }
 
 /// Web links open in the browser. Local files are only revealed, so a link can never launch one.
-fn open_link(uri: &str) {
+fn open_link(uri: &str) -> Result<(), String> {
     let opener = if cfg!(target_os = "macos") {
         "/usr/bin/open"
     } else {
@@ -369,18 +374,23 @@ fn open_link(uri: &str) {
     let mut command = std::process::Command::new(opener);
     match link_target(uri) {
         Some(LinkTarget::Web) => command.arg(uri),
+        Some(LinkTarget::LocalFile(path)) if !path.exists() => {
+            return Err(format!(
+                "The link points to {}, which does not exist.",
+                reveal_line(&path.to_string_lossy())
+            ));
+        }
         Some(LinkTarget::LocalFile(path)) if cfg!(target_os = "macos") => {
             command.arg("-R").arg(path)
         }
         Some(LinkTarget::LocalFile(path)) => command.arg(path.parent().unwrap_or(&path)),
-        None => {
-            eprintln!("perilune: refusing to open a link that is not a web page or local file");
-            return;
-        }
+        None => return Err("Perilune only opens web links and reveals local files.".to_owned()),
     };
-    if let Err(err) = command.spawn() {
-        eprintln!("perilune: could not open link: {err}");
-    }
+    let mut opener = command
+        .spawn()
+        .map_err(|err| format!("Could not open the link: {err}"))?;
+    std::thread::spawn(move || opener.wait());
+    Ok(())
 }
 
 #[derive(Debug, PartialEq, Eq)]
