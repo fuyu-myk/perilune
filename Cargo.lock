@@ -3477,6 +3477,7 @@ dependencies = [
  "perilune-client",
  "perilune-config",
  "perilune-macos",
+ "perilune-prompt",
  "perilune-proto",
  "perilune-render",
  "perilune-safety",

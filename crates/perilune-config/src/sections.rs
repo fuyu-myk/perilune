@@ -170,7 +170,61 @@ pub struct PromptConfig {
     pub host: HostSegment,
     pub trust: TrustSegment,
     pub jobs: JobsSegment,
+    /// Styles that replace the theme's for parts of the prompt, such as `path = "bold #89b4fa"`.
+    pub colors: PromptColors,
 }
+
+macro_rules! prompt_colors {
+    ($($role:ident),* $(,)?) => {
+        /// Prompt styles from config.toml; each one set replaces the theme's role of the
+        /// same name.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+        #[serde(deny_unknown_fields, default)]
+        pub struct PromptColors {
+            $(pub $role: Option<crate::Style>,)*
+        }
+
+        impl PromptColors {
+            /// Role names, as they appear in config.toml and theme files.
+            pub const ROLES: &[&str] = &[$(stringify!($role)),*];
+
+            pub fn get(&self, role: &str) -> Option<crate::Style> {
+                match role {
+                    $(stringify!($role) => self.$role,)*
+                    _ => None,
+                }
+            }
+
+            /// The theme's roles with these styles laid over them.
+            pub fn apply(&self, roles: &crate::Roles) -> crate::Roles {
+                let mut roles = roles.clone();
+                $(if let Some(style) = self.$role {
+                    roles.$role = style;
+                })*
+                roles
+            }
+        }
+    };
+}
+
+prompt_colors!(
+    path,
+    git_branch,
+    git_staged,
+    git_modified,
+    git_untracked,
+    git_conflict,
+    git_ahead_behind,
+    status_error,
+    prompt_success,
+    prompt_error,
+    duration,
+    time,
+    host,
+    root,
+    jobs,
+    trust_warning,
+);
 
 impl Default for PromptConfig {
     fn default() -> Self {
@@ -190,6 +244,7 @@ impl Default for PromptConfig {
             host: HostSegment::default(),
             trust: TrustSegment::default(),
             jobs: JobsSegment::default(),
+            colors: PromptColors::default(),
         }
     }
 }

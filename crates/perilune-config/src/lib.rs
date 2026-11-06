@@ -182,6 +182,23 @@ fn line_and_column(text: &str, offset: usize) -> (usize, usize) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn prompt_colors_override_theme_roles_and_reject_unknown_ones() {
+        let config = Config::parse(
+            "[prompt.colors]\npath = \"bold #89b4fa\"\n",
+            Path::new("config.toml"),
+        )
+        .unwrap();
+        let roles = config.prompt.colors.apply(&Roles::default());
+        assert_eq!(roles.path.to_string(), "bold #89b4fa");
+        assert_eq!(roles.time, Roles::default().time);
+        let unknown = Config::parse(
+            "[prompt.colors]\nnope = \"red\"\n",
+            Path::new("config.toml"),
+        );
+        assert!(unknown.unwrap_err().to_string().contains("nope"));
+    }
+
     use super::*;
 
     fn parse(text: &str) -> Result<Config, ConfigError> {

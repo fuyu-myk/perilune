@@ -1,0 +1,115 @@
+//! Pages made only of plain rows.
+
+use iced::Element;
+use perilune_config::BUILTIN_THEMES;
+
+use super::{Controls, Field};
+use crate::app::Message;
+
+pub fn appearance<'a>(controls: &Controls<'a>) -> Vec<Element<'a, Message>> {
+    vec![
+        controls.section(
+            "Theme",
+            vec![
+                controls.choice("Follows", Field::ThemeMode, &["system", "dark", "light"]),
+                controls.choice("Dark theme", Field::ThemeDark, BUILTIN_THEMES),
+                controls.choice("Light theme", Field::ThemeLight, BUILTIN_THEMES),
+            ],
+        ),
+        controls.section(
+            "Text",
+            vec![
+                controls.entry(
+                    "Font family (Return to apply)",
+                    Field::FontFamily,
+                    "Menlo",
+                    200.0,
+                ),
+                controls.number("Font size", Field::FontSize, 8.0..=32.0, 0.5),
+                controls.number("Line height", Field::LineHeight, 0.9..=2.0, 0.05),
+            ],
+        ),
+        controls.section(
+            "Cursor",
+            vec![
+                controls.choice("Shape", Field::CursorShape, &["block", "beam", "underline"]),
+                controls.switch("Blinking", Field::CursorBlink),
+            ],
+        ),
+    ]
+}
+
+pub fn window<'a>(controls: &Controls<'a>) -> Vec<Element<'a, Message>> {
+    vec![
+        controls.section(
+            "Background",
+            vec![
+                controls.switch("Liquid Glass", Field::Glass),
+                controls.number("Background opacity", Field::Opacity, 0.1..=1.0, 0.05),
+                controls.note(
+                    "With glass on, the title bar and tab bar are clear and only the tabs stay solid.",
+                ),
+            ],
+        ),
+        controls.section(
+            "Layout",
+            vec![
+                controls.choice("Tab bar", Field::TabBar, &["top", "bottom", "auto"]),
+                controls.number("Padding", Field::Padding, 0.0..=32.0, 1.0),
+            ],
+        ),
+    ]
+}
+
+pub fn shell<'a>(controls: &Controls<'a>) -> Vec<Element<'a, Message>> {
+    vec![
+        controls.section(
+            "Sessions",
+            vec![
+                controls.choice("Closing a pane", Field::Close, &["detach", "end"]),
+                controls.switch("Notify when long commands finish", Field::Notifications),
+            ],
+        ),
+        controls.section(
+            "Keyboard and mouse",
+            vec![
+                controls.choice(
+                    "Option key acts as Alt",
+                    Field::OptionAsAlt,
+                    &["none", "left", "right", "both"],
+                ),
+                controls.switch("Copy on select", Field::CopyOnSelect),
+            ],
+        ),
+        controls.section(
+            "History",
+            vec![
+                controls.switch("Save history", Field::HistoryEnabled),
+                controls.switch("Keep secrets out of history", Field::HistorySecrets),
+            ],
+        ),
+    ]
+}
+
+pub fn safety<'a>(controls: &Controls<'a>) -> Vec<Element<'a, Message>> {
+    vec![
+        controls.section(
+            "Commands",
+            vec![
+                controls.switch("Preview destructive commands", Field::SafetyEnabled),
+                controls.switch("Offer the trash for rm", Field::SafetyTrash),
+            ],
+        ),
+        controls.section(
+            "Pasting and the clipboard",
+            vec![
+                controls.switch("Confirm multi-line pastes", Field::PasteMultiline),
+                controls.choice(
+                    "Programs writing the clipboard",
+                    Field::Osc52,
+                    &["ask", "allow", "deny"],
+                ),
+            ],
+        ),
+    ]
+}

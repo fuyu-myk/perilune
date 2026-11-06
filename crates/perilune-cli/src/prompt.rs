@@ -110,11 +110,12 @@ pub fn run(paths: &Paths, args: PromptArgs) -> Result<ExitCode> {
         status: Some(input.status),
         duration: input.duration_ms.map(std::time::Duration::from_millis),
     };
-    let plugins = crate::plugin_cmd::PluginSegments::load(paths, &config, request, &theme.roles);
+    let roles = config.prompt.colors.apply(&theme.roles);
+    let plugins = crate::plugin_cmd::PluginSegments::load(paths, &config, request, &roles);
     let rendered = render(
         &input,
         &config.prompt,
-        &theme.roles,
+        &roles,
         git.as_ref(),
         &plugins,
         colors,

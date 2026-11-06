@@ -14,6 +14,14 @@ pub struct RenderedPrompt {
     pub right: String,
 }
 
+/// A prompt laid out but not yet painted: the lines fish prints on the left, the last
+/// one ending at the prompt character, and what goes on the right.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct StyledPrompt {
+    pub lines: Vec<Vec<StyledText>>,
+    pub right: Vec<StyledText>,
+}
+
 /// Lays out the prompt. Pure: everything it shows comes from its arguments.
 ///
 /// When the info line is too wide, right segments go first (from the outer edge inward),
@@ -26,6 +34,26 @@ pub fn render(
     plugins: &dyn SegmentProvider,
     colors: ColorMode,
 ) -> RenderedPrompt {
+    let styled = lay_out(input, config, roles, git, plugins);
+    let lines: Vec<String> = styled
+        .lines
+        .iter()
+        .map(|line| paint(line, colors))
+        .collect();
+    RenderedPrompt {
+        left: format!("{} ", lines.join("\n")),
+        right: paint(&styled.right, colors),
+    }
+}
+
+/// The prompt as styled text, for showing it somewhere other than a terminal.
+pub fn lay_out(
+    input: &PromptInput,
+    config: &PromptConfig,
+    roles: &Roles,
+    git: Option<&GitInfo>,
+    plugins: &dyn SegmentProvider,
+) -> StyledPrompt {
     let ctx = Context {
         input,
         config,
@@ -38,10 +66,9 @@ pub fn render(
     if input.final_rendering && config.transient {
         let transient = Format::parse_lenient(&config.transient_format);
         let items = resolve(&transient, &ctx);
-        let line = join(&items, character.style);
-        return RenderedPrompt {
-            left: format!("{} ", paint(&line, colors)),
-            right: String::new(),
+        return StyledPrompt {
+            lines: vec![join(&items, character.style)],
+            right: Vec::new(),
         };
     }
     let (left_format, right_format) = (
@@ -54,29 +81,26 @@ pub fn render(
     match config.layout {
         PromptLayout::TwoLine => {
             let info = info_line(&ctx, left, &right, columns);
-            let mut text = paint(&info, colors);
-            if !text.is_empty() {
-                text.push('\n');
-            }
-            text.push_str(&paint(&[character], colors));
-            text.push(' ');
-            RenderedPrompt {
-                left: text,
-                right: String::new(),
+            let lines = if info.is_empty() {
+                vec![vec![character]]
+            } else {
+                vec![info, vec![character]]
+            };
+            StyledPrompt {
+                lines,
+                right: Vec::new(),
             }
         }
         PromptLayout::SingleLine => {
             let reserved = character.width() + 2;
-            let line = fit_left(&ctx, left, columns.saturating_sub(reserved));
-            let mut text = paint(&line, colors);
-            if !text.is_empty() {
-                text.push(' ');
+            let mut line = fit_left(&ctx, left, columns.saturating_sub(reserved));
+            if !line.is_empty() {
+                line.push(StyledText::plain(" "));
             }
-            text.push_str(&paint(&[character], colors));
-            text.push(' ');
-            RenderedPrompt {
-                left: text,
-                right: paint(&join(&right, Style::plain()), colors),
+            line.push(character);
+            StyledPrompt {
+                lines: vec![line],
+                right: join(&right, Style::plain()),
             }
         }
     }

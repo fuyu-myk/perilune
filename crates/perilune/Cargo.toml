@@ -14,6 +14,7 @@ perilune-client.workspace = true
 perilune-term.workspace = true
 perilune-safety.workspace = true
 perilune-macos.workspace = true
+perilune-prompt.workspace = true
 perilune-render = { path = "../perilune-render" }
 iced = { version = "0.14", features = ["wgpu", "tokio", "advanced"] }
 iced_wgpu = "0.14"

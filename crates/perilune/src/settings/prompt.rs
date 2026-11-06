@@ -1,0 +1,528 @@
+//! The prompt customizer: a live preview drawn by the same renderer as the shell, where
+//! each segment goes, its symbols, and its colours.
+
+use std::path::PathBuf;
+
+use iced::widget::text::Span;
+use iced::widget::{
+    Column, Row, Space, button, column, container, rich_text, row, text, text_input,
+};
+use iced::{Background, Border, Color, Element, Fill, Font, Length, font};
+use perilune_config::{AnsiColor, ColorRef, Roles, Style};
+use perilune_prompt::{
+    Format, FormatItem, GitInfo, Head, NoPlugins, PromptInput, StyledText, lay_out,
+};
+
+use super::controls::labelled;
+use super::{Controls, Field, SettingsMessage, SettingsState, Value};
+use crate::app::{App, Message};
+use crate::colors::{RenderPalette, mix, to_iced};
+
+const SEGMENTS: &[(&str, &str)] = &[
+    ("host", "User and host"),
+    ("directory", "Directory"),
+    ("git", "Git branch and changes"),
+    ("trust", "Project trust"),
+    ("status", "Exit status"),
+    ("jobs", "Background jobs"),
+    ("duration", "Command duration"),
+    ("time", "Clock"),
+];
+
+const COLOR_ROLES: &[(&str, &str)] = &[
+    ("path", "Directory"),
+    ("git_branch", "Git branch"),
+    ("git_staged", "Staged changes"),
+    ("git_modified", "Modified files"),
+    ("git_untracked", "Untracked files"),
+    ("status_error", "Exit status"),
+    ("prompt_success", "Prompt character"),
+    ("prompt_error", "Prompt after an error"),
+    ("duration", "Duration"),
+    ("time", "Clock"),
+    ("host", "User and host"),
+    ("trust_warning", "Untrusted warning"),
+];
+
+const PREVIEW_COLUMNS: u16 = 60;
+const SWATCH: f32 = 14.0;
+
+fn send(message: SettingsMessage) -> Message {
+    Message::Settings(message)
+}
+
+pub fn page<'a>(
+    app: &'a App,
+    state: &'a SettingsState,
+    controls: &Controls<'a>,
+) -> Vec<Element<'a, Message>> {
+    let order = Order::of(state);
+    let mut segments: Vec<Element<'a, Message>> = Vec::new();
+    for (name, label) in SEGMENTS {
+        segments.push(segment_row(&order, name, label));
+    }
+    if order.has_text {
+        segments.push(controls.note(
+            "Text written between segments in config.toml is left out when you rearrange them here.",
+        ));
+    }
+    let colors = COLOR_ROLES
+        .iter()
+        .map(|(role, label)| color_row(app, state, controls, role, label))
+        .collect();
+    vec![
+        preview(app, state),
+        controls.section(
+            "Layout",
+            vec![
+                controls.choice("Layout", Field::PromptLayout, &["two-line", "single-line"]),
+                controls.switch("Collapse old prompts", Field::PromptTransient),
+                controls.switch("Git change counts (trusted repositories)", Field::GitCounts),
+                controls.choice(
+                    "Show user and host",
+                    Field::HostVisibility,
+                    &["ssh", "always", "never"],
+                ),
+            ],
+        ),
+        controls.section("Segments", segments),
+        controls.section(
+            "Symbols",
+            vec![
+                controls.entry("Prompt character", Field::PromptCharacter, "❯", 90.0),
+                controls.entry("After an error", Field::PromptErrorCharacter, "❯", 90.0),
+                controls.entry("Home directory", Field::HomeSymbol, "~", 90.0),
+                controls.entry("Git branch", Field::GitSymbol, "", 90.0),
+                controls.number(
+                    "Directory depth (0 shows all)",
+                    Field::DirectoryTruncate,
+                    0.0..=8.0,
+                    1.0,
+                ),
+                controls.entry("Clock format", Field::TimeFormat, "%H:%M", 90.0),
+                controls.number(
+                    "Show duration after (seconds)",
+                    Field::DurationMin,
+                    0.0..=30.0,
+                    1.0,
+                ),
+            ],
+        ),
+        controls.section("Colours", colors),
+    ]
+}
+
+/// Which segments sit on each side of the prompt, in order.
+struct Order {
+    left: Vec<String>,
+    right: Vec<String>,
+    has_text: bool,
+}
+
+impl Order {
+    fn of(state: &SettingsState) -> Self {
+        let prompt = &state.draft.prompt;
+        let (left, text_left) = names(&prompt.format);
+        let (right, text_right) = names(&prompt.right_format);
+        Self {
+            left,
+            right,
+            has_text: text_left || text_right,
+        }
+    }
+
+    fn side(&self, name: &str) -> Option<(bool, usize)> {
+        let find = |list: &[String]| list.iter().position(|item| item == name);
+        find(&self.left)
+            .map(|index| (true, index))
+            .or_else(|| find(&self.right).map(|index| (false, index)))
+    }
+
+    fn edits(&self) -> SettingsMessage {
+        let format = |names: &[String]| names.iter().map(|name| format!("${name}")).collect();
+        SettingsMessage::SetAll(vec![
+            (Field::PromptFormat, Value::Text(format(&self.left))),
+            (Field::PromptRightFormat, Value::Text(format(&self.right))),
+        ])
+    }
+
+    fn placed(&self, name: &str, left: Option<bool>) -> SettingsMessage {
+        let mut order = Self {
+            left: self.left.clone(),
+            right: self.right.clone(),
+            has_text: self.has_text,
+        };
+        order.left.retain(|item| item != name);
+        order.right.retain(|item| item != name);
+        match left {
+            Some(true) => order.left.push(name.to_owned()),
+            Some(false) => order.right.push(name.to_owned()),
+            None => {}
+        }
+        order.edits()
+    }
+
+    fn moved(&self, name: &str, earlier: bool) -> Option<SettingsMessage> {
+        let (on_left, index) = self.side(name)?;
+        let mut order = Self {
+            left: self.left.clone(),
+            right: self.right.clone(),
+            has_text: self.has_text,
+        };
+        let list = if on_left {
+            &mut order.left
+        } else {
+            &mut order.right
+        };
+        let other = if earlier {
+            index.checked_sub(1)?
+        } else {
+            (index + 1 < list.len()).then_some(index + 1)?
+        };
+        list.swap(index, other);
+        Some(order.edits())
+    }
+}
+
+/// Segment and plugin names in a format, and whether it also holds literal text.
+fn names(format: &str) -> (Vec<String>, bool) {
+    let mut names = Vec::new();
+    let mut has_text = false;
+    for item in Format::parse_lenient(format).items() {
+        match item {
+            FormatItem::Segment(kind) => names.push(kind.name().to_owned()),
+            FormatItem::Plugin { plugin, name } => names.push(format!("{plugin}.{name}")),
+            FormatItem::Literal(text) => has_text |= !text.trim().is_empty(),
+        }
+    }
+    (names, has_text)
+}
+
+fn segment_row<'a>(order: &Order, name: &'static str, label: &'a str) -> Element<'a, Message> {
+    let side = order.side(name).map(|(left, _)| left);
+    let choice = |caption: &'a str, target: Option<bool>| {
+        let chosen = side == target;
+        let message = (!chosen).then(|| send(order.placed(name, target)));
+        button(text(caption).size(12).center())
+            .width(Length::Fixed(52.0))
+            .padding([4, 6])
+            .on_press_maybe(message)
+            .style(move |theme: &iced::Theme, status| {
+                let palette = theme.extended_palette();
+                button::Style {
+                    background: chosen
+                        .then_some(Background::Color(palette.primary.base.color))
+                        .or_else(|| {
+                            matches!(status, button::Status::Hovered)
+                                .then_some(Background::Color(palette.background.weak.color))
+                        }),
+                    text_color: if chosen {
+                        palette.primary.base.text
+                    } else {
+                        palette.background.base.text
+                    },
+                    border: Border {
+                        radius: 6.0.into(),
+                        ..Border::default()
+                    },
+                    ..button::Style::default()
+                }
+            })
+    };
+    let arrow = |glyph: &'a str, earlier: bool| {
+        button(text(glyph).size(12))
+            .padding([4, 8])
+            .on_press_maybe(order.moved(name, earlier).map(send))
+            .style(button::text)
+    };
+    labelled(
+        label,
+        row![
+            choice("Left", Some(true)),
+            choice("Right", Some(false)),
+            choice("Off", None),
+            arrow("↑", true),
+            arrow("↓", false),
+        ]
+        .spacing(4)
+        .align_y(iced::Center)
+        .into(),
+    )
+}
+
+/// The prompt as it would look in a git repository, three seconds after a command.
+fn preview<'a>(app: &App, state: &SettingsState) -> Element<'a, Message> {
+    let config = &state.draft.prompt;
+    let roles = config.colors.apply(&app.theme.roles);
+    let mut input = PromptInput::gather(|key| std::env::var_os(key));
+    let home = input
+        .home
+        .clone()
+        .unwrap_or_else(|| PathBuf::from("/Users/you"));
+    input.cwd = home.join("Projects").join("perilune");
+    input.repo_root = Some(input.cwd.clone());
+    input.columns = PREVIEW_COLUMNS;
+    input.status = i32::from(state.show_failure);
+    input.pipestatus = vec![input.status];
+    input.duration_ms = Some(3_400);
+    input.read_only = false;
+    input.trust_warning = false;
+    input.final_rendering = false;
+    let git = GitInfo {
+        head: Head::Branch("main".into()),
+        staged: 2,
+        modified: 1,
+        untracked: 3,
+        conflicted: 0,
+        ahead: 1,
+        behind: 0,
+        complete: true,
+    };
+    let laid = lay_out(&input, config, &roles, Some(&git), &NoPlugins);
+    let palette = &app.palette;
+    let mut lines = Column::new().spacing(2);
+    let count = laid.lines.len();
+    for (index, line) in laid.lines.iter().enumerate() {
+        let mut shown = Row::new().push(styled(line, palette));
+        if index + 1 == count && !laid.right.is_empty() {
+            shown = shown
+                .push(Space::new().width(Fill))
+                .push(styled(&laid.right, palette));
+        }
+        lines = lines.push(shown);
+    }
+    let background = to_iced(palette.background);
+    let border = to_iced(mix(palette.background, palette.foreground, 0.15));
+    let failed = state.show_failure;
+    let toggle = button(
+        text(if failed {
+            "Show success"
+        } else {
+            "Show after an error"
+        })
+        .size(11),
+    )
+    .padding([3, 8])
+    .on_press(send(SettingsMessage::ShowFailure(!failed)))
+    .style(button::secondary);
+    column![
+        row![
+            text("Preview").size(13).color(to_iced(mix(
+                palette.foreground,
+                palette.background,
+                0.4
+            ))),
+            Space::new().width(Fill),
+            toggle
+        ]
+        .align_y(iced::Center),
+        container(lines)
+            .padding([14, 16])
+            .width(Fill)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(background)),
+                border: Border {
+                    color: border,
+                    width: 1.0,
+                    radius: 10.0.into(),
+                },
+                ..container::Style::default()
+            }),
+    ]
+    .spacing(6)
+    .into()
+}
+
+fn styled<'a>(line: &[StyledText], palette: &RenderPalette) -> Element<'a, Message> {
+    let spans: Vec<Span<'a, (), Font>> = line
+        .iter()
+        .map(|piece| {
+            let weight = if piece.style.bold {
+                font::Weight::Bold
+            } else {
+                font::Weight::Normal
+            };
+            Span::new(piece.text.clone())
+                .color(style_color(&piece.style, palette))
+                .font(Font {
+                    weight,
+                    ..Font::MONOSPACE
+                })
+        })
+        .collect();
+    rich_text(spans).size(13).into()
+}
+
+fn ansi(palette: &RenderPalette, color: ColorRef) -> [u8; 3] {
+    match color {
+        ColorRef::Ansi(AnsiColor(index)) => palette.indexed[usize::from(index)],
+        ColorRef::Rgb(rgb) => [rgb.0, rgb.1, rgb.2],
+    }
+}
+
+fn style_color(style: &Style, palette: &RenderPalette) -> Color {
+    let base = style
+        .color
+        .map_or(palette.foreground, |color| ansi(palette, color));
+    to_iced(if style.dim {
+        mix(base, palette.background, 0.4)
+    } else {
+        base
+    })
+}
+
+/// The theme's style for a role, read by its config name.
+pub(super) fn theme_role(roles: &Roles, name: &str) -> Style {
+    serde_json::to_value(roles)
+        .ok()
+        .and_then(|roles| roles.get(name)?.as_str()?.parse().ok())
+        .unwrap_or_default()
+}
+
+fn color_row<'a>(
+    app: &App,
+    state: &SettingsState,
+    controls: &Controls<'a>,
+    role: &'static str,
+    label: &'a str,
+) -> Element<'a, Message> {
+    let field = Field::PromptColor(role);
+    let chosen = state.draft.prompt.colors.get(role);
+    let base = chosen.unwrap_or_else(|| theme_role(&app.theme.roles, role));
+    let palette = &app.palette;
+    let foreground = to_iced(palette.foreground);
+    let set = move |color: ColorRef| {
+        let style = Style {
+            color: Some(color),
+            ..base
+        };
+        send(SettingsMessage::Set(field, Value::Text(style.to_string())))
+    };
+    let theme_chip = button(text("Theme").size(11))
+        .padding([2, 7])
+        .on_press_maybe(
+            chosen
+                .is_some()
+                .then(|| send(SettingsMessage::Set(field, Value::Remove))),
+        )
+        .style(move |theme: &iced::Theme, _| {
+            let colors = theme.extended_palette();
+            button::Style {
+                background: chosen
+                    .is_none()
+                    .then_some(Background::Color(colors.primary.base.color)),
+                text_color: if chosen.is_none() {
+                    colors.primary.base.text
+                } else {
+                    colors.background.base.text
+                },
+                border: Border {
+                    color: colors.background.strong.color,
+                    width: 1.0,
+                    radius: 5.0.into(),
+                },
+                ..button::Style::default()
+            }
+        });
+    let mut swatches = Row::new().spacing(3).push(theme_chip).align_y(iced::Center);
+    for index in 0..16u8 {
+        let color = ColorRef::Ansi(AnsiColor(index));
+        let fill = to_iced(ansi(palette, color));
+        let selected = chosen.and_then(|style| style.color) == Some(color);
+        swatches = swatches.push(
+            button(Space::new().width(SWATCH).height(SWATCH))
+                .padding(0)
+                .on_press(set(color))
+                .style(move |_, _| button::Style {
+                    background: Some(Background::Color(fill)),
+                    border: Border {
+                        color: if selected {
+                            foreground
+                        } else {
+                            Color::TRANSPARENT
+                        },
+                        width: 2.0,
+                        radius: 4.0.into(),
+                    },
+                    ..button::Style::default()
+                }),
+        );
+    }
+    let custom = match (
+        controls.pending(field),
+        chosen.and_then(|style| style.color),
+    ) {
+        (Some(Value::Text(typed)), _) => typed,
+        (_, Some(ColorRef::Rgb(rgb))) => format!("#{:02x}{:02x}{:02x}", rgb.0, rgb.1, rgb.2),
+        _ => String::new(),
+    };
+    let hex = text_input("#rrggbb", &custom)
+        .on_input(move |typed| send(SettingsMessage::Preview(field, Value::Text(typed))))
+        .on_submit(send(SettingsMessage::Commit(field)))
+        .size(12)
+        .width(Length::Fixed(78.0));
+    let sample = text("Aa")
+        .size(13)
+        .font(Font {
+            weight: if base.bold {
+                font::Weight::Bold
+            } else {
+                font::Weight::Normal
+            },
+            ..Font::MONOSPACE
+        })
+        .color(style_color(&base, palette));
+    column![
+        row![text(label).size(13).width(Fill), sample].align_y(iced::Center),
+        row![swatches, Space::new().width(Fill), hex].align_y(iced::Center),
+    ]
+    .spacing(6)
+    .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn order(left: &str, right: &str) -> Order {
+        let mut config = perilune_config::Config::default();
+        config.prompt.format = left.into();
+        config.prompt.right_format = right.into();
+        Order::of(&SettingsState::from_config(&config))
+    }
+
+    fn formats(message: SettingsMessage) -> (String, String) {
+        let SettingsMessage::SetAll(edits) = message else {
+            panic!("segment edits change both formats together");
+        };
+        let text = |index: usize| match &edits[index].1 {
+            Value::Text(text) => text.clone(),
+            other => panic!("{other:?}"),
+        };
+        (text(0), text(1))
+    }
+
+    #[test]
+    fn segments_move_between_sides_and_reorder() {
+        let order = order("$directory$git", "$time");
+        assert_eq!(
+            formats(order.placed("time", Some(true))),
+            ("$directory$git$time".into(), String::new())
+        );
+        assert_eq!(
+            formats(order.placed("git", None)),
+            ("$directory".into(), "$time".into())
+        );
+        assert_eq!(
+            formats(order.moved("git", true).unwrap()),
+            ("$git$directory".into(), "$time".into())
+        );
+        assert!(order.moved("directory", true).is_none(), "already first");
+    }
+
+    #[test]
+    fn hand_written_text_between_segments_is_noticed() {
+        assert!(order("$directory on $git", "").has_text);
+        assert!(!order("$directory$git", "$time").has_text);
+    }
+}
