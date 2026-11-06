@@ -53,6 +53,8 @@ pub enum Message {
     Overlay(window::Id, crate::overlay::OverlayMessage),
     Settings(crate::settings::SettingsMessage),
     TitlebarHeight(window::Id, f32),
+    TabPressed(window::Id, usize),
+    TabPointer(window::Id, crate::tab_drag::TabPointer),
     LastOutput(window::Id, Result<Option<String>, String>),
     Blink,
     DismissNotice,
@@ -86,6 +88,7 @@ pub struct App {
     pub settings: Option<crate::settings::SettingsWindow>,
     pub menu: Option<crate::menu::MenuBar>,
     pub last_focused: Option<window::Id>,
+    pub tab_drag: Option<crate::tab_drag::TabDrag>,
     _watcher: Option<ConfigWatcher>,
 }
 
@@ -139,6 +142,7 @@ pub fn boot() -> (App, Task<Message>) {
         settings: None,
         menu: None,
         last_focused: None,
+        tab_drag: None,
         _watcher: watcher
             .map_err(|err| eprintln!("perilune: config changes will need a restart: {err}"))
             .ok(),
@@ -233,6 +237,9 @@ impl App {
             window::events().map(|(id, event)| Message::Window(id, event)),
             iced::system::theme_changes().map(Message::SystemTheme),
         ];
+        if self.tab_drag.is_some() {
+            subscriptions.push(event::listen_with(crate::tab_drag::events));
+        }
         if self.config.app.cursor.blink && self.windows.values().any(|window| window.focused) {
             subscriptions.push(time::every(BLINK_INTERVAL).map(|_| Message::Blink));
         }
@@ -320,6 +327,8 @@ impl App {
                 }
                 Task::none()
             }
+            Message::TabPressed(window, index) => self.on_tab_pressed(window, index),
+            Message::TabPointer(window, pointer) => self.on_tab_pointer(window, pointer),
             Message::SelectTab(window, index) => {
                 if let Some(state) = self.windows.get_mut(&window) {
                     state.select(index);

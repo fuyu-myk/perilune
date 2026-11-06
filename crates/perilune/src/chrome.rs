@@ -82,11 +82,7 @@ pub fn window_view(app: &App, window: window::Id) -> Element<'_, Message> {
         None => center(text("Starting…")).into(),
     };
 
-    let show_tabs = match app.config.app.tab_bar {
-        TabBarPosition::Top | TabBarPosition::Bottom => true,
-        TabBarPosition::Auto => state.tabs.len() > 1,
-    };
-    let tabs_on_top = show_tabs && app.config.app.tab_bar != TabBarPosition::Bottom;
+    let (tabs_on_top, tabs_below) = tab_bars(app, state);
     let mut layout = Column::new();
     if state.titlebar > 0.0 || tabs_on_top {
         let mut header = Column::new().push(Space::new().height(state.titlebar));
@@ -110,12 +106,15 @@ pub fn window_view(app: &App, window: window::Id) -> Element<'_, Message> {
                     ..container::Style::default()
                 }),
         );
-    if show_tabs && app.config.app.tab_bar == TabBarPosition::Bottom {
+    if tabs_below {
         layout = layout.push(bar_background(app, tab_bar(app, window, state)));
     }
     let mut base: Element<'_, Message> = container(layout).width(Fill).height(Fill).into();
     if let Some(notice) = &app.notice {
         base = stack![base, crate::dialog::toast(app, window, notice)].into();
+    }
+    if let Some(dragging) = crate::tab_drag::overlay(app, window) {
+        base = stack![base, dragging].into();
     }
     match app.overlays.get(&window) {
         Some(Overlay::Search(_)) | None => base,
@@ -217,6 +216,16 @@ fn pane_banner<'a>(app: &'a App, message: String) -> Element<'a, Message> {
     container(card).padding(16).width(Fill).into()
 }
 
+/// Whether the tab bar shows above the panes, and whether below them.
+pub fn tab_bars(app: &App, state: &WindowState) -> (bool, bool) {
+    let shown = match app.config.app.tab_bar {
+        TabBarPosition::Top | TabBarPosition::Bottom => true,
+        TabBarPosition::Auto => state.tabs.len() > 1,
+    };
+    let below = app.config.app.tab_bar == TabBarPosition::Bottom;
+    (shown && !below, shown && below)
+}
+
 /// The title bar band and tab bar: clear over glass, so only the tabs themselves are
 /// solid, and otherwise a strip a shade off the background.
 fn bar_background<'a>(app: &App, content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
@@ -267,24 +276,22 @@ fn tab_bar<'a>(app: &'a App, window: window::Id, state: &WindowState) -> Element
         ]
         .spacing(6)
         .align_y(iced::Center);
-        let tab_button = button(content)
+        let pill = container(content)
             .width(Length::Fixed(TAB_WIDTH))
             .padding([5, 10])
-            .on_press(Message::SelectTab(window, index))
-            .style(move |_, status| button::Style {
+            .style(move |_| container::Style {
                 background: Some(Background::Color(if active { active_bg } else { strip })),
-                text_color: if active || matches!(status, button::Status::Hovered) {
-                    foreground
-                } else {
-                    muted
-                },
+                text_color: Some(if active { foreground } else { muted }),
                 border: Border {
                     color: if active { accent } else { Color::TRANSPARENT },
                     width: if active { 1.0 } else { 0.0 },
                     radius: 6.0.into(),
                 },
-                ..button::Style::default()
+                ..container::Style::default()
             });
+        let tab_button = iced::widget::mouse_area(pill)
+            .on_press(Message::TabPressed(window, index))
+            .interaction(iced::mouse::Interaction::Pointer);
         tabs = tabs.push(tab_button);
     }
     let add = button(text("+").size(14))

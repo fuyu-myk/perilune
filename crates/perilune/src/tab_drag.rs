@@ -1,0 +1,313 @@
+//! Dragging a tab onto the panes of the tab in front splits the pane under the pointer
+//! and moves the dragged tab's pane into the new half.
+
+use iced::advanced::layout::{self, Layout};
+use iced::advanced::renderer::{self, Quad};
+use iced::advanced::widget::Tree;
+use iced::advanced::{Widget, mouse};
+use iced::widget::{container, pane_grid, stack, text};
+use iced::{
+    Background, Border, Color, Element, Length, Padding, Point, Rectangle, Size, Task, window,
+};
+
+use crate::app::{App, Message};
+use crate::colors::{mix, to_iced};
+use crate::workspace::{Edge, WindowState};
+
+/// How far the pointer moves before a press on a tab becomes a drag.
+const DRAG_THRESHOLD: f32 = 6.0;
+
+#[derive(Debug, Clone, Copy)]
+pub struct TabDrag {
+    pub window: window::Id,
+    pub tab: usize,
+    start: Option<Point>,
+    cursor: Option<Point>,
+    dragging: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum TabPointer {
+    Moved(Point),
+    Released,
+}
+
+struct DropTarget {
+    pane: pane_grid::Pane,
+    edge: Edge,
+    highlight: Rectangle,
+}
+
+impl App {
+    pub fn on_tab_pressed(&mut self, window: window::Id, tab: usize) -> Task<Message> {
+        self.tab_drag = Some(TabDrag {
+            window,
+            tab,
+            start: None,
+            cursor: None,
+            dragging: false,
+        });
+        Task::none()
+    }
+
+    pub fn on_tab_pointer(&mut self, window: window::Id, pointer: TabPointer) -> Task<Message> {
+        let Some(drag) = self.tab_drag.as_mut().filter(|drag| drag.window == window) else {
+            return Task::none();
+        };
+        match pointer {
+            TabPointer::Moved(position) => {
+                let start = *drag.start.get_or_insert(position);
+                drag.cursor = Some(position);
+                drag.dragging |= start.distance(position) > DRAG_THRESHOLD;
+            }
+            TabPointer::Released => {
+                let drag = *drag;
+                self.tab_drag = None;
+                let target = self.drop_target(&drag);
+                let Some(state) = self.windows.get_mut(&window) else {
+                    return Task::none();
+                };
+                if !drag.dragging {
+                    state.select(drag.tab);
+                } else if let Some(target) = target
+                    && state.move_tab_pane(drag.tab, target.pane, target.edge)
+                {
+                    self.save_layout();
+                }
+            }
+        }
+        Task::none()
+    }
+
+    /// The pane and side a drag in progress would drop onto, if any.
+    fn drop_target(&self, drag: &TabDrag) -> Option<DropTarget> {
+        let state = self.windows.get(&drag.window)?;
+        if !drag.dragging || drag.tab == state.active || drag.tab >= state.tabs.len() {
+            return None;
+        }
+        let cursor = drag.cursor?;
+        let body = self.body_bounds(state);
+        if !body.contains(cursor) {
+            return None;
+        }
+        let tab = state.active_tab()?;
+        let regions = match tab.grid.maximized() {
+            Some(pane) => [(pane, Rectangle::with_size(body.size()))].into(),
+            None => tab.grid.layout().pane_regions(
+                crate::dividers::SPACING,
+                crate::dividers::MIN_PANE_SIZE,
+                body.size(),
+            ),
+        };
+        regions.into_iter().find_map(|(pane, region)| {
+            let region = Rectangle {
+                x: region.x + body.x,
+                y: region.y + body.y,
+                ..region
+            };
+            region.contains(cursor).then(|| {
+                let (edge, highlight) = nearest_half(region, cursor);
+                DropTarget {
+                    pane,
+                    edge,
+                    highlight,
+                }
+            })
+        })
+    }
+
+    fn body_bounds(&self, state: &WindowState) -> Rectangle {
+        let (top_bar, bottom_bar) = crate::chrome::tab_bars(self, state);
+        let bar = |shown: bool| {
+            if shown {
+                crate::chrome::TAB_BAR_HEIGHT
+            } else {
+                0.0
+            }
+        };
+        let top = state.titlebar + bar(top_bar);
+        Rectangle {
+            x: 0.0,
+            y: top,
+            width: state.size.width,
+            height: (state.size.height - top - bar(bottom_bar)).max(0.0),
+        }
+    }
+}
+
+/// The half of `region` nearest the pointer, and which side that is.
+fn nearest_half(region: Rectangle, cursor: Point) -> (Edge, Rectangle) {
+    let across = (cursor.x - region.x) / region.width;
+    let down = (cursor.y - region.y) / region.height;
+    let edges = [
+        (across, Edge::Left),
+        (1.0 - across, Edge::Right),
+        (down, Edge::Top),
+        (1.0 - down, Edge::Bottom),
+    ];
+    let edge = edges
+        .into_iter()
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map_or(Edge::Right, |(_, edge)| edge);
+    let (half_width, half_height) = (region.width / 2.0, region.height / 2.0);
+    let highlight = match edge {
+        Edge::Left => Rectangle {
+            width: half_width,
+            ..region
+        },
+        Edge::Right => Rectangle {
+            x: region.x + half_width,
+            width: half_width,
+            ..region
+        },
+        Edge::Top => Rectangle {
+            height: half_height,
+            ..region
+        },
+        Edge::Bottom => Rectangle {
+            y: region.y + half_height,
+            height: half_height,
+            ..region
+        },
+    };
+    (edge, highlight)
+}
+
+pub fn events(
+    event: iced::Event,
+    _status: iced::event::Status,
+    window: window::Id,
+) -> Option<Message> {
+    match event {
+        iced::Event::Mouse(mouse::Event::CursorMoved { position }) => {
+            Some(Message::TabPointer(window, TabPointer::Moved(position)))
+        }
+        iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
+            Some(Message::TabPointer(window, TabPointer::Released))
+        }
+        _ => None,
+    }
+}
+
+/// While a tab is dragged: the half it would land in, and its title by the pointer.
+pub fn overlay<'a>(app: &App, window: window::Id) -> Option<Element<'a, Message>> {
+    let drag = app
+        .tab_drag
+        .filter(|drag| drag.window == window && drag.dragging)?;
+    let cursor = drag.cursor?;
+    let accent = to_iced(app.palette.indexed[4]);
+    let label = app
+        .windows
+        .get(&window)
+        .and_then(|state| state.tabs.get(drag.tab))
+        .and_then(|tab| tab.focused_pane())
+        .and_then(|pane| app.panes.get(&pane))
+        .map(crate::pane::Pane::label)
+        .unwrap_or_default();
+    let surface = to_iced(mix(app.palette.background, app.palette.foreground, 0.08));
+    let foreground = to_iced(app.palette.foreground);
+    let ghost = container(
+        container(
+            text(crate::chrome::truncate(&label, 28))
+                .size(12)
+                .color(foreground),
+        )
+        .padding([5, 10])
+        .style(move |_| container::Style {
+            background: Some(Background::Color(surface)),
+            border: Border {
+                color: accent,
+                width: 1.0,
+                radius: 6.0.into(),
+            },
+            ..container::Style::default()
+        }),
+    )
+    .padding(Padding {
+        top: cursor.y + 12.0,
+        left: cursor.x + 12.0,
+        ..Padding::ZERO
+    });
+    let highlight = app.drop_target(&drag).map(|target| target.highlight);
+    Some(
+        stack![
+            Highlight {
+                area: highlight,
+                color: accent,
+            },
+            ghost
+        ]
+        .into(),
+    )
+}
+
+/// Fills one rectangle given in window coordinates.
+struct Highlight {
+    area: Option<Rectangle>,
+    color: Color,
+}
+
+impl<Message, Theme, Renderer: renderer::Renderer> Widget<Message, Theme, Renderer> for Highlight {
+    fn size(&self) -> Size<Length> {
+        Size::new(Length::Fill, Length::Fill)
+    }
+
+    fn layout(
+        &mut self,
+        _tree: &mut Tree,
+        _renderer: &Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        layout::atomic(limits, Length::Fill, Length::Fill)
+    }
+
+    fn draw(
+        &self,
+        _tree: &Tree,
+        renderer: &mut Renderer,
+        _theme: &Theme,
+        _style: &renderer::Style,
+        _layout: Layout<'_>,
+        _cursor: mouse::Cursor,
+        _viewport: &Rectangle,
+    ) {
+        if let Some(area) = self.area {
+            renderer.fill_quad(
+                Quad {
+                    bounds: area,
+                    border: Border {
+                        color: self.color,
+                        width: 2.0,
+                        radius: 6.0.into(),
+                    },
+                    ..Quad::default()
+                },
+                Background::Color(self.color.scale_alpha(0.22)),
+            );
+        }
+    }
+}
+
+impl<'a, Message: 'a, Theme: 'a, Renderer: renderer::Renderer + 'a> From<Highlight>
+    for Element<'a, Message, Theme, Renderer>
+{
+    fn from(highlight: Highlight) -> Self {
+        Element::new(highlight)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_nearest_edge_picks_the_half_to_fill() {
+        let region = Rectangle::new(Point::new(0.0, 0.0), Size::new(100.0, 50.0));
+        let (edge, half) = nearest_half(region, Point::new(10.0, 25.0));
+        assert_eq!(edge, Edge::Left);
+        assert_eq!(half.width, 50.0);
+        let (edge, half) = nearest_half(region, Point::new(50.0, 45.0));
+        assert_eq!(edge, Edge::Bottom);
+        assert_eq!((half.y, half.height), (25.0, 25.0));
+    }
+}

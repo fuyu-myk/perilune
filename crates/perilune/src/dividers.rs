@@ -10,7 +10,7 @@ use iced::{Background, Color, Element, Length, Rectangle, Size, Vector};
 
 pub const SPACING: f32 = 3.0;
 /// The pane grid's own minimum pane size, so the lines land where its splits are.
-const MIN_PANE_SIZE: f32 = 50.0;
+pub const MIN_PANE_SIZE: f32 = 50.0;
 
 pub struct Dividers<'a> {
     pub layout: &'a pane_grid::Node,

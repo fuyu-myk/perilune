@@ -10,6 +10,15 @@ pub struct Tab {
     pub focus: pane_grid::Pane,
 }
 
+/// The side of a pane something is dropped against.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Edge {
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
+
 impl Tab {
     pub fn new(pane: PaneId) -> Self {
         let (grid, focus) = pane_grid::State::new(pane);
@@ -77,6 +86,23 @@ impl Tab {
         if let Some((split, ratio)) = nearest_split(self.grid.layout(), self.focus, axis) {
             self.grid.resize(split, (ratio + step).clamp(0.1, 0.9));
         }
+    }
+
+    /// Splits `target` and puts `pane` on the given side of it, focused.
+    pub fn insert_beside(&mut self, target: pane_grid::Pane, edge: Edge, pane: PaneId) -> bool {
+        let axis = match edge {
+            Edge::Left | Edge::Right => Axis::Vertical,
+            Edge::Top | Edge::Bottom => Axis::Horizontal,
+        };
+        let Some((created, _)) = self.grid.split(axis, target, pane) else {
+            return false;
+        };
+        if matches!(edge, Edge::Left | Edge::Top) {
+            self.grid.swap(created, target);
+        }
+        self.grid.restore();
+        self.focus = created;
+        true
     }
 
     /// Takes a pane out of this tab without ending it; false when it is the only pane.
@@ -158,6 +184,28 @@ impl WindowState {
             }
             tab
         })
+    }
+
+    /// Moves the focused pane of tab `from` beside `target` in the active tab. A tab
+    /// left empty closes; its session lives on in the pane that moved.
+    pub fn move_tab_pane(&mut self, from: usize, target: pane_grid::Pane, edge: Edge) -> bool {
+        if from == self.active || from >= self.tabs.len() {
+            return false;
+        }
+        let active = self.active;
+        if self.tabs[active].grid.get(target).is_none() {
+            return false;
+        }
+        let Some(pane) = self.tabs[from].focused_pane() else {
+            return false;
+        };
+        if !self.tabs[active].insert_beside(target, edge, pane) {
+            return false;
+        }
+        if !self.tabs[from].remove(pane) {
+            self.close_tab(from);
+        }
+        true
     }
 
     pub fn select(&mut self, index: usize) {
@@ -246,6 +294,46 @@ mod tests {
         assert!(tab.remove(2));
         assert_eq!(tab.focused_pane(), Some(1));
         assert!(!tab.remove(1), "the last pane closes its tab");
+    }
+
+    #[test]
+    fn dropping_a_tab_beside_a_pane_splits_it_and_closes_the_emptied_tab() {
+        let mut window = WindowState::new();
+        window.tabs.push(Tab::new(1));
+        window.tabs.push(Tab::new(2));
+        window.active = 1;
+        let target = window.tabs[1].handle_of(2).unwrap();
+        assert!(window.move_tab_pane(0, target, Edge::Left));
+        assert_eq!(window.tabs.len(), 1);
+        assert_eq!(window.active, 0);
+        let tab = &window.tabs[0];
+        assert_eq!(tab.focused_pane(), Some(1));
+        let regions = tab
+            .grid
+            .layout()
+            .pane_regions(0.0, 0.0, Size::new(100.0, 100.0));
+        let left = regions[&tab.handle_of(1).unwrap()];
+        let right = regions[&tab.handle_of(2).unwrap()];
+        assert!(left.x < right.x, "the dropped pane went to the left");
+    }
+
+    #[test]
+    fn a_tab_with_several_panes_gives_up_only_its_focused_one() {
+        let mut window = WindowState::new();
+        let mut source = Tab::new(1);
+        source.split(axis_for_split_right(), 3).unwrap();
+        window.tabs.push(source);
+        window.tabs.push(Tab::new(2));
+        window.active = 1;
+        let target = window.tabs[1].handle_of(2).unwrap();
+        assert!(window.move_tab_pane(0, target, Edge::Bottom));
+        assert_eq!(window.tabs.len(), 2);
+        assert_eq!(window.tabs[0].panes().collect::<Vec<_>>(), [1]);
+        assert!(window.tabs[1].handle_of(3).is_some());
+        assert!(
+            !window.move_tab_pane(1, target, Edge::Top),
+            "the active tab cannot drop on itself"
+        );
     }
 
     #[test]

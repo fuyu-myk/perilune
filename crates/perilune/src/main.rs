@@ -22,6 +22,7 @@ mod palette;
 mod pane;
 mod search;
 mod settings;
+mod tab_drag;
 mod terminal_view;
 mod unpack;
 mod workspace;
