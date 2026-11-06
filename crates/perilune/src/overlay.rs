@@ -9,6 +9,7 @@ use crate::app::{App, Message};
 use crate::lifecycle::Closing;
 use crate::palette::{PaletteMessage, PaletteState};
 use crate::pane::{ClipboardPermission, PaneId};
+use crate::search::{SearchMessage, SearchState};
 use crate::settings::{SettingsMessage, SettingsState};
 
 pub enum Overlay {
@@ -28,6 +29,7 @@ pub enum Overlay {
     },
     Palette(PaletteState),
     Settings(Box<SettingsState>),
+    Search(SearchState),
 }
 
 #[derive(Debug, Clone)]
@@ -36,6 +38,7 @@ pub enum OverlayMessage {
     Cancel,
     Palette(PaletteMessage),
     Settings(SettingsMessage),
+    Search(SearchMessage),
 }
 
 impl App {
@@ -43,15 +46,12 @@ impl App {
         match message {
             OverlayMessage::Confirm => self.confirm_overlay(window),
             OverlayMessage::Cancel => {
-                if let Some(Overlay::Clipboard { pane, .. }) = self.overlays.remove(&window)
-                    && let Some(pane) = self.panes.get_mut(&pane)
-                {
-                    pane.clipboard = ClipboardPermission::Denied;
-                }
+                self.dismiss_overlay(window);
                 Task::none()
             }
             OverlayMessage::Palette(message) => self.on_palette(window, message),
             OverlayMessage::Settings(message) => self.on_settings(window, message),
+            OverlayMessage::Search(message) => self.on_search(window, message),
         }
     }
 
@@ -69,7 +69,7 @@ impl App {
             }
             Some(Overlay::ConfirmEnd { pane, .. }) => self.close_pane(pane, Closing::End),
             Some(Overlay::Palette(state)) => self.run_palette_choice(window, state),
-            Some(other @ Overlay::Settings(_)) => {
+            Some(other @ (Overlay::Settings(_) | Overlay::Search(_))) => {
                 self.overlays.insert(window, other);
                 Task::none()
             }
@@ -81,11 +81,14 @@ impl App {
         let is_palette = matches!(self.overlays.get(&window), Some(Overlay::Palette(_)));
         match key {
             Key::Named(Named::Escape) => {
-                self.overlays.remove(&window);
+                self.dismiss_overlay(window);
                 Task::none()
             }
             Key::Named(Named::Enter)
-                if !matches!(self.overlays.get(&window), Some(Overlay::Settings(_))) =>
+                if !matches!(
+                    self.overlays.get(&window),
+                    Some(Overlay::Settings(_) | Overlay::Search(_))
+                ) =>
             {
                 self.confirm_overlay(window)
             }
@@ -96,6 +99,22 @@ impl App {
                 self.on_palette(window, PaletteMessage::Move(-1))
             }
             _ => Task::none(),
+        }
+    }
+
+    fn dismiss_overlay(&mut self, window: window::Id) {
+        match self.overlays.remove(&window) {
+            Some(Overlay::Clipboard { pane, .. }) => {
+                if let Some(pane) = self.panes.get_mut(&pane) {
+                    pane.clipboard = ClipboardPermission::Denied;
+                }
+            }
+            Some(Overlay::Search(state)) => {
+                if let Some(pane) = self.panes.get(&state.pane) {
+                    pane.screen().term_mut().selection = None;
+                }
+            }
+            _ => {}
         }
     }
 }

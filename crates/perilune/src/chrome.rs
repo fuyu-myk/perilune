@@ -80,6 +80,9 @@ pub fn window_view(app: &App, window: window::Id) -> Element<'_, Message> {
     if show_tabs && app.config.app.tab_bar != TabBarPosition::Bottom {
         layout = layout.push(tab_bar(app, window, state));
     }
+    if let Some(Overlay::Search(search)) = app.overlays.get(&window) {
+        layout = layout.push(crate::search::bar(app, window, search));
+    }
     layout = layout.push(container(body).width(Fill).height(Fill));
     if show_tabs && app.config.app.tab_bar == TabBarPosition::Bottom {
         layout = layout.push(tab_bar(app, window, state));
@@ -97,8 +100,8 @@ pub fn window_view(app: &App, window: window::Id) -> Element<'_, Message> {
             ..container::Style::default()
         });
     match app.overlays.get(&window) {
+        Some(Overlay::Search(_)) | None => base.into(),
         Some(overlay) => stack![base, overlay_view(app, window, overlay)].into(),
-        None => base.into(),
     }
 }
 
@@ -313,6 +316,7 @@ fn overlay_view<'a>(
         ),
         Overlay::Palette(state) => crate::palette::view(app, window, state),
         Overlay::Settings(state) => crate::settings::view(app, window, state),
+        Overlay::Search(_) => return Space::new().into(),
     };
     opaque(
         mouse_area(center(card).padding(24))

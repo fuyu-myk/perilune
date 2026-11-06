@@ -187,6 +187,15 @@ impl App {
                 (iced::Event::Keyboard(event @ keyboard::Event::KeyReleased { .. }), _) => {
                     Some(Message::Keyboard(window, event))
                 }
+                (
+                    iced::Event::Keyboard(
+                        event @ keyboard::Event::KeyPressed {
+                            key: keyboard::Key::Named(keyboard::key::Named::Escape),
+                            ..
+                        },
+                    ),
+                    _,
+                ) => Some(Message::Keyboard(window, event)),
                 _ => None,
             }),
             window::events().map(|(id, event)| Message::Window(id, event)),

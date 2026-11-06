@@ -126,9 +126,11 @@ impl App {
             }
             CopyLastOutput => return self.copy_last_output(window),
             Find => {
-                self.notice = Some(
-                    "Search the scrollback with the palette: Cmd-Shift-P, then type a word.".into(),
-                )
+                let pane = self
+                    .windows
+                    .get(&window)
+                    .and_then(WindowState::focused_pane);
+                return pane.map_or_else(Task::none, |pane| self.open_search(window, pane));
             }
             ClearScrollback => {
                 if let Some(pane) = self
@@ -146,8 +148,13 @@ impl App {
                 }
             }
             PreviousPrompt | NextPrompt => {
-                let lines = if action == PreviousPrompt { 1 } else { -1 };
-                self.jump_prompt(window, lines);
+                let pane = self
+                    .windows
+                    .get(&window)
+                    .and_then(WindowState::focused_pane);
+                if let Some(pane) = pane.and_then(|pane| self.panes.get(&pane)) {
+                    pane.jump_to_prompt(action == PreviousPrompt);
+                }
             }
             FontBigger => self.adjust_font(1.0),
             FontSmaller => self.adjust_font(-1.0),
@@ -205,23 +212,5 @@ impl App {
             },
             move |result| Message::LastOutput(window, result),
         )
-    }
-
-    /// Scrolls the viewport by whole screens towards earlier or later prompts.
-    fn jump_prompt(&mut self, window: window::Id, direction: i32) {
-        let Some(pane) = self
-            .windows
-            .get(&window)
-            .and_then(WindowState::focused_pane)
-            .and_then(|pane| self.panes.get(&pane))
-        else {
-            return;
-        };
-        let mut screen = pane.screen();
-        let term = screen.term_mut();
-        let page = (perilune_term::alacritty_terminal::grid::Dimensions::screen_lines(term) as i32
-            / 2)
-        .max(1);
-        term.scroll_display(Scroll::Delta(direction * page));
     }
 }

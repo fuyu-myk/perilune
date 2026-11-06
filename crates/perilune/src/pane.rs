@@ -15,6 +15,7 @@ use perilune_term::{Marker, Screen, TermSize, sanitize_title};
 
 use crate::colors::RenderPalette;
 use crate::events::{self, AppEvent};
+use crate::marks::PromptMarks;
 
 pub type PaneId = u64;
 
@@ -64,6 +65,7 @@ pub enum ClipboardPermission {
 pub struct Pane {
     pub id: PaneId,
     screen: Arc<Mutex<PaneScreen>>,
+    marks: Arc<Mutex<PromptMarks>>,
     pub dirty: Arc<AtomicBool>,
     pub sender: Option<SessionSender>,
     pub info: Option<SessionInfo>,
@@ -93,9 +95,11 @@ impl Pane {
             listener.clone(),
         )));
         let dirty = Arc::new(AtomicBool::new(false));
+        let marks = Arc::new(Mutex::new(PromptMarks::default()));
         let reader = Reader {
             id,
             screen: Arc::clone(&screen),
+            marks: Arc::clone(&marks),
             listener,
             dirty: Arc::clone(&dirty),
             palette: options.palette,
@@ -107,6 +111,7 @@ impl Pane {
         Self {
             id,
             screen,
+            marks,
             dirty,
             sender: None,
             info: None,
@@ -123,6 +128,15 @@ impl Pane {
         self.screen
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    pub fn jump_to_prompt(&self, earlier: bool) {
+        let mut screen = self.screen();
+        let mut marks = self
+            .marks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        marks.jump(screen.term_mut(), earlier);
     }
 
     pub fn send(&self, bytes: &[u8]) {
@@ -178,6 +192,7 @@ impl Pane {
 struct Reader {
     id: PaneId,
     screen: Arc<Mutex<PaneScreen>>,
+    marks: Arc<Mutex<PromptMarks>>,
     listener: PaneListener,
     dirty: Arc<AtomicBool>,
     palette: Arc<RwLock<RenderPalette>>,
@@ -261,11 +276,17 @@ impl Reader {
             .screen
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        screen.feed(bytes, |_, _, marker| {
-            if let Some(Marker::WorkingDirectory { path, .. }) = marker {
-                cwd = Some(path.clone());
-            }
+        let mut marks = self
+            .marks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        screen.feed(bytes, |term, _, marker| match marker {
+            Some(Marker::WorkingDirectory { path, .. }) => cwd = Some(path.clone()),
+            Some(Marker::PromptStart) => marks.prompt_started(term),
+            Some(Marker::InputStart) => marks.input_started(term),
+            _ => {}
         });
+        drop(marks);
         screen.flush_expired_sync();
         drop(screen);
         if let Some(path) = cwd {
