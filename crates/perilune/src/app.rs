@@ -280,7 +280,7 @@ impl App {
                 let scale = window::scale_factor(window)
                     .map(move |scale| Message::ScaleFactor(window, scale));
                 let chrome = Task::batch([
-                    crate::glass::set(window, self.config.app.glass),
+                    crate::glass::set(window, crate::glass::Backdrop::of(&self.config)),
                     crate::glass::appearance(window, self.dark()),
                     crate::glass::measure_titlebar(window),
                 ]);
@@ -526,7 +526,8 @@ impl App {
     }
 
     pub fn apply_config(&mut self, config: Config) -> Task<Message> {
-        let glass_changed = config.app.glass != self.config.app.glass;
+        let backdrop = crate::glass::Backdrop::of(&config);
+        let backdrop_changed = backdrop != crate::glass::Backdrop::of(&self.config);
         self.config = config;
         if let Some(settings) = self.settings.as_mut() {
             settings.state.refresh(&self.config);
@@ -542,11 +543,10 @@ impl App {
         for pane in self.panes.values() {
             pane.screen().term_mut().set_options(term_config.clone());
         }
-        let glass = self.config.app.glass;
-        let glass_tasks: Vec<Task<Message>> = if glass_changed {
+        let glass_tasks: Vec<Task<Message>> = if backdrop_changed {
             self.windows
                 .keys()
-                .map(|window| crate::glass::set(*window, glass))
+                .map(|window| crate::glass::set(*window, backdrop))
                 .collect()
         } else {
             Vec::new()

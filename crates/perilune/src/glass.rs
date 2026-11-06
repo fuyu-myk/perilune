@@ -15,10 +15,31 @@ pub fn background_alpha(config: &perilune_config::Config) -> f32 {
     }
 }
 
-pub fn set(window: window::Id, enabled: bool) -> Task<Message> {
+/// What sits behind a window's content.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Backdrop {
+    glass: bool,
+    /// Only a solid window keeps its shadow. Under a translucent one the shadow shows
+    /// through, and darkens the window each time focus returns and the shadow deepens.
+    shadow: bool,
+}
+
+impl Backdrop {
+    pub fn of(config: &perilune_config::Config) -> Self {
+        Self {
+            glass: config.app.glass,
+            shadow: background_alpha(config) >= 1.0,
+        }
+    }
+}
+
+pub fn set(window: window::Id, backdrop: Backdrop) -> Task<Message> {
     window::run(window, move |handle| {
-        if let Err(err) = perilune_macos::set_glass(&handle, enabled) {
+        if let Err(err) = perilune_macos::set_glass(&handle, backdrop.glass) {
             eprintln!("perilune: could not change the window glass: {err}");
+        }
+        if let Err(err) = perilune_macos::set_shadow(&handle, backdrop.shadow) {
+            eprintln!("perilune: could not change the window shadow: {err}");
         }
     })
     .discard()
@@ -43,4 +64,40 @@ pub fn measure_titlebar(window: window::Id) -> Task<Message> {
             }
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use perilune_config::Config;
+
+    use super::*;
+
+    fn config(glass: bool, opacity: f32) -> Config {
+        let mut config = Config::default();
+        config.app.glass = glass;
+        config.app.opacity = opacity;
+        config
+    }
+
+    #[test]
+    fn only_a_solid_window_keeps_its_shadow() {
+        let solid = Backdrop::of(&config(false, 1.0));
+        assert!(solid.shadow && !solid.glass);
+        let glass = Backdrop::of(&config(true, 0.6));
+        assert!(!glass.shadow && glass.glass);
+        assert!(!Backdrop::of(&config(false, 0.8)).shadow);
+        assert!(Backdrop::of(&config(true, 1.0)).shadow);
+    }
+
+    #[test]
+    fn changing_only_the_opacity_can_change_the_backdrop() {
+        assert_ne!(
+            Backdrop::of(&config(false, 1.0)),
+            Backdrop::of(&config(false, 0.9))
+        );
+        assert_eq!(
+            Backdrop::of(&config(true, 0.6)),
+            Backdrop::of(&config(true, 0.7))
+        );
+    }
 }

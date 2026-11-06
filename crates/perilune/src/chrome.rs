@@ -94,22 +94,21 @@ pub fn window_view(app: &App, window: window::Id) -> Element<'_, Message> {
     if let Some(Overlay::Search(search)) = app.overlays.get(&window) {
         layout = layout.push(crate::search::bar(app, window, search));
     }
-    let background =
-        to_iced(app.palette.background).scale_alpha(crate::glass::background_alpha(&app.config));
-    layout =
-        layout.push(
-            container(body)
-                .width(Fill)
-                .height(Fill)
-                .style(move |_| container::Style {
-                    background: Some(Background::Color(background)),
-                    ..container::Style::default()
-                }),
-        );
+    layout = layout.push(container(body).width(Fill).height(Fill));
     if tabs_below {
         layout = layout.push(bar_background(app, tab_bar(app, window, state)));
     }
-    let mut base: Element<'_, Message> = container(layout).width(Fill).height(Fill).into();
+    // One tint under everything, so the window is the same shade from the title bar down.
+    let tint =
+        to_iced(app.palette.background).scale_alpha(crate::glass::background_alpha(&app.config));
+    let mut base: Element<'_, Message> = container(layout)
+        .width(Fill)
+        .height(Fill)
+        .style(move |_| container::Style {
+            background: Some(Background::Color(tint)),
+            ..container::Style::default()
+        })
+        .into();
     if let Some(notice) = &app.notice {
         let clear_of_tabs = if tabs_below { TAB_BAR_HEIGHT } else { 0.0 };
         base = stack![
@@ -231,13 +230,10 @@ pub fn tab_bars(app: &App, state: &WindowState) -> (bool, bool) {
     (shown && !below, shown && below)
 }
 
-/// The title bar band and tab bar: clear over glass, so only the tabs themselves are
-/// solid, and otherwise a strip a shade off the background.
+/// The title bar band and tab bar: nothing over glass, so only the tabs stand out,
+/// and otherwise a strip a shade lighter than the window's tint.
 fn bar_background<'a>(app: &App, content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
-    let strip = (!app.config.app.glass).then(|| {
-        to_iced(mix(app.palette.background, app.palette.foreground, 0.06))
-            .scale_alpha(crate::glass::background_alpha(&app.config))
-    });
+    let strip = (!app.config.app.glass).then(|| to_iced(app.palette.foreground).scale_alpha(0.06));
     container(content)
         .width(Fill)
         .style(move |_| container::Style {

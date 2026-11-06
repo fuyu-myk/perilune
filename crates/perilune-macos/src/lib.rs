@@ -18,6 +18,11 @@ pub fn set_glass(window: &impl HasWindowHandle, enabled: bool) -> Result<(), Win
     platform::set_glass(window, enabled)
 }
 
+/// Shows or hides the shadow macOS draws under the window.
+pub fn set_shadow(window: &impl HasWindowHandle, shown: bool) -> Result<(), WindowError> {
+    platform::set_shadow(window, shown)
+}
+
 /// Matches the title bar, traffic lights and backdrop to a dark or light theme.
 pub fn set_appearance(window: &impl HasWindowHandle, dark: bool) -> Result<(), WindowError> {
     platform::set_appearance(window, dark)
@@ -101,6 +106,13 @@ mod platform {
         }
     }
 
+    pub fn set_shadow(window: &impl HasWindowHandle, shown: bool) -> Result<(), WindowError> {
+        with_view(window, |_, view| {
+            window_of(view)?.setHasShadow(shown);
+            Ok(())
+        })?
+    }
+
     pub fn set_appearance(window: &impl HasWindowHandle, dark: bool) -> Result<(), WindowError> {
         with_view(window, |_, view| {
             let window = window_of(view)?;
@@ -138,6 +150,10 @@ mod platform {
         } else {
             Ok(())
         }
+    }
+
+    pub fn set_shadow(_window: &impl HasWindowHandle, _shown: bool) -> Result<(), WindowError> {
+        Ok(())
     }
 
     pub fn set_appearance(_window: &impl HasWindowHandle, _dark: bool) -> Result<(), WindowError> {
