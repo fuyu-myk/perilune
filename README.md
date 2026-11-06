@@ -133,7 +133,7 @@ git_force_push = "warn"
 
 Built-in themes are `perilune-dark`, `perilune-light`, `catppuccin-mocha`, `catppuccin-latte`, `tokyo-night`, `gruvbox-dark`, `solarized-dark` and `solarized-light`. A file in `~/.config/perilune/themes/NAME.toml` adds or overrides one; `peri config theme-schema` describes the format.
 
-`peri fetch` prints a summary of the machine (OS, model, kernel, uptime, packages, terminal, CPU, GPU, memory and battery) beside a moon or your own art, in the theme's colors. Set `on_new_session` to show it whenever a session's shell starts:
+`peri fetch` prints a summary of the machine (OS, model, kernel, uptime, packages, terminal, CPU, GPU, memory and battery) beside a moon or your own art, in the theme's colors. Set `on_new_session` to show it whenever a session's shell starts, ahead of any other output; fish's built-in welcome is then left out unless you set a greeting of your own:
 
 ```toml
 [fetch]
@@ -148,6 +148,13 @@ key_color = "#f4ffa3"       # empty uses the theme accent
 fields = ["title", "separator", "os", "host", "kernel", "uptime", "packages",
           "terminal", "cpu", "gpu", "memory", "battery", "blank", "colors"]
 gap = 4
+
+[fetch.colors]              # each overrides key_color; @ and the dashes are plain by default
+user = "#f38ba8"
+at = "#585b70"
+hostname = "#cba6f7"
+separator = "#585b70"
+os = "#89b4fa"              # also host, kernel, uptime, packages, terminal, cpu, gpu, memory, battery
 ```
 
 Write art in `'''` quotes so backslashes stay as they are. Tabs, control characters, escape sequences and invisible or direction-changing characters are rejected, and `peri config check` points at the line and column of the first one. Slow hardware probes are cached for 30 days, so the summary adds only a few milliseconds to a shell start.

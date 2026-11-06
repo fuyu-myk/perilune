@@ -3,6 +3,7 @@
 
 mod controls;
 mod fetch;
+mod fetch_labels;
 mod pages;
 mod prompt;
 
@@ -12,7 +13,7 @@ use std::path::Path;
 use iced::widget::{Column, button, column, container, row, text};
 use iced::{Background, Border, Element, Fill, Length, Size, Task, window};
 use perilune_config::{Config, Paths};
-use toml_edit::{DocumentMut, Item, Value as TomlValue, table};
+use toml_edit::{DocumentMut, Item, Table, Value as TomlValue};
 
 use crate::app::{App, Message};
 use crate::colors::{mix, to_iced};
@@ -62,6 +63,7 @@ pub enum Field {
     FetchArt,
     FetchArtColors,
     FetchKeyColor,
+    FetchColor(&'static str),
     FetchFields,
     FetchGap,
 }
@@ -110,6 +112,7 @@ impl Field {
             Field::FetchArt => vec!["fetch", "art"],
             Field::FetchArtColors => vec!["fetch", "art_colors"],
             Field::FetchKeyColor => vec!["fetch", "key_color"],
+            Field::FetchColor(part) => vec!["fetch", "colors", part],
             Field::FetchFields => vec!["fetch", "fields"],
             Field::FetchGap => vec!["fetch", "gap"],
         }
@@ -268,6 +271,9 @@ fn current(config: &Config, field: Field) -> Value {
         Field::FetchArt => Value::Text(config.fetch.art.clone()),
         Field::FetchArtColors => Value::List(config.fetch.art_colors.clone()),
         Field::FetchKeyColor => Value::Text(config.fetch.key_color.clone()),
+        Field::FetchColor(part) => {
+            Value::Text(config.fetch.colors.get(part).unwrap_or_default().to_owned())
+        }
         Field::FetchFields => Value::List(
             config
                 .fetch
@@ -358,23 +364,38 @@ fn apply_edit(document: &mut DocumentMut, field: Field, value: &Value) -> Result
         value => value.toml(INTEGER_FIELDS.contains(&field)),
     };
     let Some(stored) = stored else {
-        for name in tables {
-            let Some(next) = cursor.get_mut(name).and_then(Item::as_table_mut) else {
-                return Ok(());
-            };
-            cursor = next;
-        }
-        cursor.remove(key);
+        remove_entry(cursor, tables, key);
         return Ok(());
     };
     for name in tables {
-        let entry = cursor.entry(name).or_insert_with(table);
+        // Implicit, so a table holding only other tables gets no header of its own.
+        let entry = cursor.entry(name).or_insert_with(|| {
+            let mut table = Table::new();
+            table.set_implicit(true);
+            Item::Table(table)
+        });
         cursor = entry
             .as_table_mut()
             .ok_or_else(|| format!("[{name}] is not a table in config.toml"))?;
     }
     cursor.insert(key, Item::Value(stored));
     Ok(())
+}
+
+/// Removes `key` from the table at `tables`, then any of those tables it left empty.
+/// Returns whether the key was there.
+fn remove_entry(table: &mut Table, tables: &[&str], key: &str) -> bool {
+    let Some((name, rest)) = tables.split_first() else {
+        return table.remove(key).is_some();
+    };
+    let Some(inner) = table.get_mut(name).and_then(Item::as_table_mut) else {
+        return false;
+    };
+    let removed = remove_entry(inner, rest, key);
+    if removed && inner.is_empty() {
+        table.remove(name);
+    }
+    removed
 }
 
 /// Multi-line text as a `'''` block, so pasted art reads the same in config.toml.
@@ -804,6 +825,22 @@ mod tests {
         assert_eq!(thinner.app.opacity, 0.5);
         assert!(previewed(&config, Field::FontSize, &Value::Number(20.0)).is_none());
         assert!(previewed(&config, Field::Opacity, &Value::Text("half".into())).is_none());
+    }
+
+    #[test]
+    fn a_fetch_part_colour_is_saved_and_removed_cleanly() {
+        let (_dir, paths) = sandbox(None);
+        let hostname = Field::FetchColor("hostname");
+        let config = write_setting(&paths, hostname, &Value::Text("#cba6f7".into())).unwrap();
+        assert_eq!(config.fetch.colors.get("hostname"), Some("#cba6f7"));
+        assert_eq!(current(&config, hostname), Value::Text("#cba6f7".into()));
+        let config = write_setting(&paths, Field::FetchOnNewSession, &Value::Bool(true)).unwrap();
+        assert!(config.fetch.on_new_session);
+        write_setting(&paths, Field::FetchOnNewSession, &Value::Remove).unwrap();
+        let config = write_setting(&paths, hostname, &Value::Remove).unwrap();
+        assert_eq!(current(&config, hostname), Value::Text(String::new()));
+        let text = fs::read_to_string(&paths.config_file).unwrap();
+        assert!(!text.contains("colors"), "{text}");
     }
 
     #[test]

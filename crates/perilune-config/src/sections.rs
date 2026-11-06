@@ -641,6 +641,49 @@ pub enum FetchField {
     Colors,
 }
 
+macro_rules! fetch_colors {
+    ($($part:ident: $doc:literal),* $(,)?) => {
+        /// Colors for the title and each label of `peri fetch`. Empty ones fall back to
+        /// `key_color`, except the @ and the dashes, which stay plain.
+        #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+        #[serde(deny_unknown_fields, default)]
+        pub struct FetchColors {
+            $(#[doc = $doc] pub $part: String,)*
+        }
+
+        impl FetchColors {
+            /// Part names, as they appear in config.toml.
+            pub const PARTS: &[&str] = &[$(stringify!($part)),*];
+
+            /// The color set for `part`, if one is.
+            pub fn get(&self, part: &str) -> Option<&str> {
+                let color = match part {
+                    $(stringify!($part) => &self.$part,)*
+                    _ => return None,
+                };
+                (!color.is_empty()).then_some(color.as_str())
+            }
+        }
+    };
+}
+
+fetch_colors!(
+    user: "The user name in the title.",
+    at: "The @ in the title.",
+    hostname: "The machine's name in the title.",
+    separator: "The dashes under the title.",
+    os: "The OS label.",
+    host: "The Host label, beside the machine's model.",
+    kernel: "The Kernel label.",
+    uptime: "The Uptime label.",
+    packages: "The Packages label.",
+    terminal: "The Terminal label.",
+    cpu: "The CPU label.",
+    gpu: "The GPU label.",
+    memory: "The Memory label.",
+    battery: "The Battery label.",
+);
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, default)]
 pub struct FetchConfig {
@@ -653,6 +696,7 @@ pub struct FetchConfig {
     pub art_colors: Vec<String>,
     /// Color of the title and the keys. Empty uses the theme accent.
     pub key_color: String,
+    pub colors: FetchColors,
     pub fields: Vec<FetchField>,
     /// Spaces between the art and the summary, at most 40.
     pub gap: u16,
@@ -681,6 +725,11 @@ impl FetchConfig {
         {
             return Err(format!("fetch.key_color: {err}"));
         }
+        for part in FetchColors::PARTS {
+            if let Some(Err(err)) = self.colors.get(part).map(str::parse::<ColorRef>) {
+                return Err(format!("fetch.colors.{part}: {err}"));
+            }
+        }
         Ok(())
     }
 }
@@ -693,6 +742,7 @@ impl Default for FetchConfig {
             art: String::new(),
             art_colors: Vec::new(),
             key_color: String::new(),
+            colors: FetchColors::default(),
             fields: vec![
                 Title, Separator, Os, Host, Kernel, Uptime, Packages, Terminal, Cpu, Gpu, Memory,
                 Battery, Blank, Colors,

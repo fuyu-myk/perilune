@@ -293,6 +293,21 @@ mod tests {
     }
 
     #[test]
+    fn fetch_colors_are_set_per_part_and_checked() {
+        let config = parse("[fetch.colors]\nhostname = \"#cba6f7\"\nos = \"blue\"\n").unwrap();
+        assert_eq!(config.fetch.colors.get("hostname"), Some("#cba6f7"));
+        assert_eq!(config.fetch.colors.get("os"), Some("blue"));
+        assert_eq!(config.fetch.colors.get("cpu"), None);
+        assert!(parse("[fetch.colors]\nwallpaper = \"red\"\n").is_err());
+        let bad = parse("[fetch.colors]\nhostname = \"glow\"\n").unwrap_err();
+        assert!(
+            bad.message.contains("fetch.colors.hostname"),
+            "{}",
+            bad.message
+        );
+    }
+
+    #[test]
     fn glass_starts_fully_frosted() {
         assert_eq!(Config::default().app.glass_transparency, 0.0);
         let clearer = parse("[app]\nglass = true\nglass_transparency = 0.4\n").unwrap();

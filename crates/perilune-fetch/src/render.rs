@@ -2,7 +2,7 @@
 
 use std::fmt::Write as _;
 
-use perilune_config::{ColorRef, FetchConfig, FetchField, Rgb, Theme};
+use perilune_config::{ColorRef, FetchColors, FetchConfig, FetchField, Rgb, Theme};
 use perilune_safety::text::strip;
 use unicode_width::UnicodeWidthStr;
 
@@ -121,6 +121,8 @@ fn art(config: &FetchConfig) -> Art {
 
 struct Colors {
     key: Option<Rgb>,
+    /// Parts given a color of their own in `[fetch.colors]`.
+    parts: Vec<(&'static str, Rgb)>,
     accent: Option<Rgb>,
     art: Vec<Option<Rgb>>,
     ansi: [Rgb; 16],
@@ -138,6 +140,10 @@ impl Colors {
         let accent = theme.roles.accent.color.map(resolve);
         Self {
             key: parse(&config.key_color).or(accent),
+            parts: FetchColors::PARTS
+                .iter()
+                .filter_map(|part| Some((*part, parse(config.colors.get(part)?)?)))
+                .collect(),
             accent,
             art: config
                 .art_colors
@@ -146,6 +152,18 @@ impl Colors {
                 .collect(),
             ansi,
         }
+    }
+
+    fn own(&self, part: &str) -> Option<Rgb> {
+        self.parts
+            .iter()
+            .find(|(name, _)| *name == part)
+            .map(|(_, rgb)| *rgb)
+    }
+
+    /// A label's own color, else the key color.
+    fn label(&self, part: &str) -> Option<Rgb> {
+        self.own(part).or(self.key)
     }
 
     fn art(&self, row: usize) -> Option<Rgb> {
@@ -189,11 +207,11 @@ fn battery_level(percent: u8) -> Level {
 }
 
 fn row(field: FetchField, info: &SystemInfo, colors: &Colors) -> Option<Line> {
-    let keyed = |key: &str, value: &Option<String>| {
+    let keyed = |key: &str, part: &str, value: &Option<String>| {
         let value = strip(value.as_deref()?);
         (!value.is_empty()).then(|| Line {
             spans: vec![
-                Span::key(key, colors.key),
+                Span::key(key, colors.label(part)),
                 Span::plain(" "),
                 Span::plain(value),
             ],
@@ -204,9 +222,9 @@ fn row(field: FetchField, info: &SystemInfo, colors: &Colors) -> Option<Line> {
             let title = info.title.as_ref()?;
             Some(Line {
                 spans: vec![
-                    Span::key(strip(&title.user), colors.key),
-                    Span::plain("@"),
-                    Span::key(strip(&title.host), colors.key),
+                    Span::key(strip(&title.user), colors.label("user")),
+                    Span::colored("@", colors.own("at")),
+                    Span::key(strip(&title.host), colors.label("hostname")),
                 ],
             })
         }
@@ -214,23 +232,23 @@ fn row(field: FetchField, info: &SystemInfo, colors: &Colors) -> Option<Line> {
             let title = info.title.as_ref()?;
             let width = strip(&title.user).width() + 1 + strip(&title.host).width();
             Some(Line {
-                spans: vec![Span::plain("-".repeat(width))],
+                spans: vec![Span::colored("-".repeat(width), colors.own("separator"))],
             })
         }
-        FetchField::Os => keyed("OS", &info.os),
-        FetchField::Host => keyed("Host", &info.host),
-        FetchField::Kernel => keyed("Kernel", &info.kernel),
-        FetchField::Uptime => keyed("Uptime", &info.uptime),
-        FetchField::Packages => keyed("Packages", &info.packages),
-        FetchField::Terminal => keyed("Terminal", &info.terminal),
-        FetchField::Cpu => keyed("CPU", &info.cpu),
-        FetchField::Gpu => keyed("GPU", &info.gpu),
+        FetchField::Os => keyed("OS", "os", &info.os),
+        FetchField::Host => keyed("Host", "host", &info.host),
+        FetchField::Kernel => keyed("Kernel", "kernel", &info.kernel),
+        FetchField::Uptime => keyed("Uptime", "uptime", &info.uptime),
+        FetchField::Packages => keyed("Packages", "packages", &info.packages),
+        FetchField::Terminal => keyed("Terminal", "terminal", &info.terminal),
+        FetchField::Cpu => keyed("CPU", "cpu", &info.cpu),
+        FetchField::Gpu => keyed("GPU", "gpu", &info.gpu),
         FetchField::Memory => {
             let memory = info.memory?;
             let percent = memory.percent();
             Some(Line {
                 spans: vec![
-                    Span::key("Memory", colors.key),
+                    Span::key("Memory", colors.label("memory")),
                     Span::plain(format!(
                         " {:.2} GiB / {:.2} GiB (",
                         memory.used_gib(),
@@ -246,7 +264,7 @@ fn row(field: FetchField, info: &SystemInfo, colors: &Colors) -> Option<Line> {
             let percent = battery.percent;
             Some(Line {
                 spans: vec![
-                    Span::key("Battery", colors.key),
+                    Span::key("Battery", colors.label("battery")),
                     Span::plain(" "),
                     Span::colored(format!("{percent}%"), colors.level(battery_level(percent))),
                     Span::plain(format!(" [{}]", strip(&battery.state))),
@@ -481,6 +499,34 @@ mod tests {
         };
         let lines = render(&fetch, &info(), &theme);
         assert_eq!(span(&lines[1], "OS").color, Some(accent));
+    }
+
+    #[test]
+    fn each_part_takes_its_own_color_over_the_key_color() {
+        let theme = theme();
+        let mut fetch = config(
+            "x",
+            &[
+                FetchField::Title,
+                FetchField::Separator,
+                FetchField::Os,
+                FetchField::Cpu,
+            ],
+        );
+        fetch.key_color = "#ff8800".into();
+        fetch.colors.hostname = "#cba6f7".into();
+        fetch.colors.at = "#010203".into();
+        fetch.colors.separator = "red".into();
+        fetch.colors.os = "#89b4fa".into();
+        let lines = render(&fetch, &info(), &theme);
+        let orange = Some(Rgb(0xff, 0x88, 0));
+        assert_eq!(span(&lines[0], "fuyu").color, orange);
+        assert_eq!(span(&lines[0], "@").color, Some(Rgb(1, 2, 3)));
+        assert_eq!(span(&lines[0], "moon").color, Some(Rgb(0xcb, 0xa6, 0xf7)));
+        assert!(span(&lines[0], "moon").bold);
+        assert_eq!(span(&lines[1], "---------").color, Some(theme.palette.red));
+        assert_eq!(span(&lines[2], "OS").color, Some(Rgb(0x89, 0xb4, 0xfa)));
+        assert_eq!(span(&lines[3], "CPU").color, orange);
     }
 
     #[test]

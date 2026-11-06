@@ -27,6 +27,21 @@ command $__perilune_peri init fish | source
 
 test "$__perilune_transient" = 1; and set -g fish_transient_prompt 1
 
+function __perilune_appearance
+    if test "$fish_terminal_color_theme" = light
+        echo light
+    else
+        echo dark
+    end
+end
+
+# The summary opens the session, ahead of any warnings. fish's own welcome is left out
+# unless you set a greeting of your own.
+if test "$__perilune_fetch" = 1
+    command $__perilune_peri fetch --appearance (__perilune_appearance)
+end
+set -q fish_greeting; or set -g fish_greeting ''
+
 command $__perilune_peri doctor --brief
 
 # A PATH entry that is a file can never hold a command, yet it makes fish report every
@@ -37,14 +52,6 @@ for dir in $PATH
     set -a __perilune_path $dir
 end
 set -gx PATH $__perilune_path
-
-function __perilune_appearance
-    if test "$fish_terminal_color_theme" = light
-        echo light
-    else
-        echo dark
-    end
-end
 
 function fish_prompt
     set -l last_status $status
@@ -218,8 +225,4 @@ end
 
 function with-secret --description 'Run a command with a keychain secret in its environment'
     command $__perilune_peri with-secret $argv
-end
-
-if test "$__perilune_fetch" = 1
-    command $__perilune_peri fetch --appearance (__perilune_appearance)
 end

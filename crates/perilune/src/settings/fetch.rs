@@ -41,9 +41,11 @@ const SWATCH: f32 = 14.0;
 pub struct FetchPage {
     art: text_editor::Content,
     issues: Vec<String>,
-    info: Option<SystemInfo>,
+    pub(super) info: Option<SystemInfo>,
     reading: bool,
     row: Option<usize>,
+    /// The title part or label being coloured; none colours every label at once.
+    pub(super) label: Option<&'static str>,
 }
 
 impl FetchPage {
@@ -54,6 +56,7 @@ impl FetchPage {
             info: None,
             reading: false,
             row: None,
+            label: None,
         };
         page.check();
         page
@@ -95,6 +98,7 @@ pub enum FetchMessage {
     Save,
     Clear,
     Row(Option<usize>),
+    Label(Option<&'static str>),
     Info(Box<SystemInfo>),
 }
 
@@ -112,6 +116,10 @@ impl App {
             }
             FetchMessage::Row(row) => {
                 page.row = row;
+                Task::none()
+            }
+            FetchMessage::Label(label) => {
+                page.label = label;
                 Task::none()
             }
             FetchMessage::Info(info) => {
@@ -154,11 +162,11 @@ pub fn gather(cache_dir: std::path::PathBuf) -> Task<Message> {
     })
 }
 
-fn fetch(message: FetchMessage) -> Message {
+pub(super) fn fetch(message: FetchMessage) -> Message {
     Message::Settings(SettingsMessage::Fetch(message))
 }
 
-fn set(field: Field, value: Value) -> Message {
+pub(super) fn set(field: Field, value: Value) -> Message {
     Message::Settings(SettingsMessage::Set(field, value))
 }
 
@@ -184,7 +192,10 @@ pub fn page<'a>(
         ),
         controls.section("Art", art_editor(app, page)),
         controls.section("Row colours", row_colours(app, config, page, &lines)),
-        controls.section("Labels", vec![label_colour(app, config)]),
+        controls.section(
+            "Title and labels",
+            super::fetch_labels::rows(app, config, page),
+        ),
         controls.section("Rows", field_rows(config)),
         controls.section(
             "Spacing",
@@ -309,7 +320,7 @@ fn colour_of(config: &FetchConfig, index: usize) -> Option<String> {
         .cloned()
 }
 
-fn to_colour(app: &App, name: Option<&str>) -> Color {
+pub(super) fn to_colour(app: &App, name: Option<&str>) -> Color {
     let fallback = app.theme.roles.accent.color;
     let color = name
         .and_then(|name| name.parse::<ColorRef>().ok())
@@ -421,7 +432,7 @@ fn choices(app: &App) -> Vec<(String, Color)> {
     theme.chain(mocha).collect()
 }
 
-fn swatches<'a>(app: &App, pick: &dyn Fn(String) -> Message) -> Element<'a, Message> {
+pub(super) fn swatches<'a>(app: &App, pick: &dyn Fn(String) -> Message) -> Element<'a, Message> {
     let border = to_iced(mix(app.palette.background, app.palette.foreground, 0.25));
     let mut first = Row::new().spacing(3);
     let mut second = Row::new().spacing(3);
@@ -445,37 +456,6 @@ fn swatches<'a>(app: &App, pick: &dyn Fn(String) -> Message) -> Element<'a, Mess
         }
     }
     column![first, second].spacing(4).into()
-}
-
-fn label_colour<'a>(app: &App, config: &FetchConfig) -> Element<'a, Message> {
-    let current = to_colour(
-        app,
-        (!config.key_color.is_empty()).then_some(config.key_color.as_str()),
-    );
-    let sample = text("OS  CPU  Memory")
-        .size(12)
-        .font(Font {
-            weight: font::Weight::Bold,
-            ..Font::MONOSPACE
-        })
-        .color(current);
-    let pick = |name: String| set(Field::FetchKeyColor, Value::Text(name));
-    column![
-        row![
-            text("Title and labels").size(13).width(Fill),
-            sample,
-            button(text("Accent").size(11))
-                .padding([2, 7])
-                .style(button::secondary)
-                .on_press(set(Field::FetchKeyColor, Value::Remove)),
-        ]
-        .spacing(10)
-        .align_y(iced::Center),
-        swatches(app, &pick),
-        text("Any #rrggbb or colour name also works as fetch.key_color in config.toml.").size(11),
-    ]
-    .spacing(6)
-    .into()
 }
 
 fn field_name(field: FetchField) -> String {
