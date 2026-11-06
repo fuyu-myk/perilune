@@ -13,3 +13,119 @@ if set -q PERILUNE_XDG_DATA_DIRS
     end
     set -e PERILUNE_XDG_DATA_DIRS
 end
+
+if set -q PERILUNE_BIN; and test -x "$PERILUNE_BIN"
+    set -g __perilune_peri $PERILUNE_BIN
+else if command -sq peri
+    set -g __perilune_peri (command -s peri)
+else
+    return
+end
+
+# Settings derived from config.toml: fixed variable names and validated key chords only.
+command $__perilune_peri init fish | source
+
+test "$__perilune_transient" = 1; and set -g fish_transient_prompt 1
+
+function __perilune_appearance
+    if test "$fish_terminal_color_theme" = light
+        echo light
+    else
+        echo dark
+    end
+end
+
+function fish_prompt
+    set -l last_status $status
+    set -l last_pipestatus $pipestatus
+    set -l duration 0
+    set -q CMD_DURATION; and set duration $CMD_DURATION
+    set -l final
+    contains -- --final-rendering $argv; and set final --final
+    command $__perilune_peri prompt --status $last_status --pipestatus "$last_pipestatus" \
+        --duration $duration --jobs (count (jobs -p)) --columns $COLUMNS \
+        --appearance (__perilune_appearance) $final
+end
+
+function fish_right_prompt
+    test "$__perilune_layout" = single-line; or return
+    contains -- --final-rendering $argv; and return
+    set -l last_status $status
+    set -l duration 0
+    set -q CMD_DURATION; and set duration $CMD_DURATION
+    command $__perilune_peri prompt --right --status $last_status --duration $duration \
+        --columns $COLUMNS --appearance (__perilune_appearance)
+end
+
+function fish_mode_prompt
+end
+
+# Slow prompt segments are computed in the background, then the prompt repaints.
+function __perilune_refresh_prompt --on-event fish_prompt
+    command $__perilune_peri prompt --refresh --notify $fish_pid &>/dev/null &
+    disown 2>/dev/null
+end
+
+function __perilune_repaint --on-signal SIGUSR1
+    commandline -f repaint
+end
+
+# Variables such as SSH_AUTH_SOCK are refreshed whenever a new client attaches.
+set -g __perilune_env_mtime 0
+function __perilune_refresh_env --on-event fish_prompt
+    set -q PERILUNE_ENV_FILE; or return
+    test -f "$PERILUNE_ENV_FILE"; or return
+    set -l mtime (path mtime -- $PERILUNE_ENV_FILE)
+    test "$mtime" = "$__perilune_env_mtime"; and return
+    set -g __perilune_env_mtime $mtime
+    for pair in (string split0 <$PERILUNE_ENV_FILE)
+        set -l parts (string split -m 1 = -- $pair)
+        test (count $parts) -eq 2; or continue
+        contains -- $parts[1] SSH_AUTH_SOCK SSH_CONNECTION SSH_CLIENT SSH_TTY DISPLAY \
+            WAYLAND_DISPLAY COLORTERM TERM_PROGRAM TERM_PROGRAM_VERSION; or continue
+        set -gx $parts[1] $parts[2]
+    end
+end
+
+# Frecent directories for `z` and Alt-C.
+function __perilune_track_directory --on-variable PWD
+    command $__perilune_peri dir add -- $PWD &>/dev/null &
+    disown 2>/dev/null
+end
+
+function z --description 'Jump to a frecent directory'
+    set -l target (command $__perilune_peri z $argv)
+    and cd -- $target
+end
+
+function __perilune_files_widget
+    set -l token (commandline -t)
+    set -l choice (command $__perilune_peri pick files --query "$token")
+    and commandline -t -- (string escape -- $choice)
+    commandline -f repaint
+end
+
+function __perilune_dirs_widget
+    set -l choice (command $__perilune_peri pick dirs)
+    and cd -- $choice
+    commandline -f repaint
+end
+
+function __perilune_history_widget
+    set -l choice (command $__perilune_peri pick history --query (commandline | string collect))
+    and commandline -r -- $choice
+    commandline -f repaint
+end
+
+function fish_command_not_found
+    __fish_default_command_not_found_handler $argv
+    command $__perilune_peri suggest -- $argv[1] (functions --all --names) 2>/dev/null
+end
+
+function session --description 'Manage Perilune sessions' --wraps peri
+    command $__perilune_peri $argv
+end
+
+function last-output --description 'Print the output of the last command'
+    command $__perilune_peri last-output
+end

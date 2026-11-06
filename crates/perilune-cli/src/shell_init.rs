@@ -1,0 +1,111 @@
+//! `peri init fish`: the settings the fish plugin reads, generated from config.toml.
+//!
+//! Only fixed function names and validated key chords are emitted, so nothing from
+//! the config file can inject shell code.
+
+use std::fmt::Write as _;
+use std::process::ExitCode;
+
+use anyhow::{Result, bail};
+use perilune_config::{Chord, Config, Paths, PromptLayout, ShellAction};
+
+pub fn run(paths: &Paths, shell: &str) -> Result<ExitCode> {
+    if shell != "fish" {
+        bail!("only fish is supported for now");
+    }
+    let config = Config::load(paths).unwrap_or_default();
+    print!("{}", fish_init(&config));
+    Ok(ExitCode::SUCCESS)
+}
+
+fn flag(on: bool) -> u8 {
+    u8::from(on)
+}
+
+pub fn fish_init(config: &Config) -> String {
+    let mut out = String::new();
+    let layout = match config.prompt.layout {
+        PromptLayout::TwoLine => "two-line",
+        PromptLayout::SingleLine => "single-line",
+    };
+    let settings = [
+        (
+            "__perilune_transient",
+            flag(config.prompt.transient).to_string(),
+        ),
+        ("__perilune_layout", layout.to_owned()),
+        ("__perilune_safety", flag(config.safety.enabled).to_string()),
+        ("__perilune_trash", flag(config.safety.trash).to_string()),
+        (
+            "__perilune_history",
+            flag(config.history.enabled).to_string(),
+        ),
+    ];
+    for (name, value) in settings {
+        out.push_str(&format!("set -g {name} {value}\n"));
+    }
+    for (chord, action) in config.keys.shell_bindings() {
+        let function = match action {
+            ShellAction::History => "__perilune_history_widget",
+            ShellAction::Files => "__perilune_files_widget",
+            ShellAction::Directories => "__perilune_dirs_widget",
+            ShellAction::Unbound => continue,
+        };
+        let Some(key) = fish_key(&chord) else {
+            continue;
+        };
+        for mode in ["default", "insert"] {
+            if writeln!(out, "bind -M {mode} {key} {function}").is_err() {
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// Fish key notation for a chord; command chords never reach a terminal program.
+fn fish_key(chord: &Chord) -> Option<String> {
+    if chord.modifiers.cmd {
+        return None;
+    }
+    let safe = chord.key.chars().all(|c| c.is_ascii_alphanumeric())
+        || matches!(chord.key.as_str(), "," | "." | "/" | "[" | "]" | "-" | "=");
+    if !safe {
+        return None;
+    }
+    let mut key = String::new();
+    for (on, name) in [
+        (chord.modifiers.ctrl, "ctrl-"),
+        (chord.modifiers.alt, "alt-"),
+        (chord.modifiers.shift, "shift-"),
+    ] {
+        if on {
+            key.push_str(name);
+        }
+    }
+    key.push_str(&chord.key);
+    Some(key)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_bind_the_three_widgets_in_both_modes() {
+        let init = fish_init(&Config::default());
+        assert!(init.contains("bind -M default ctrl-r __perilune_history_widget"));
+        assert!(init.contains("bind -M insert alt-c __perilune_dirs_widget"));
+        assert!(init.contains("set -g __perilune_transient 1"));
+    }
+
+    #[test]
+    fn command_chords_and_odd_keys_are_skipped() {
+        assert_eq!(fish_key(&"cmd-r".parse().unwrap()), None);
+        assert_eq!(fish_key(&"ctrl-;".parse().unwrap()), None);
+        assert_eq!(
+            fish_key(&"ctrl-alt-x".parse().unwrap()).as_deref(),
+            Some("ctrl-alt-x")
+        );
+    }
+}

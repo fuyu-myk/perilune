@@ -2804,8 +2804,13 @@ dependencies = [
  "crossterm",
  "perilune-client",
  "perilune-config",
+ "perilune-fuzzy",
+ "perilune-prompt",
  "perilune-proto",
+ "perilune-safety",
+ "rustix 1.1.6",
  "signal-hook 0.4.6",
+ "tempfile",
 ]
 
 [[package]]

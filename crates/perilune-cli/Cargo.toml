@@ -15,10 +15,17 @@ path = "src/main.rs"
 perilune-proto.workspace = true
 perilune-config.workspace = true
 perilune-client.workspace = true
+perilune-prompt.workspace = true
+perilune-fuzzy.workspace = true
+perilune-safety.workspace = true
+rustix.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 crossterm.workspace = true
 signal-hook = "0.4"
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true

@@ -22,9 +22,19 @@ const RESET_TERMINAL: &str = concat!(
 );
 
 pub fn attach(paths: &Paths, target: Option<&str>, scrollback: bool) -> Result<ExitCode> {
-    match target {
-        Some(target) => attach_id(paths, resolve(paths, target)?.id, scrollback),
-        None => sessions::new(paths, None, None, false, Vec::new()),
+    if let Some(target) = target {
+        return attach_id(paths, resolve(paths, target)?.id, scrollback);
+    }
+    let others_running = perilune_client::live_sessions(paths)?
+        .iter()
+        .any(|info| Some(info.id) != current_session());
+    if !others_running || !io::stdin().is_terminal() {
+        return sessions::new(paths, None, None, false, Vec::new());
+    }
+    match crate::pick::pick_session(paths)?.as_deref() {
+        None => Ok(ExitCode::from(1)),
+        Some(crate::pick::NEW_SESSION) => sessions::new(paths, None, None, false, Vec::new()),
+        Some(id) => attach_id(paths, resolve(paths, id)?.id, scrollback),
     }
 }
 

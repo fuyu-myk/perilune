@@ -1,7 +1,14 @@
 //! `peri`: reach Perilune sessions from any terminal, and the helpers the shell plugin calls.
 
 mod attach;
+mod config_cmd;
+mod dirs;
+mod pick;
+mod prompt;
 mod sessions;
+mod shell_init;
+mod suggest;
+mod trust;
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -62,6 +69,27 @@ enum Command {
     Prune,
     /// Print the output of the last finished command in a session.
     LastOutput { target: Option<String> },
+    /// Render the shell prompt (used by the shell plugin).
+    Prompt(prompt::PromptArgs),
+    /// Fuzzy-pick a file, directory or session.
+    #[command(subcommand)]
+    Pick(pick::PickSource),
+    /// Frecent directories.
+    #[command(subcommand)]
+    Dir(dirs::DirCommand),
+    /// Print the most frecent directory matching the keywords.
+    Z { keywords: Vec<String> },
+    /// Suggest commands close to one that was not found.
+    Suggest {
+        command: String,
+        /// Extra names to consider, such as shell functions.
+        extra: Vec<String>,
+    },
+    /// Print the settings the shell plugin loads.
+    Init { shell: String },
+    /// Inspect the configuration.
+    #[command(subcommand)]
+    Config(config_cmd::ConfigCommand),
 }
 
 fn main() -> ExitCode {
@@ -95,5 +123,12 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Kill { target } => sessions::kill(&paths, &target),
         Command::Prune => sessions::prune(&paths),
         Command::LastOutput { target } => sessions::last_output(&paths, target.as_deref()),
+        Command::Prompt(args) => prompt::run(&paths, args),
+        Command::Pick(source) => pick::run(&paths, source),
+        Command::Dir(command) => dirs::run(&paths, command),
+        Command::Z { keywords } => dirs::run(&paths, dirs::DirCommand::Query { keywords }),
+        Command::Suggest { command, extra } => suggest::run(&command, &extra),
+        Command::Init { shell } => shell_init::run(&paths, &shell),
+        Command::Config(command) => config_cmd::run(&paths, command),
     }
 }

@@ -62,6 +62,20 @@ impl Source {
         }
     }
 
+    /// Runs this source and then `next`, feeding one picker.
+    pub fn then(self, next: Source) -> Source {
+        let kind = if self.kind == SourceKind::Paths || next.kind == SourceKind::Paths {
+            SourceKind::Paths
+        } else {
+            SourceKind::Lines
+        };
+        let produce: Produce = Box::new(move |sink: Sink| {
+            (self.produce)(sink.clone())?;
+            (next.produce)(sink)
+        });
+        Source { produce, kind }
+    }
+
     pub(crate) fn kind(&self) -> SourceKind {
         self.kind
     }
@@ -246,5 +260,16 @@ mod tests {
         assert_eq!(matcher.get(1).unwrap().value, "1");
         drop(matcher);
         assert_eq!(sink.push(Item::new("c", "3")), Err(Closed));
+    }
+
+    #[test]
+    fn chained_sources_feed_one_picker_in_order() {
+        let mut matcher = Matcher::new(SourceKind::Lines, None);
+        let first = lines(vec![Item::new("first", "1")]);
+        let second = lines(vec![Item::new("second", "2")]);
+        first.then(second).run(matcher.sink());
+        settle(&mut matcher);
+        assert_eq!(matcher.get(0).unwrap().value, "1");
+        assert_eq!(matcher.get(1).unwrap().value, "2");
     }
 }
