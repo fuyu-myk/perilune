@@ -86,7 +86,7 @@ format = "$host$directory$git$project-info.project$trust$status"
 
 ## Configuration
 
-Settings live in `~/.config/perilune/config.toml` (or `$XDG_CONFIG_HOME`, or `$PERILUNE_CONFIG`). Every key is optional, unknown keys are errors that point at their line, and `peri config schema` prints a JSON Schema for editor completion.
+Settings live in `~/.config/perilune/config.toml` (or `$XDG_CONFIG_HOME`, or `$PERILUNE_CONFIG`). Every key is optional, unknown keys are errors that point at their line, and `peri config schema` prints a JSON Schema for editor completion. `peri config init` writes every setting at its default as a starting point, and `peri history import zsh` (or `fish`, `bash`) brings your old history along, minus anything that looks like a secret.
 
 ```toml
 [app]
