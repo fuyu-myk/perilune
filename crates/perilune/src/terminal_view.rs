@@ -63,28 +63,56 @@ struct ViewState {
     pressed: Option<PointerButton>,
     last_press: Option<(Instant, usize, usize)>,
     clicks: u8,
-    last_cell: Option<(usize, usize)>,
+    last_cell: Option<PointerCell>,
     modifiers: keyboard::Modifiers,
     preedit: Option<Preedit>,
 }
 
+/// The cell under the pointer, and which half of it the pointer is on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PointerCell {
+    row: usize,
+    column: usize,
+    right_half: bool,
+}
+
+impl PointerCell {
+    /// Whether moving here from `self` is news. Selections follow the half of a cell the
+    /// pointer is on, so a drag hears it cross the middle; hovering only needs the cell.
+    fn changed(self, to: PointerCell, dragging: bool) -> bool {
+        (self.row, self.column) != (to.row, to.column)
+            || (dragging && self.right_half != to.right_half)
+    }
+}
+
+fn grid_size(bounds: Size, cell: Size, padding: f32) -> (u16, u16) {
+    let usable = |extent: f32, cell: f32| ((extent - 2.0 * padding) / cell).floor().max(1.0) as u16;
+    (
+        usable(bounds.width, cell.width).max(2),
+        usable(bounds.height, cell.height),
+    )
+}
+
+/// Positions in the padding belong to the nearest cell's nearer half.
+fn pointer_cell(bounds: Rectangle, position: Point, cell: Size, padding: f32) -> PointerCell {
+    let (columns, rows) = grid_size(bounds.size(), cell, padding);
+    let x = (position.x - bounds.x - padding).max(0.0) / cell.width;
+    let y = (position.y - bounds.y - padding).max(0.0) / cell.height;
+    let column = x.floor() as usize;
+    PointerCell {
+        row: (y.floor() as usize).min(usize::from(rows) - 1),
+        column: column.min(usize::from(columns) - 1),
+        right_half: column >= usize::from(columns) || x.fract() > 0.5,
+    }
+}
+
 impl TerminalView<'_> {
     fn grid_size(&self, bounds: Rectangle) -> (u16, u16) {
-        let usable =
-            |extent: f32, cell: f32| ((extent - 2.0 * self.padding) / cell).floor().max(1.0) as u16;
-        (
-            usable(bounds.width, self.cell.width).max(2),
-            usable(bounds.height, self.cell.height),
-        )
+        grid_size(bounds.size(), self.cell, self.padding)
     }
 
-    fn cell_at(&self, bounds: Rectangle, position: Point) -> (usize, usize, bool) {
-        let (columns, rows) = self.grid_size(bounds);
-        let x = (position.x - bounds.x - self.padding).max(0.0) / self.cell.width;
-        let y = (position.y - bounds.y - self.padding).max(0.0) / self.cell.height;
-        let column = (x.floor() as usize).min(usize::from(columns) - 1);
-        let row = (y.floor() as usize).min(usize::from(rows) - 1);
-        (row, column, x.fract() > 0.5)
+    fn cell_at(&self, bounds: Rectangle, position: Point) -> PointerCell {
+        pointer_cell(bounds, position, self.cell, self.padding)
     }
 
     fn pointer(
@@ -94,7 +122,11 @@ impl TerminalView<'_> {
         position: Point,
         kind: PointerKind,
     ) -> Message {
-        let (row, column, right_half) = self.cell_at(bounds, position);
+        let PointerCell {
+            row,
+            column,
+            right_half,
+        } = self.cell_at(bounds, position);
         Message::Pointer(
             self.pane.id,
             Pointer {
@@ -211,15 +243,15 @@ impl Widget<Message, iced::Theme, iced::Renderer> for TerminalView<'_> {
                 let Some(position) = cursor.position_over(bounds) else {
                     return;
                 };
-                let (row, column, _) = self.cell_at(bounds, position);
+                let cell = self.cell_at(bounds, position);
                 let now = Instant::now();
-                let repeated = state
-                    .last_press
-                    .is_some_and(|(at, r, c)| now - at < MULTI_CLICK && r == row && c == column);
+                let repeated = state.last_press.is_some_and(|(at, row, column)| {
+                    now - at < MULTI_CLICK && (row, column) == (cell.row, cell.column)
+                });
                 state.clicks = if repeated { (state.clicks % 3) + 1 } else { 1 };
-                state.last_press = Some((now, row, column));
+                state.last_press = Some((now, cell.row, cell.column));
                 state.pressed = Some(button);
-                state.last_cell = Some((row, column));
+                state.last_cell = Some(cell);
                 shell.publish(self.pointer(state, bounds, position, PointerKind::Press(button)));
                 shell.capture_event();
             }
@@ -247,11 +279,15 @@ impl Widget<Message, iced::Theme, iced::Renderer> for TerminalView<'_> {
                     }
                     return;
                 }
-                let (row, column, _) = self.cell_at(bounds, *position);
-                if state.last_cell == Some((row, column)) {
+                let cell = self.cell_at(bounds, *position);
+                let dragging = state.pressed.is_some();
+                if state
+                    .last_cell
+                    .is_some_and(|last| !last.changed(cell, dragging))
+                {
                     return;
                 }
-                state.last_cell = Some((row, column));
+                state.last_cell = Some(cell);
                 let kind = match state.pressed {
                     Some(button) => PointerKind::Drag(button),
                     None => PointerKind::Move,
@@ -350,5 +386,39 @@ impl Widget<Message, iced::Theme, iced::Renderer> for TerminalView<'_> {
 impl<'a> From<TerminalView<'a>> for Element<'a, Message> {
     fn from(view: TerminalView<'a>) -> Self {
         Element::new(view)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CELL: Size = Size::new(10.0, 20.0);
+    const PADDING: f32 = 8.0;
+
+    fn at(x: f32) -> PointerCell {
+        let bounds = Rectangle::new(Point::ORIGIN, Size::new(400.0, 200.0));
+        pointer_cell(bounds, Point::new(x, 15.0), CELL, PADDING)
+    }
+
+    #[test]
+    fn the_padding_beside_the_grid_is_the_nearer_half_of_the_edge_cell() {
+        let left = at(2.0);
+        assert_eq!((left.column, left.right_half), (0, false));
+        let right = at(400.0 - 2.0);
+        assert_eq!((right.column, right.right_half), (37, true));
+        let right_of_middle = at(PADDING + 7.0);
+        assert_eq!(
+            (right_of_middle.column, right_of_middle.right_half),
+            (0, true)
+        );
+    }
+
+    #[test]
+    fn a_drag_hears_the_pointer_cross_the_middle_of_a_cell() {
+        let (right, left) = (at(PADDING + 7.0), at(2.0));
+        assert!(right.changed(left, true));
+        assert!(!right.changed(left, false));
+        assert!(right.changed(at(PADDING + 15.0), false));
     }
 }
