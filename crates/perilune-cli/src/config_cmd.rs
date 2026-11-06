@@ -30,7 +30,12 @@ pub fn run(paths: &Paths, command: ConfigCommand) -> Result<ExitCode> {
     match command {
         ConfigCommand::Path => println!("{}", paths.config_file.display()),
         ConfigCommand::Check => match Config::load(paths) {
-            Ok(_) => println!("{} is valid", paths.config_file.display()),
+            Ok(config) => {
+                if let Err(err) = perilune_fetch::validate_config(&config.fetch) {
+                    bail!("{}: {err}", paths.config_file.display());
+                }
+                println!("{} is valid", paths.config_file.display());
+            }
             Err(err) => bail!("{err}"),
         },
         ConfigCommand::Schema => println!("{}", Config::json_schema()),

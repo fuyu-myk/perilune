@@ -32,6 +32,33 @@ fn zsh_gets_the_prompt_and_markers_without_editing_user_files() {
 }
 
 #[test]
+fn zsh_prints_the_fetch_summary_once_when_enabled() {
+    let (root, paths) = sandbox();
+    std::fs::write(
+        &paths.config_file,
+        "[fetch]\non_new_session = true\nart = \"fetch-art\"\nfields = [\"kernel\"]\n",
+    )
+    .unwrap();
+    let Some(id) = start_shell(&paths, root.path(), PathBuf::from("/bin/zsh")) else {
+        return;
+    };
+    let mut terminal = VirtualTerminal::attach(&paths, id);
+    let screen = terminal.wait_for("❯");
+    assert_eq!(screen.matches("fetch-art").count(), 1, "{screen}");
+    assert!(
+        screen
+            .lines()
+            .any(|line| line.starts_with("fetch-art    Kernel ")),
+        "{screen}"
+    );
+    assert!(
+        !screen.contains("✘"),
+        "loading the plugin succeeded:\n{screen}"
+    );
+    terminal.type_line("exit");
+}
+
+#[test]
 fn zsh_previews_destructive_commands_before_running_them() {
     let (root, paths) = sandbox();
     let doomed = root.path().join("doomed");

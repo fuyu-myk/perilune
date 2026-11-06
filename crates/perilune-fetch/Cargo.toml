@@ -1,0 +1,23 @@
+[package]
+name = "perilune-fetch"
+description = "A fastfetch-style system summary for Perilune: art beside facts about this machine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+perilune-config.workspace = true
+perilune-safety.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+rustix.workspace = true
+serde_json = "1"
+unicode-width = "0.2"
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

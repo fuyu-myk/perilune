@@ -22,6 +22,7 @@ perilune-safety.workspace = true
 perilune-history.workspace = true
 perilune-trust.workspace = true
 perilune-plugin.workspace = true
+perilune-fetch.workspace = true
 rustix.workspace = true
 anyhow.workspace = true
 clap.workspace = true

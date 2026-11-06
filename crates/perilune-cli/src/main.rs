@@ -5,6 +5,7 @@ mod check;
 mod config_cmd;
 mod dirs;
 mod doctor;
+mod fetch;
 mod history;
 mod import;
 mod pick;
@@ -101,6 +102,8 @@ enum Command {
     /// Inspect the configuration.
     #[command(subcommand)]
     Config(config_cmd::ConfigCommand),
+    /// Print a summary of this machine beside the art from [fetch] in config.toml.
+    Fetch(fetch::FetchArgs),
     /// Check permissions, config, PATH and the terminal in one report.
     Doctor {
         /// Only check PATH, as the shell does at startup.
@@ -192,6 +195,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Command::Config(command) => config_cmd::run(&paths, command),
+        Command::Fetch(args) => fetch::run(&paths, args),
         Command::Doctor {
             path_only,
             quiet,

@@ -3500,6 +3500,7 @@ dependencies = [
  "keyring",
  "perilune-client",
  "perilune-config",
+ "perilune-fetch",
  "perilune-fuzzy",
  "perilune-history",
  "perilune-plugin",
@@ -3537,6 +3538,20 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "toml",
+]
+
+[[package]]
+name = "perilune-fetch"
+version = "0.1.0"
+dependencies = [
+ "perilune-config",
+ "perilune-safety",
+ "rustix 1.1.6",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "unicode-width",
 ]
 
 [[package]]

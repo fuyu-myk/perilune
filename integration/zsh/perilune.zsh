@@ -193,3 +193,6 @@ __perilune_apply_env
 session() { "$__perilune_peri" "$@" }
 with-secret() { "$__perilune_peri" with-secret "$@" }
 "$__perilune_peri" doctor --brief
+if (( __perilune_fetch )); then
+    "$__perilune_peri" fetch
+fi

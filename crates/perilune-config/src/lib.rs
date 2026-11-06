@@ -46,6 +46,7 @@ pub struct Config {
     pub clipboard: ClipboardConfig,
     pub trust: TrustConfig,
     pub plugins: PluginsConfig,
+    pub fetch: FetchConfig,
 }
 
 impl Config {
@@ -92,6 +93,10 @@ impl Config {
         }
         if let Err(err) = self.session.detach_key.parse::<Chord>() {
             return problem(format!("session.detach_key: {err}"));
+        }
+        // The art itself is checked by perilune-fetch, which depends on this crate.
+        if let Err(message) = self.fetch.check() {
+            return problem(message);
         }
         Ok(())
     }
@@ -306,9 +311,75 @@ mod tests {
             "clipboard",
             "trust",
             "plugins",
+            "fetch",
         ] {
             assert!(schema.contains(&format!("\"{section}\"")), "{section}");
         }
+    }
+
+    #[test]
+    fn fetch_settings_parse() {
+        let config = parse(concat!(
+            "[fetch]\n",
+            "on_new_session = true\n",
+            "art = '''\n /\\\n/__\\\n'''\n",
+            "art_colors = [\"#ff8800\", \"bright-blue\"]\n",
+            "key_color = \"magenta\"\n",
+            "fields = [\"title\", \"separator\", \"os\", \"memory\", \"colors\"]\n",
+            "gap = 2\n",
+        ))
+        .unwrap();
+        assert!(config.fetch.on_new_session);
+        assert_eq!(config.fetch.art, " /\\\n/__\\\n");
+        assert_eq!(config.fetch.art_colors, ["#ff8800", "bright-blue"]);
+        assert_eq!(config.fetch.key_color, "magenta");
+        assert_eq!(
+            config.fetch.fields,
+            [
+                FetchField::Title,
+                FetchField::Separator,
+                FetchField::Os,
+                FetchField::Memory,
+                FetchField::Colors
+            ]
+        );
+        assert_eq!(config.fetch.gap, 2);
+    }
+
+    #[test]
+    fn fetch_defaults_list_every_field_and_stay_quiet() {
+        let fetch = FetchConfig::default();
+        assert!(!fetch.on_new_session);
+        assert!(fetch.art.is_empty());
+        assert_eq!(fetch.gap, 4);
+        assert_eq!(fetch.fields.len(), 14);
+        assert_eq!(fetch.fields.first(), Some(&FetchField::Title));
+        assert_eq!(fetch.fields.last(), Some(&FetchField::Colors));
+    }
+
+    #[test]
+    fn fetch_colors_and_fields_are_validated() {
+        let err = parse("[fetch]\nart_colors = [\"blue\", \"#12345\"]\n").unwrap_err();
+        assert!(
+            err.message.starts_with("fetch.art_colors[1]: "),
+            "{}",
+            err.message
+        );
+        let err = parse("[fetch]\nkey_color = \"teal\"\n").unwrap_err();
+        assert!(
+            err.message.starts_with("fetch.key_color: "),
+            "{}",
+            err.message
+        );
+        assert!(parse("[fetch]\nkey_color = \"\"\n").is_ok());
+        let err = parse("[fetch]\nfields = [\"os\", \"weather\"]\n").unwrap_err();
+        assert_eq!(err.line, Some((2, 17)), "{err}");
+        assert!(parse("[fetch]\nlogo = \"x\"\n").is_err());
+        assert!(parse("[fetch]\ngap = 40\n").is_ok());
+        assert_eq!(
+            parse("[fetch]\ngap = 41\n").unwrap_err().message,
+            "fetch.gap must be at most 40, got 41"
+        );
     }
 
     #[test]
