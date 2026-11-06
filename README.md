@@ -1,0 +1,129 @@
+# Perilune
+
+A native terminal for macOS and Linux whose panes are persistent sessions. Close a pane, a tab or the whole app and the work inside keeps running; open Perilune again and every pane reattaches where you left it. Type `exit` to end a session for good.
+
+- **Sessions that outlive windows.** Each session is its own small host process that owns one PTY. Closing detaches; `peri` reaches the same sessions from any other terminal or over SSH.
+- **Tabs and splits drawn natively**, on a GPU grid renderer with font fallback, emoji, wide characters, selection, scrollback search and clickable links.
+- **A fast prompt that never blocks typing.** Directory, git, exit status, duration, clock and user@host over SSH on a two-line layout; slow git status is computed in the background and repaints in place.
+- **Safety by default.** Destructive commands are previewed before they run, risky pastes need confirmation, secrets stay out of history, untrusted repositories and project files never run code, and programs cannot read your clipboard.
+- **One declarative config** for the app, prompt, theme and keys, with a settings screen that edits the same file, hot reload, eight built-in themes and sandboxed WASM plugins.
+
+## Build
+
+Perilune needs Rust 1.90 or newer. Fish 4.1 or newer is the default shell and zsh is supported too; any other shell works without the prompt and safety features.
+
+```bash
+cargo build --release
+```
+
+This builds three binaries in `target/release`: `perilune` (the app), `peri` (the CLI) and `perilune-host` (started by the other two, never by hand). Keep them in the same directory. On macOS, `scripts/bundle-macos.sh` assembles `Perilune.app`.
+
+## Sessions
+
+| Command | What it does |
+| --- | --- |
+| `peri` | Attach, offering a picker when sessions are running, or start a new one |
+| `peri new [--name NAME] [-d]` | Start a session, attached or in the background |
+| `peri attach TARGET` | Attach by id, name or id prefix; the previous client is told |
+| `peri list` | Running sessions, their state, directory and current job |
+| `peri rename TARGET NAME`, `peri kill TARGET`, `peri prune` | Manage sessions and clean up after crashes |
+
+Inside `peri attach`, Ctrl-\ detaches. Reattaching from a new SSH connection refreshes `SSH_AUTH_SOCK`, `DISPLAY` and similar variables in the running shell.
+
+## In the app
+
+| Shortcut | Action |
+| --- | --- |
+| Cmd-T, Cmd-N | New tab, new window |
+| Cmd-D, Cmd-Shift-D | Split right, split down |
+| Cmd-W, Cmd-Shift-W | Close pane, close tab (both detach) |
+| Cmd-Option-Arrows | Move between panes |
+| Cmd-Shift-Enter | Zoom the focused pane |
+| Cmd-Shift-P | Command palette: actions, tabs, sessions and directories |
+| Cmd-Shift-S | Attach a detached session |
+| Cmd-F, Cmd-Up, Cmd-Down | Search scrollback, jump between prompts |
+| Cmd-Shift-C | Copy the last command's output |
+| Cmd-, | Settings |
+
+Every shortcut can be changed under `[keys.app]`; `peri config keys` lists them all and where each came from.
+
+## Shell integration
+
+Fish and zsh sessions load Perilune's plugin automatically, without touching your shell config. It adds the prompt, Ctrl-R history, Ctrl-T files and Alt-C directories pickers, `z` for frecent directories, destructive-command previews on Enter, history with secret filtering, typo suggestions (fish) and these commands:
+
+| Command | What it does |
+| --- | --- |
+| `trust allow`, `trust deny`, `trust status` | Review and approve a directory's `.perilune.toml`, or a repository for full git status |
+| `with-secret NAME command` | Run one command with a keychain secret exported; store it first with `peri secret set NAME` |
+| `forget-last` | Remove the previous command from history |
+| `last-output` | Print the previous command's output |
+| `session ...` | Any `peri` command, for example `session list` |
+
+A trusted `.perilune.toml` can set environment variables for its directory; they are restored when you leave:
+
+```toml
+[env]
+RUST_LOG = "debug"
+```
+
+## Plugins
+
+Plugins are WASM components that add prompt segments and commands. Each one declares the capabilities it needs and runs with nothing else: no network, no ambient environment, read-only access to approved directories, and strict time and memory limits.
+
+```bash
+peri plugin install plugins/project-info    # shows the capabilities and asks first
+peri plugin list
+```
+
+Use a plugin segment in the prompt as `$plugin.segment`:
+
+```toml
+[prompt]
+format = "$host$directory$git$project-info.project$trust$status"
+```
+
+`plugins/project-info` is a small reference plugin that shows the project name and version from `Cargo.toml` or `package.json`.
+
+## Configuration
+
+Settings live in `~/.config/perilune/config.toml` (or `$XDG_CONFIG_HOME`, or `$PERILUNE_CONFIG`). Every key is optional, unknown keys are errors that point at their line, and `peri config schema` prints a JSON Schema for editor completion.
+
+```toml
+[app]
+font_family = "JetBrains Mono"
+font_size = 14
+close = "detach"            # or "end"
+
+[theme]
+mode = "system"             # system, dark or light
+dark = "tokyo-night"
+light = "catppuccin-latte"
+
+[prompt]
+layout = "two-line"
+format = "$host$directory$git$trust$status"
+right_format = "$duration$time"
+
+[safety.rules]
+rm = "confirm"              # off, warn or confirm
+git_force_push = "warn"
+
+[keys.app]
+"cmd-e" = "split-right"
+```
+
+Built-in themes are `perilune-dark`, `perilune-light`, `catppuccin-mocha`, `catppuccin-latte`, `tokyo-night`, `gruvbox-dark`, `solarized-dark` and `solarized-light`. A file in `~/.config/perilune/themes/NAME.toml` adds or overrides one; `peri config theme-schema` describes the format.
+
+## Security
+
+See [SECURITY.md](SECURITY.md) for the threat model. `peri doctor` checks directory permissions, config validity, PATH hygiene and the terminal in one report.
+
+## Development
+
+```bash
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+cargo run -p perilune-render --example render_png -- grid.png
+```
+
+The fish integration tests drive a real fish through a session and need `cargo build -p perilune-cli` first so `peri` sits next to the host binary.

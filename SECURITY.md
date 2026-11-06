@@ -1,0 +1,34 @@
+# Threat model
+
+Perilune's rule is that nothing you did not type and did not approve runs code: not a repository, a paste, a directory, a plugin or a program's escape sequences. Every interactive check stays out of scripts, so automation is never blocked by a prompt.
+
+## Assets
+
+- Running sessions and everything they can reach as your user.
+- Your clipboard, keychain secrets and command history.
+- The integrity of what the terminal shows you.
+
+## Trust boundaries and defenses
+
+| Boundary | Threat | Defense |
+| --- | --- | --- |
+| Session sockets | Another local user, or a stale socket, attaches to a session | Sockets live in a directory that must be yours with mode 0700 (Perilune refuses to start otherwise, like ssh with loose keys); each socket is 0600; every accepted connection's peer uid is checked; frames are size-limited and versioned; no message grants more than typing at the keyboard |
+| Programs in the terminal | Escape sequences read the clipboard, inject input or spoof titles | Clipboard reads are never allowed; OSC 52 writes need approval per session; titles are stripped of control and bidirectional characters and length-limited; links open only as http, https or file, only with Cmd-click |
+| Pastes | Hidden characters or extra lines run commands you did not see | Bracketed paste whose payload cannot end the bracket early; multi-line pastes and pastes with control, zero-width or bidirectional characters need confirmation and are shown with those characters made visible; a download piped into a shell is flagged |
+| Commands you type | `rm -rf` of the wrong thing, force pushes, `curl \| sh` | Rules match the parsed and expanded command, not a regex over text; previews show targets, file counts, sizes and flags in plain words; `/`, your home and mount roots require typing the target; each rule is off, warn or confirm |
+| Repositories | A cloned repo runs code through git config (fsmonitor, hooks, filters) when the prompt reads status | Untrusted repositories only have HEAD read directly from disk; full status runs `git` by absolute path with fsmonitor, hooks and external diff disabled, only after `peri trust allow` or under a configured trusted root, never for repositories owned by another user, with a timeout |
+| Project files | A directory's `.perilune.toml` sets environment variables such as `PATH` | Project config loads only after `peri trust allow`, is pinned to a content hash so any edit needs re-approval with a diff, and may not set loader or search-path variables |
+| History | Secrets typed on a command line are saved | Commands that look like keys, tokens, passwords or private keys are kept out of both fish's history and Perilune's store, with a one-line notice; `with-secret` passes keychain values without typing them |
+| Plugins | A plugin reads files, runs programs or hangs the shell | WASM components with no ambient access: only approved preopened directories (read-only), allowlisted environment variables and programs (run without a shell), no network; per-call fuel, time and memory limits; approvals are pinned to the component's hash and an upgrade asking for more is shown as a diff |
+| Prompt text | Branch, directory or host names carry escape sequences | Every segment is stripped of control characters and escapes before it is printed |
+| Local files | Another user plants or edits Perilune state | Data, cache and trust files must be owned by you and not writable by others; history and trust are 0600 |
+
+## Out of scope
+
+- An attacker running as your user, or as root. They can already read your sessions' memory.
+- Keeping sessions across reboots; sessions end with the machine and scrollback is never written to disk.
+- Malicious fonts and GPU drivers.
+
+## Reporting
+
+Please report vulnerabilities privately through GitHub security advisories on the repository rather than in public issues.
