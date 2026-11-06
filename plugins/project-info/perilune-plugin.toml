@@ -1,0 +1,7 @@
+name = "project-info"
+version = "0.1.0"
+description = "Shows the name and version of the project in the current directory"
+component = "project_info.wasm"
+
+[capabilities]
+read = ["cwd"]
