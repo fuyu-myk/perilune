@@ -8,6 +8,14 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+perilune-config.workspace = true
+perilune-safety.workspace = true
+thiserror.workspace = true
+regex = "1.13"
+rusqlite = { version = "0.41", features = ["bundled", "fallible_uint", "functions"] }
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true
