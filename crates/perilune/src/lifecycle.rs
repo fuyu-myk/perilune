@@ -173,12 +173,13 @@ impl App {
                 }
             }
             AppEvent::ConfigChanged(Ok(config)) => {
-                self.apply_config(*config);
                 self.notice = None;
+                return self.apply_config(*config);
             }
             AppEvent::ConfigChanged(Err(err)) => {
                 self.notice = Some(format!("Kept the previous settings: {err}"))
             }
+            AppEvent::Menu(id) => return self.on_menu(&id),
         }
         Task::none()
     }
@@ -222,11 +223,36 @@ impl App {
         }
     }
 
+    /// Menu items act on the terminal window last in front, even while settings has focus.
+    fn on_menu(&mut self, id: &str) -> Task<Message> {
+        let Some(action) = crate::menu::action_for(id) else {
+            return Task::none();
+        };
+        let target = self
+            .last_focused
+            .filter(|window| self.windows.contains_key(window))
+            .or_else(|| self.windows.keys().next().copied());
+        match target {
+            Some(window) => self.perform(window, action),
+            None if action == perilune_config::AppAction::Settings => self.open_settings(),
+            None => Task::none(),
+        }
+    }
+
     pub fn on_window_event(&mut self, window: window::Id, event: window::Event) -> Task<Message> {
+        if self.is_settings_window(window) {
+            return match event {
+                window::Event::CloseRequested => self.close_settings(),
+                _ => Task::none(),
+            };
+        }
         match event {
             window::Event::CloseRequested => return self.close_window(window),
             window::Event::Focused | window::Event::Unfocused => {
                 let focused = matches!(event, window::Event::Focused);
+                if focused {
+                    self.last_focused = Some(window);
+                }
                 if let Some(state) = self.windows.get_mut(&window) {
                     state.focused = focused;
                 }

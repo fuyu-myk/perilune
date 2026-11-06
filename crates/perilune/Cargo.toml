@@ -13,6 +13,7 @@ perilune-config = { workspace = true, features = ["watch"] }
 perilune-client.workspace = true
 perilune-term.workspace = true
 perilune-safety.workspace = true
+perilune-macos.workspace = true
 perilune-render = { path = "../perilune-render" }
 iced = { version = "0.14", features = ["wgpu", "tokio", "advanced"] }
 iced_wgpu = "0.14"
@@ -23,6 +24,9 @@ anyhow.workspace = true
 toml_edit = "0.25"
 nucleo-matcher = "0.3"
 percent-encoding = "2.3"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+muda = { version = "0.20", default-features = false }
 
 [dev-dependencies]
 tempfile.workspace = true

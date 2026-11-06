@@ -19,6 +19,7 @@ all = { level = "warn", priority = -1 }
 perilune-proto = { path = "crates/perilune-proto" }
 perilune-config = { path = "crates/perilune-config" }
 perilune-pty = { path = "crates/perilune-pty" }
+perilune-macos = { path = "crates/perilune-macos" }
 perilune-term = { path = "crates/perilune-term" }
 perilune-client = { path = "crates/perilune-client" }
 perilune-safety = { path = "crates/perilune-safety" }

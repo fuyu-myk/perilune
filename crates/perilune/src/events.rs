@@ -48,6 +48,7 @@ pub enum AppEvent {
     AttachedElsewhere(PaneId),
     Disconnected(PaneId),
     ConfigChanged(Result<Box<Config>, String>),
+    Menu(String),
 }
 
 impl fmt::Debug for AppEvent {
@@ -65,6 +66,7 @@ impl fmt::Debug for AppEvent {
             Self::AttachedElsewhere(pane) => write!(f, "AttachedElsewhere({pane})"),
             Self::Disconnected(pane) => write!(f, "Disconnected({pane})"),
             Self::ConfigChanged(result) => write!(f, "ConfigChanged(ok: {})", result.is_ok()),
+            Self::Menu(id) => write!(f, "Menu({id})"),
         }
     }
 }

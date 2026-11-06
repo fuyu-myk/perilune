@@ -9,7 +9,6 @@ use perilune_term::alacritty_terminal::grid::Scroll;
 use crate::app::{App, Message};
 use crate::overlay::Overlay;
 use crate::palette::{PaletteMode, PaletteState};
-use crate::settings::SettingsState;
 use crate::workspace::{WindowState, axis_for_split_down, axis_for_split_right};
 
 impl App {
@@ -126,12 +125,7 @@ impl App {
                 self.overlays.insert(window, Overlay::Palette(state));
                 return crate::palette::focus_input();
             }
-            Settings => {
-                self.overlays.insert(
-                    window,
-                    Overlay::Settings(Box::new(SettingsState::from_config(&self.config))),
-                );
-            }
+            Settings => return self.open_settings(),
             Copy => return self.copy_selection(window),
             Paste => {
                 let Some(pane) = self
@@ -183,8 +177,8 @@ impl App {
             }
             ReloadConfig => match Config::load(&self.paths) {
                 Ok(config) => {
-                    self.apply_config(config);
                     self.notice = Some("Settings reloaded.".into());
+                    return self.apply_config(config);
                 }
                 Err(err) => self.notice = Some(format!("Kept the previous settings: {err}")),
             },

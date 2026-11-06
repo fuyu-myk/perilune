@@ -3,7 +3,7 @@
 use iced::keyboard::key::Named;
 use iced::keyboard::{self, Key, Location, Modifiers};
 use iced::{Task, window};
-use perilune_config::{Chord, OptionAsAlt};
+use perilune_config::{AppAction, Chord, OptionAsAlt};
 use perilune_safety::paste::{analyze_paste, bracketed_payload};
 use perilune_safety::text::reveal_line;
 use perilune_term::alacritty_terminal::grid::{Dimensions, Scroll};
@@ -38,6 +38,9 @@ impl App {
                     self.track_option(location, true);
                     return Task::none();
                 }
+                if self.is_settings_window(window) {
+                    return self.settings_key(&key, modifiers);
+                }
                 if let Some(action) =
                     chord_of(&key, modifiers).and_then(|chord| self.bindings.get(&chord).copied())
                 {
@@ -59,6 +62,22 @@ impl App {
             _ => {}
         }
         Task::none()
+    }
+
+    /// The settings window keeps its keys for its own fields; only closing and quitting
+    /// shortcuts apply there.
+    fn settings_key(&mut self, key: &Key, modifiers: Modifiers) -> Task<Message> {
+        if *key == Key::Named(Named::Escape) {
+            return self.close_settings();
+        }
+        let action = chord_of(key, modifiers).and_then(|chord| self.bindings.get(&chord).copied());
+        match action {
+            Some(AppAction::ClosePane | AppAction::CloseTab | AppAction::Settings) => {
+                self.close_settings()
+            }
+            Some(AppAction::Quit) => self.quit(),
+            _ => Task::none(),
+        }
     }
 
     fn track_option(&mut self, location: Location, held: bool) {

@@ -6,12 +6,14 @@ mod chrome;
 mod colors;
 mod dividers;
 mod events;
+mod glass;
 mod grid;
 mod input;
 mod keys;
 mod layout;
 mod lifecycle;
 mod marks;
+mod menu;
 mod mouse;
 mod notify;
 mod overlay;
@@ -26,6 +28,7 @@ fn main() -> iced::Result {
     iced::daemon(app::boot, app::App::update, app::App::view)
         .title(app::App::title)
         .theme(app::App::theme)
+        .style(app::App::style)
         .subscription(app::App::subscription)
         .antialiasing(false)
         .run()

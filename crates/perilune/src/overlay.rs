@@ -1,5 +1,5 @@
 //! Modal prompts drawn over a window: paste and clipboard confirmations, ending
-//! a busy session, the command palette and settings.
+//! a busy session, the command palette and scrollback search.
 
 use iced::keyboard::Key;
 use iced::keyboard::key::Named;
@@ -10,7 +10,6 @@ use crate::lifecycle::Closing;
 use crate::palette::{PaletteMessage, PaletteState};
 use crate::pane::{ClipboardPermission, PaneId};
 use crate::search::{SearchMessage, SearchState};
-use crate::settings::{SettingsMessage, SettingsState};
 
 pub enum Overlay {
     Paste {
@@ -27,7 +26,6 @@ pub enum Overlay {
         job: String,
     },
     Palette(PaletteState),
-    Settings(Box<SettingsState>),
     Search(SearchState),
 }
 
@@ -36,7 +34,6 @@ pub enum OverlayMessage {
     Confirm,
     Cancel,
     Palette(PaletteMessage),
-    Settings(SettingsMessage),
     Search(SearchMessage),
 }
 
@@ -49,7 +46,6 @@ impl App {
                 Task::none()
             }
             OverlayMessage::Palette(message) => self.on_palette(window, message),
-            OverlayMessage::Settings(message) => self.on_settings(window, message),
             OverlayMessage::Search(message) => self.on_search(window, message),
         }
     }
@@ -68,7 +64,7 @@ impl App {
             }
             Some(Overlay::ConfirmEnd { pane, .. }) => self.close_pane(pane, Closing::End),
             Some(Overlay::Palette(state)) => self.run_palette_choice(window, state),
-            Some(other @ (Overlay::Settings(_) | Overlay::Search(_))) => {
+            Some(other @ Overlay::Search(_)) => {
                 self.overlays.insert(window, other);
                 Task::none()
             }
@@ -86,7 +82,7 @@ impl App {
             Key::Named(Named::Enter)
                 if !matches!(
                     self.overlays.get(&window),
-                    Some(Overlay::Settings(_) | Overlay::Search(_) | Overlay::Clipboard { .. })
+                    Some(Overlay::Search(_) | Overlay::Clipboard { .. })
                 ) =>
             {
                 self.confirm_overlay(window)

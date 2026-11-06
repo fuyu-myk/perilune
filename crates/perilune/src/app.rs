@@ -51,6 +51,7 @@ pub enum Message {
     Composing(PaneId, bool),
     Paste(PaneId, Option<String>),
     Overlay(window::Id, crate::overlay::OverlayMessage),
+    Settings(crate::settings::SettingsMessage),
     LastOutput(window::Id, Result<Option<String>, String>),
     Blink,
     DismissNotice,
@@ -81,6 +82,9 @@ pub struct App {
     pub last_notification: Option<std::time::Instant>,
     pub abandoned: HashMap<PaneId, crate::lifecycle::Closing>,
     pub hovered_link: Option<(PaneId, String)>,
+    pub settings: Option<crate::settings::SettingsWindow>,
+    pub menu: Option<crate::menu::MenuBar>,
+    pub last_focused: Option<window::Id>,
     _watcher: Option<ConfigWatcher>,
 }
 
@@ -131,6 +135,9 @@ pub fn boot() -> (App, Task<Message>) {
         last_notification: None,
         abandoned: HashMap::new(),
         hovered_link: None,
+        settings: None,
+        menu: None,
+        last_focused: None,
         _watcher: watcher
             .map_err(|err| eprintln!("perilune: config changes will need a restart: {err}"))
             .ok(),
@@ -159,7 +166,7 @@ impl App {
             size: Size::new(960.0, 640.0),
             min_size: Some(Size::new(320.0, 200.0)),
             exit_on_close_request: false,
-            transparent: self.config.app.opacity < 1.0,
+            transparent: cfg!(target_os = "macos") || self.config.app.opacity < 1.0,
             ..window::Settings::default()
         });
         self.windows.insert(id, WindowState::new());
@@ -168,6 +175,9 @@ impl App {
     }
 
     pub fn title(&self, window: window::Id) -> String {
+        if self.is_settings_window(window) {
+            return "Settings".to_owned();
+        }
         let label = self
             .windows
             .get(&window)
@@ -182,6 +192,15 @@ impl App {
 
     pub fn theme(&self, _window: window::Id) -> iced::Theme {
         self.iced_theme.clone()
+    }
+
+    /// Windows clear to transparent; each view paints its own background, so glass can
+    /// show through where the theme background is translucent.
+    pub fn style(&self, theme: &iced::Theme) -> iced::theme::Style {
+        iced::theme::Style {
+            background_color: iced::Color::TRANSPARENT,
+            text_color: theme.palette().text,
+        }
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
@@ -215,7 +234,12 @@ impl App {
     }
 
     pub fn view(&self, window: window::Id) -> Element<'_, Message> {
-        crate::chrome::window_view(self, window)
+        match &self.settings {
+            Some(settings) if settings.id == window => {
+                crate::settings::window_view(self, &settings.state)
+            }
+            _ => crate::chrome::window_view(self, window),
+        }
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
@@ -224,9 +248,13 @@ impl App {
             Message::Keyboard(window, event) => self.on_keyboard(window, event),
             Message::Window(window, event) => self.on_window_event(window, event),
             Message::WindowOpened(window) => {
+                if self.menu.is_none() {
+                    self.menu = crate::menu::MenuBar::install(&self.bindings);
+                }
                 let scale = window::scale_factor(window)
                     .map(move |scale| Message::ScaleFactor(window, scale));
-                Task::batch([scale, self.restore_or_start(window)])
+                let glass = crate::glass::set(window, self.config.app.glass);
+                Task::batch([scale, glass, self.restore_or_start(window)])
             }
             Message::ScaleFactor(window, scale) => {
                 if let Some(state) = self.windows.get_mut(&window) {
@@ -322,6 +350,7 @@ impl App {
             }
             Message::Paste(pane, text) => self.on_paste(pane, text),
             Message::Overlay(window, message) => self.on_overlay(window, message),
+            Message::Settings(message) => self.on_settings(message),
             Message::LastOutput(_, Ok(Some(text))) => iced::clipboard::write(text),
             Message::LastOutput(_, Ok(None)) => {
                 self.notice = Some("No command has finished in this pane yet.".into());
@@ -449,16 +478,29 @@ impl App {
         }
     }
 
-    pub fn apply_config(&mut self, config: Config) {
+    pub fn apply_config(&mut self, config: Config) -> Task<Message> {
+        let glass_changed = config.app.glass != self.config.app.glass;
         self.config = config;
         self.bindings = self.config.keys.app_bindings();
         self.font = font_spec(&self.config, self.font_delta);
         self.refresh_cells();
         self.apply_theme();
+        if let Some(menu) = &self.menu {
+            menu.refresh(&self.bindings);
+        }
         let term_config = self.term_config();
         for pane in self.panes.values() {
             pane.screen().term_mut().set_options(term_config.clone());
         }
+        if !glass_changed {
+            return Task::none();
+        }
+        let glass = self.config.app.glass;
+        Task::batch(
+            self.windows
+                .keys()
+                .map(|window| crate::glass::set(*window, glass)),
+        )
     }
 }
 

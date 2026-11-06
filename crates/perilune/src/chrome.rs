@@ -101,7 +101,8 @@ pub fn window_view(app: &App, window: window::Id) -> Element<'_, Message> {
         layout = layout.push(notice_bar(app, notice));
     }
 
-    let background = to_iced(app.palette.background);
+    let background =
+        to_iced(app.palette.background).scale_alpha(crate::glass::background_alpha(&app.config));
     let base = container(layout)
         .width(Fill)
         .height(Fill)
@@ -155,7 +156,11 @@ fn pane_body<'a>(
         palette: &app.palette,
         focused,
         cursor_visible: app.blink_on || !app.config.app.cursor.blink,
-        opacity: app.config.app.opacity,
+        opacity: if crate::glass::background_alpha(&app.config) < 1.0 {
+            0.0
+        } else {
+            1.0
+        },
         search_matches: &[],
     };
     let banner = match &pane.state {
@@ -209,8 +214,10 @@ fn tab_bar<'a>(app: &'a App, window: window::Id, state: &WindowState) -> Element
     let accent = to_iced(app.palette.indexed[4]);
     let foreground = to_iced(app.palette.foreground);
     let muted = to_iced(mix(app.palette.foreground, app.palette.background, 0.45));
-    let strip = to_iced(mix(app.palette.background, app.palette.foreground, 0.06));
-    let active_bg = to_iced(app.palette.background);
+    let alpha = crate::glass::background_alpha(&app.config);
+    let strip =
+        to_iced(mix(app.palette.background, app.palette.foreground, 0.06)).scale_alpha(alpha);
+    let active_bg = to_iced(app.palette.background).scale_alpha(alpha);
 
     let mut tabs = Row::new().spacing(2).height(Length::Fill);
     for (index, tab) in state.tabs.iter().enumerate() {
@@ -361,7 +368,6 @@ fn overlay_view<'a>(
             "Keep it",
         ),
         Overlay::Palette(state) => crate::palette::view(app, window, state),
-        Overlay::Settings(state) => crate::settings::view(app, window, state),
         Overlay::Search(_) => return Space::new().into(),
     };
     opaque(

@@ -1,19 +1,16 @@
-//! The settings screen. It edits `config.toml` in place, keeping comments and
+//! The settings window. It edits `config.toml` in place, keeping comments and
 //! formatting, and the config watcher applies each change everywhere.
 
 use std::fs;
 use std::path::Path;
 
-use iced::widget::{
-    Column, button, column, container, opaque, pick_list, row, slider, text, text_input, toggler,
-};
-use iced::{Element, Fill, Task, window};
+use iced::widget::{Column, column, container, pick_list, row, slider, text, text_input, toggler};
+use iced::{Background, Element, Fill, Size, Task, window};
 use perilune_config::{BUILTIN_THEMES, Config, Paths};
 use toml_edit::{DocumentMut, Item, Value as TomlValue, table};
 
 use crate::app::{App, Message};
-use crate::chrome::card_style;
-use crate::overlay::{Overlay, OverlayMessage};
+use crate::colors::to_iced;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Field {
@@ -25,6 +22,7 @@ pub enum Field {
     LineHeight,
     Padding,
     Opacity,
+    Glass,
     CursorShape,
     CursorBlink,
     TabBar,
@@ -55,6 +53,7 @@ impl Field {
             Field::LineHeight => &["app", "line_height"],
             Field::Padding => &["app", "padding"],
             Field::Opacity => &["app", "opacity"],
+            Field::Glass => &["app", "glass"],
             Field::CursorShape => &["app", "cursor", "shape"],
             Field::CursorBlink => &["app", "cursor", "blink"],
             Field::TabBar => &["app", "tab_bar"],
@@ -102,6 +101,11 @@ pub enum SettingsMessage {
     Close,
 }
 
+pub struct SettingsWindow {
+    pub id: window::Id,
+    pub state: SettingsState,
+}
+
 pub struct SettingsState {
     draft: Config,
     pending: Option<(Field, Value)>,
@@ -129,6 +133,7 @@ fn current(config: &Config, field: Field) -> Value {
         Field::LineHeight => Value::Number(f64::from(config.app.line_height)),
         Field::Padding => Value::Number(f64::from(config.app.padding)),
         Field::Opacity => Value::Number(f64::from(config.app.opacity)),
+        Field::Glass => Value::Bool(config.app.glass),
         Field::CursorShape => enum_text(&config.app.cursor.shape),
         Field::CursorBlink => Value::Bool(config.app.cursor.blink),
         Field::TabBar => enum_text(&config.app.tab_bar),
@@ -165,6 +170,8 @@ mod erased {
 }
 
 const INTEGER_FIELDS: &[Field] = &[Field::Padding];
+/// A solid background would hide the glass entirely, so turning glass on lowers it.
+const GLASS_OPACITY: f64 = 0.75;
 
 /// Applies one edit to the file, but only when the result is a valid config.
 fn write_setting(paths: &Paths, field: Field, value: &Value) -> Result<Config, String> {
@@ -210,16 +217,46 @@ fn write_atomically(path: &Path, contents: &str) -> std::io::Result<()> {
 }
 
 impl App {
-    pub fn on_settings(&mut self, window: window::Id, message: SettingsMessage) -> Task<Message> {
+    /// Opens the settings window, or brings it forward when it is already open.
+    pub fn open_settings(&mut self) -> Task<Message> {
+        if let Some(settings) = &self.settings {
+            return window::gain_focus(settings.id);
+        }
+        let (id, opened) = window::open(window::Settings {
+            size: Size::new(620.0, 720.0),
+            min_size: Some(Size::new(480.0, 360.0)),
+            exit_on_close_request: false,
+            ..window::Settings::default()
+        });
+        self.settings = Some(SettingsWindow {
+            id,
+            state: SettingsState::from_config(&self.config),
+        });
+        opened.discard()
+    }
+
+    pub fn close_settings(&mut self) -> Task<Message> {
+        self.settings
+            .take()
+            .map_or_else(Task::none, |settings| window::close(settings.id))
+    }
+
+    pub fn is_settings_window(&self, window: window::Id) -> bool {
+        self.settings
+            .as_ref()
+            .is_some_and(|settings| settings.id == window)
+    }
+
+    pub fn on_settings(&mut self, message: SettingsMessage) -> Task<Message> {
         let paths = self.paths.clone();
-        let Some(Overlay::Settings(state)) = self.overlays.get_mut(&window) else {
+        if matches!(message, SettingsMessage::Close) {
+            return self.close_settings();
+        }
+        let Some(SettingsWindow { state, .. }) = self.settings.as_mut() else {
             return Task::none();
         };
         let commit = match message {
-            SettingsMessage::Close => {
-                self.overlays.remove(&window);
-                return Task::none();
-            }
+            SettingsMessage::Close => None,
             SettingsMessage::Preview(field, value) => {
                 state.pending = Some((field, value));
                 None
@@ -233,26 +270,32 @@ impl App {
         let Some((field, value)) = commit else {
             return Task::none();
         };
-        match write_setting(&paths, field, &value) {
+        let written = write_setting(&paths, field, &value).and_then(|config| {
+            let glass_hidden =
+                field == Field::Glass && config.app.glass && config.app.opacity >= 1.0;
+            if glass_hidden {
+                write_setting(&paths, Field::Opacity, &Value::Number(GLASS_OPACITY))
+            } else {
+                Ok(config)
+            }
+        });
+        match written {
             Ok(config) => {
                 state.draft = config.clone();
                 state.error = None;
                 state.pending = None;
-                self.apply_config(config);
+                self.apply_config(config)
             }
-            Err(err) => state.error = Some(err),
+            Err(err) => {
+                state.error = Some(err);
+                Task::none()
+            }
         }
-        Task::none()
     }
 }
 
-pub fn view<'a>(
-    app: &'a App,
-    window: window::Id,
-    state: &'a SettingsState,
-) -> Element<'a, Message> {
-    let send =
-        move |message: SettingsMessage| Message::Overlay(window, OverlayMessage::Settings(message));
+pub fn window_view<'a>(app: &'a App, state: &'a SettingsState) -> Element<'a, Message> {
+    let send = Message::Settings;
     let value_of = |field: Field| match &state.pending {
         Some((pending, value)) if *pending == field => value.clone(),
         _ => current(&state.draft, field),
@@ -342,7 +385,8 @@ pub fn view<'a>(
                 number("Font size", Field::FontSize, 8.0..=32.0, 0.5),
                 number("Line height", Field::LineHeight, 0.9..=2.0, 0.05),
                 number("Padding", Field::Padding, 0.0..=32.0, 1.0),
-                number("Opacity", Field::Opacity, 0.3..=1.0, 0.05),
+                switch("Liquid Glass window", Field::Glass),
+                number("Background opacity", Field::Opacity, 0.1..=1.0, 0.05),
                 choice(
                     "Cursor",
                     Field::CursorShape,
@@ -403,21 +447,28 @@ pub fn view<'a>(
         }
         body = body.push(section);
     }
-    let header = row![
-        text("Settings").size(18).width(Fill),
+    let header = column![
+        text("Settings").size(20),
         text(app.paths.config_file.display().to_string())
             .size(11)
             .style(text::secondary),
-        button(text("Done").size(13)).on_press(send(SettingsMessage::Close)),
     ]
-    .spacing(12)
-    .align_y(iced::Center);
-    let mut card = column![header].spacing(12).width(560);
+    .spacing(4);
+    let mut page = column![header].spacing(14);
     if let Some(error) = &state.error {
-        card = card.push(text(error).size(12).style(text::danger));
+        page = page.push(text(error).size(12).style(text::danger));
     }
-    card = card.push(crate::chrome::quiet_scroll(body).height(480));
-    opaque(container(card).padding(18).style(card_style(app)))
+    page = page.push(crate::chrome::quiet_scroll(body).height(Fill));
+    let background = to_iced(app.palette.background);
+    container(page)
+        .padding([20, 24])
+        .width(Fill)
+        .height(Fill)
+        .style(move |_| container::Style {
+            background: Some(Background::Color(background)),
+            ..container::Style::default()
+        })
+        .into()
 }
 
 fn setting_row<'a>(label: &'a str, control: Element<'a, Message>) -> Element<'a, Message> {

@@ -15,7 +15,11 @@ pub struct AppConfig {
     pub line_height: f32,
     /// Space between the window edge and the terminal grid, in points.
     pub padding: u16,
+    /// How much the theme background covers the window, from 0.1 to 1.
     pub opacity: f32,
+    /// Liquid Glass behind the window on macOS 26, or a blurred backdrop on earlier
+    /// releases. Lower `opacity` to let it show through.
+    pub glass: bool,
     pub tab_bar: TabBarPosition,
     pub cursor: CursorConfig,
     pub option_as_alt: OptionAsAlt,
@@ -32,6 +36,7 @@ impl Default for AppConfig {
             line_height: 1.2,
             padding: 8,
             opacity: 1.0,
+            glass: false,
             tab_bar: TabBarPosition::Top,
             cursor: CursorConfig::default(),
             option_as_alt: OptionAsAlt::Left,
