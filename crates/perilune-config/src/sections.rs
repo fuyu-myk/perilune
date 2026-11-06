@@ -18,8 +18,8 @@ pub struct AppConfig {
     pub padding: u16,
     /// How much the theme background covers the window, from 0.1 to 1.
     pub opacity: f32,
-    /// Liquid Glass behind the window on macOS 26, or a blurred backdrop on earlier
-    /// releases. Lower `opacity` to let it show through.
+    /// A blurred, translucent backdrop behind the window on macOS. Lower `opacity` to let
+    /// it show through.
     pub glass: bool,
     pub tab_bar: TabBarPosition,
     pub cursor: CursorConfig,

@@ -15,7 +15,7 @@ use crate::app::{App, Message};
 use crate::keys::{KeyPress, encode};
 use crate::mouse;
 use crate::overlay::Overlay;
-use crate::pane::PaneId;
+use crate::pane::{PaneId, SelectionAnchor};
 use crate::terminal_view::{Pointer, PointerButton, PointerKind};
 
 const WEB_SCHEMES: &[&str] = &["http://", "https://"];
@@ -36,6 +36,9 @@ impl App {
             } => {
                 if key == Key::Named(Named::Alt) {
                     self.track_option(location, true);
+                    return Task::none();
+                }
+                if key == Key::Named(Named::Escape) && self.cancel_tab_drag() {
                     return Task::none();
                 }
                 if self.is_settings_window(window) {
@@ -64,12 +67,9 @@ impl App {
         Task::none()
     }
 
-    /// The settings window keeps its keys for its own fields; only closing and quitting
-    /// shortcuts apply there.
+    /// The settings window keeps its keys for its own fields, Escape included, which
+    /// leaves a text field; only closing and quitting shortcuts apply there.
     fn settings_key(&mut self, key: &Key, modifiers: Modifiers) -> Task<Message> {
-        if *key == Key::Named(Named::Escape) {
-            return self.close_settings();
-        }
         let action = chord_of(key, modifiers).and_then(|chord| self.bindings.get(&chord).copied());
         match action {
             Some(AppAction::ClosePane | AppAction::CloseTab | AppAction::Settings) => {
@@ -176,8 +176,8 @@ impl App {
             alt: pointer.modifiers.alt(),
             ctrl: pointer.modifiers.control(),
         };
-        let anchor = pane.selection_anchor;
-        let mut new_anchor = None;
+        let anchor = pane.selection_anchor.clone();
+        let mut new_anchor: Option<Option<SelectionAnchor>> = None;
         let mut screen = pane.screen();
         let mode = *screen.term().mode();
         let reporting = mouse::wants_reports(mode) && !pointer.modifiers.shift();
@@ -255,7 +255,10 @@ impl App {
             PointerKind::Press(PointerButton::Left) => {
                 let term = screen.term_mut();
                 match (&mut term.selection, pointer.modifiers.shift()) {
-                    (Some(selection), true) => selection.update(point, side),
+                    (Some(selection), true) => {
+                        selection.update(point, side);
+                        new_anchor = Some(None);
+                    }
                     _ => {
                         let kind = match pointer.clicks {
                             2 => SelectionType::Semantic,
@@ -263,21 +266,35 @@ impl App {
                             _ if pointer.modifiers.alt() => SelectionType::Block,
                             _ => SelectionType::Simple,
                         };
-                        term.selection = Some(Selection::new(kind, point, side));
-                        new_anchor = Some((point, kind));
+                        let selection = Selection::new(kind, point, side);
+                        term.selection = Some(selection.clone());
+                        new_anchor = Some(Some(SelectionAnchor {
+                            start: point,
+                            kind,
+                            last: selection,
+                        }));
                     }
                 }
             }
             PointerKind::Drag(PointerButton::Left) => {
                 let term = screen.term_mut();
                 match anchor {
-                    Some((start, kind @ (SelectionType::Simple | SelectionType::Block))) => {
-                        term.selection = Some(drag_selection(kind, start, point, side));
+                    Some(anchor)
+                        if matches!(anchor.kind, SelectionType::Simple | SelectionType::Block)
+                            && term.selection.as_ref() == Some(&anchor.last) =>
+                    {
+                        let selection = drag_selection(anchor.kind, anchor.start, point, side);
+                        term.selection = Some(selection.clone());
+                        new_anchor = Some(Some(SelectionAnchor {
+                            last: selection,
+                            ..anchor
+                        }));
                     }
                     _ => {
                         if let Some(selection) = term.selection.as_mut() {
                             selection.update(point, side);
                         }
+                        new_anchor = Some(None);
                     }
                 }
             }
@@ -294,8 +311,8 @@ impl App {
             _ => {}
         }
         drop(screen);
-        if new_anchor.is_some() {
-            pane.selection_anchor = new_anchor;
+        if let Some(anchor) = new_anchor {
+            pane.selection_anchor = anchor;
         }
         if !outgoing.is_empty() {
             pane.send(&outgoing);
@@ -390,11 +407,11 @@ fn report_button(button: PointerButton) -> mouse::Button {
 /// The cell a drag started on is always part of the selection, whichever half of it was
 /// pressed and whichever way the drag goes.
 fn drag_selection(kind: SelectionType, start: Point, end: Point, end_side: Side) -> Selection {
-    let start_side = if end >= start {
-        Side::Left
-    } else {
-        Side::Right
+    let forwards = match kind {
+        SelectionType::Block => end.column >= start.column,
+        _ => end >= start,
     };
+    let start_side = if forwards { Side::Left } else { Side::Right };
     let mut selection = Selection::new(kind, start, start_side);
     selection.update(end, end_side);
     selection
@@ -563,6 +580,24 @@ mod tests {
         assert_eq!(selected_columns(&rightwards, 10), [0, 1, 2, 3]);
         let leftwards = drag_selection(SelectionType::Simple, at(5), at(2), Side::Left);
         assert_eq!(selected_columns(&leftwards, 10), [2, 3, 4, 5]);
+    }
+
+    #[test]
+    fn block_drags_keep_their_starting_column_whichever_way_they_go() {
+        let point = |line, column| Point::new(Line(line), Column(column));
+        let screen = perilune_term::Screen::new(
+            perilune_term::TermSize::new(10, 4),
+            Default::default(),
+            crate::pane::PaneListener::default(),
+        );
+        let columns = |selection: Selection| {
+            let range = selection.to_range(screen.term()).unwrap();
+            (range.start.column.0, range.end.column.0)
+        };
+        let down_left = drag_selection(SelectionType::Block, point(0, 5), point(3, 2), Side::Left);
+        assert_eq!(columns(down_left), (2, 5));
+        let up_right = drag_selection(SelectionType::Block, point(3, 2), point(0, 5), Side::Right);
+        assert_eq!(columns(up_right), (2, 5));
     }
 
     #[test]

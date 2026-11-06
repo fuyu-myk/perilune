@@ -111,7 +111,12 @@ pub fn window_view(app: &App, window: window::Id) -> Element<'_, Message> {
     }
     let mut base: Element<'_, Message> = container(layout).width(Fill).height(Fill).into();
     if let Some(notice) = &app.notice {
-        base = stack![base, crate::dialog::toast(app, window, notice)].into();
+        let clear_of_tabs = if tabs_below { TAB_BAR_HEIGHT } else { 0.0 };
+        base = stack![
+            base,
+            crate::dialog::toast(app, window, notice, clear_of_tabs)
+        ]
+        .into();
     }
     if let Some(dragging) = crate::tab_drag::overlay(app, window) {
         base = stack![base, dragging].into();
@@ -291,6 +296,7 @@ fn tab_bar<'a>(app: &'a App, window: window::Id, state: &WindowState) -> Element
             });
         let tab_button = iced::widget::mouse_area(pill)
             .on_press(Message::TabPressed(window, index))
+            .on_release(Message::TabReleased(window, index))
             .interaction(iced::mouse::Interaction::Pointer);
         tabs = tabs.push(tab_button);
     }

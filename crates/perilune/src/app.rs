@@ -36,7 +36,6 @@ pub enum Message {
     PaneClicked(window::Id, pane_grid::Pane),
     PaneResized(window::Id, pane_grid::ResizeEvent),
     PaneDragged(window::Id, pane_grid::DragEvent),
-    SelectTab(window::Id, usize),
     CloseTab(window::Id, usize),
     Action(window::Id, AppAction),
     GridResized {
@@ -54,6 +53,7 @@ pub enum Message {
     Settings(crate::settings::SettingsMessage),
     TitlebarHeight(window::Id, f32),
     TabPressed(window::Id, usize),
+    TabReleased(window::Id, usize),
     TabPointer(window::Id, crate::tab_drag::TabPointer),
     LastOutput(window::Id, Result<Option<String>, String>),
     Blink,
@@ -157,6 +157,22 @@ pub fn boot() -> (App, Task<Message>) {
     )
 }
 
+/// On macOS the window's content extends under a transparent title bar.
+fn content_under_titlebar() -> window::settings::PlatformSpecific {
+    #[cfg(target_os = "macos")]
+    {
+        window::settings::PlatformSpecific {
+            titlebar_transparent: true,
+            fullsize_content_view: true,
+            ..window::settings::PlatformSpecific::default()
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        window::settings::PlatformSpecific::default()
+    }
+}
+
 fn font_spec(config: &Config, delta: f32) -> FontSpec {
     FontSpec {
         family: config.app.font_family.clone(),
@@ -172,11 +188,7 @@ impl App {
             min_size: Some(Size::new(320.0, 200.0)),
             exit_on_close_request: false,
             transparent: cfg!(target_os = "macos") || self.config.app.opacity < 1.0,
-            platform_specific: window::settings::PlatformSpecific {
-                titlebar_transparent: true,
-                fullsize_content_view: true,
-                ..window::settings::PlatformSpecific::default()
-            },
+            platform_specific: content_under_titlebar(),
             ..window::Settings::default()
         });
         self.windows.insert(id, WindowState::new());
@@ -237,8 +249,9 @@ impl App {
             window::events().map(|(id, event)| Message::Window(id, event)),
             iced::system::theme_changes().map(Message::SystemTheme),
         ];
+        subscriptions.push(event::listen_with(crate::tab_drag::releases));
         if self.tab_drag.is_some() {
-            subscriptions.push(event::listen_with(crate::tab_drag::events));
+            subscriptions.push(event::listen_with(crate::tab_drag::moves));
         }
         if self.config.app.cursor.blink && self.windows.values().any(|window| window.focused) {
             subscriptions.push(time::every(BLINK_INTERVAL).map(|_| Message::Blink));
@@ -328,13 +341,8 @@ impl App {
                 Task::none()
             }
             Message::TabPressed(window, index) => self.on_tab_pressed(window, index),
+            Message::TabReleased(window, index) => self.on_tab_released(window, index),
             Message::TabPointer(window, pointer) => self.on_tab_pointer(window, pointer),
-            Message::SelectTab(window, index) => {
-                if let Some(state) = self.windows.get_mut(&window) {
-                    state.select(index);
-                }
-                Task::none()
-            }
             Message::CloseTab(window, index) => self.close_tab(window, index),
             Message::Action(window, action) => self.perform(window, action),
             Message::GridResized {
@@ -520,6 +528,9 @@ impl App {
     pub fn apply_config(&mut self, config: Config) -> Task<Message> {
         let glass_changed = config.app.glass != self.config.app.glass;
         self.config = config;
+        if let Some(settings) = self.settings.as_mut() {
+            settings.state.refresh(&self.config);
+        }
         self.bindings = self.config.keys.app_bindings();
         self.font = font_spec(&self.config, self.font_delta);
         self.refresh_cells();

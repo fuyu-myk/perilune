@@ -192,7 +192,9 @@ fn names(format: &str) -> (Vec<String>, bool) {
         match item {
             FormatItem::Segment(kind) => names.push(kind.name().to_owned()),
             FormatItem::Plugin { plugin, name } => names.push(format!("{plugin}.{name}")),
-            FormatItem::Literal(text) => has_text |= !text.trim().is_empty(),
+            FormatItem::Literal(text) => {
+                has_text |= !text.trim().is_empty() || text.contains('\n');
+            }
         }
     }
     (names, has_text)
@@ -254,20 +256,9 @@ fn segment_row<'a>(order: &Order, name: &'static str, label: &'a str) -> Element
 fn preview<'a>(app: &App, state: &SettingsState) -> Element<'a, Message> {
     let config = &state.draft.prompt;
     let roles = config.colors.apply(&app.theme.roles);
-    let mut input = PromptInput::gather(|key| std::env::var_os(key));
-    let home = input
-        .home
-        .clone()
-        .unwrap_or_else(|| PathBuf::from("/Users/you"));
-    input.cwd = home.join("Projects").join("perilune");
-    input.repo_root = Some(input.cwd.clone());
-    input.columns = PREVIEW_COLUMNS;
+    let mut input = state.prompt_input.clone();
     input.status = i32::from(state.show_failure);
     input.pipestatus = vec![input.status];
-    input.duration_ms = Some(3_400);
-    input.read_only = false;
-    input.trust_warning = false;
-    input.final_rendering = false;
     let git = GitInfo {
         head: Head::Branch("main".into()),
         staged: 2,
@@ -373,10 +364,25 @@ fn style_color(style: &Style, palette: &RenderPalette) -> Color {
 
 /// The theme's style for a role, read by its config name.
 pub(super) fn theme_role(roles: &Roles, name: &str) -> Style {
-    serde_json::to_value(roles)
-        .ok()
-        .and_then(|roles| roles.get(name)?.as_str()?.parse().ok())
-        .unwrap_or_default()
+    roles.named(name).unwrap_or_default()
+}
+
+/// What the preview shows the prompt about: this user and machine, in a repository.
+/// Gathered once, since it reads the hostname and clock.
+pub(super) fn sample_input() -> PromptInput {
+    let mut input = PromptInput::gather(|key| std::env::var_os(key));
+    let home = input
+        .home
+        .clone()
+        .unwrap_or_else(|| PathBuf::from("/Users/you"));
+    input.cwd = home.join("Projects").join("perilune");
+    input.repo_root = Some(input.cwd.clone());
+    input.columns = PREVIEW_COLUMNS;
+    input.duration_ms = Some(3_400);
+    input.read_only = false;
+    input.trust_warning = false;
+    input.final_rendering = false;
+    input
 }
 
 fn color_row<'a>(
@@ -524,5 +530,9 @@ mod tests {
     fn hand_written_text_between_segments_is_noticed() {
         assert!(order("$directory on $git", "").has_text);
         assert!(!order("$directory$git", "$time").has_text);
+        assert!(
+            order("$directory\n$git", "").has_text,
+            "a line break is text too"
+        );
     }
 }

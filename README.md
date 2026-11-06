@@ -105,7 +105,7 @@ Settings live in `~/.config/perilune/config.toml` (or `$XDG_CONFIG_HOME`, or `$P
 font_family = "JetBrains Mono"
 font_size = 14
 close = "detach"            # or "end"
-glass = false               # Liquid Glass behind the window on macOS
+glass = false               # a blurred glass backdrop behind the window on macOS
 opacity = 1.0               # lower it to let the glass show through
 
 [theme]

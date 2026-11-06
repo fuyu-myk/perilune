@@ -199,7 +199,12 @@ pub fn scrim<'a>(window: window::Id, content: Element<'a, Message>) -> Element<'
 }
 
 /// The notice floats over the bottom of the window, so showing it never resizes panes.
-pub fn toast<'a>(app: &App, window: window::Id, notice: &'a Notice) -> Element<'a, Message> {
+pub fn toast<'a>(
+    app: &App,
+    window: window::Id,
+    notice: &'a Notice,
+    bottom_inset: f32,
+) -> Element<'a, Message> {
     let Colors {
         surface,
         border,
@@ -261,7 +266,10 @@ pub fn toast<'a>(app: &App, window: window::Id, notice: &'a Notice) -> Element<'
     container(card)
         .width(Fill)
         .height(Fill)
-        .padding(16)
+        .padding(iced::Padding {
+            bottom: 16.0 + bottom_inset,
+            ..iced::Padding::new(16.0)
+        })
         .align_right(Fill)
         .align_bottom(Fill)
         .into()

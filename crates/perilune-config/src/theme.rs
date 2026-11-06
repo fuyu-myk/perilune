@@ -99,6 +99,35 @@ pub struct Roles {
     pub accent: Style,
 }
 
+impl Roles {
+    /// A role by the name it has in theme files and config.toml.
+    pub fn named(&self, name: &str) -> Option<Style> {
+        Some(match name {
+            "path" => self.path,
+            "git_branch" => self.git_branch,
+            "git_staged" => self.git_staged,
+            "git_modified" => self.git_modified,
+            "git_untracked" => self.git_untracked,
+            "git_conflict" => self.git_conflict,
+            "git_ahead_behind" => self.git_ahead_behind,
+            "status_error" => self.status_error,
+            "prompt_success" => self.prompt_success,
+            "prompt_error" => self.prompt_error,
+            "duration" => self.duration,
+            "time" => self.time,
+            "host" => self.host,
+            "root" => self.root,
+            "jobs" => self.jobs,
+            "trust_warning" => self.trust_warning,
+            "warning" => self.warning,
+            "danger" => self.danger,
+            "muted" => self.muted,
+            "accent" => self.accent,
+            _ => return None,
+        })
+    }
+}
+
 impl Default for Roles {
     fn default() -> Self {
         const RED: u8 = 1;

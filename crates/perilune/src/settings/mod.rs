@@ -195,10 +195,16 @@ pub struct SettingsState {
     page: Page,
     /// The prompt preview shows the state after a failed command.
     show_failure: bool,
+    prompt_input: perilune_prompt::PromptInput,
     fetch: fetch::FetchPage,
 }
 
 impl SettingsState {
+    /// Takes the config as it now is on disk, keeping any edit in progress.
+    pub fn refresh(&mut self, config: &Config) {
+        self.draft = config.clone();
+    }
+
     pub fn from_config(config: &Config) -> Self {
         Self {
             draft: config.clone(),
@@ -206,6 +212,7 @@ impl SettingsState {
             error: None,
             page: Page::Appearance,
             show_failure: false,
+            prompt_input: prompt::sample_input(),
             fetch: fetch::FetchPage::new(&config.fetch),
         }
     }
@@ -291,7 +298,15 @@ const GLASS_OPACITY: f64 = 0.75;
 const SIDEBAR_WIDTH: f32 = 180.0;
 
 /// Applies one edit to the file, but only when the result is a valid config.
+#[cfg(test)]
 fn write_setting(paths: &Paths, field: Field, value: &Value) -> Result<Config, String> {
+    write_all(paths, &[(field, value.clone())])
+}
+
+/// Applies every edit to one copy of the file and writes it only if the result is a valid
+/// config, so a set of edits lands whole or not at all. Turning glass on also lowers a
+/// solid background, which would otherwise hide it.
+fn write_all(paths: &Paths, edits: &[(Field, Value)]) -> Result<Config, String> {
     let original = match fs::read_to_string(&paths.config_file) {
         Ok(text) => text,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
@@ -300,31 +315,48 @@ fn write_setting(paths: &Paths, field: Field, value: &Value) -> Result<Config, S
     let mut document: DocumentMut = original
         .parse()
         .map_err(|err: toml_edit::TomlError| err.to_string())?;
+    for (field, value) in edits {
+        apply_edit(&mut document, *field, value)?;
+    }
+    let parse = |document: &DocumentMut| {
+        Config::parse(&document.to_string(), &paths.config_file).map_err(|err| err.to_string())
+    };
+    let mut config = parse(&document)?;
+    let glass_turned_on = edits.iter().any(|(field, _)| *field == Field::Glass);
+    if glass_turned_on && config.app.glass && config.app.opacity >= 1.0 {
+        apply_edit(&mut document, Field::Opacity, &Value::Number(GLASS_OPACITY))?;
+        config = parse(&document)?;
+    }
+    write_atomically(&paths.config_file, &document.to_string()).map_err(|err| err.to_string())?;
+    Ok(config)
+}
+
+fn apply_edit(document: &mut DocumentMut, field: Field, value: &Value) -> Result<(), String> {
     let path = field.path();
     let (key, tables) = path.split_last().expect("every field has a path");
     let mut cursor = document.as_table_mut();
+    let stored = match value {
+        Value::Text(art) if field == Field::FetchArt => literal_block(art),
+        value => value.toml(INTEGER_FIELDS.contains(&field)),
+    };
+    let Some(stored) = stored else {
+        for name in tables {
+            let Some(next) = cursor.get_mut(name).and_then(Item::as_table_mut) else {
+                return Ok(());
+            };
+            cursor = next;
+        }
+        cursor.remove(key);
+        return Ok(());
+    };
     for name in tables {
         let entry = cursor.entry(name).or_insert_with(table);
         cursor = entry
             .as_table_mut()
             .ok_or_else(|| format!("[{name}] is not a table in config.toml"))?;
     }
-    let stored = match value {
-        Value::Text(art) if field == Field::FetchArt => literal_block(art),
-        value => value.toml(INTEGER_FIELDS.contains(&field)),
-    };
-    match stored {
-        Some(value) => {
-            cursor.insert(key, Item::Value(value));
-        }
-        None => {
-            cursor.remove(key);
-        }
-    }
-    let updated = document.to_string();
-    let config = Config::parse(&updated, &paths.config_file).map_err(|err| err.to_string())?;
-    write_atomically(&paths.config_file, &updated).map_err(|err| err.to_string())?;
-    Ok(config)
+    cursor.insert(key, Item::Value(stored));
+    Ok(())
 }
 
 /// Multi-line text as a `'''` block, so pasted art reads the same in config.toml.
@@ -392,21 +424,6 @@ fn stored_form(
     }
 }
 
-/// Writes the edits in order; turning glass on also lowers a solid background.
-fn write_all(paths: &Paths, edits: &[(Field, Value)]) -> Result<Config, String> {
-    let mut written = None;
-    for (field, value) in edits {
-        let config = write_setting(paths, *field, value)?;
-        let glass_hidden = *field == Field::Glass && config.app.glass && config.app.opacity >= 1.0;
-        written = Some(if glass_hidden {
-            write_setting(paths, Field::Opacity, &Value::Number(GLASS_OPACITY))?
-        } else {
-            config
-        });
-    }
-    written.ok_or_else(|| "nothing to change".to_owned())
-}
-
 impl App {
     /// Opens the settings window, or brings it forward when it is already open.
     pub fn open_settings(&mut self) -> Task<Message> {
@@ -453,7 +470,7 @@ impl App {
             SettingsMessage::Close | SettingsMessage::Fetch(_) => Vec::new(),
             SettingsMessage::Page(page) => {
                 state.page = page;
-                if page == Page::Fetch && state.fetch.needs_details() {
+                if page == Page::Fetch && state.fetch.start_reading() {
                     return fetch::gather(paths.cache_dir.join("fetch"));
                 }
                 Vec::new()
@@ -704,6 +721,31 @@ mod tests {
                 &Value::List(vec!["nope".into()])
             )
             .is_err()
+        );
+    }
+
+    #[test]
+    fn removing_a_missing_key_leaves_the_file_alone() {
+        let (_dir, paths) = sandbox(Some("[app]\npadding = 4\n"));
+        write_setting(&paths, Field::FetchKeyColor, &Value::Remove).unwrap();
+        assert_eq!(
+            fs::read_to_string(&paths.config_file).unwrap(),
+            "[app]\npadding = 4\n"
+        );
+    }
+
+    #[test]
+    fn a_set_of_edits_lands_whole_or_not_at_all() {
+        let (_dir, paths) = sandbox(Some("[prompt]\nformat = \"$directory\"\n"));
+        let edits = [
+            (Field::PromptFormat, Value::Text("$git".into())),
+            (Field::ThemeMode, Value::Text("purple".into())),
+        ];
+        assert!(write_all(&paths, &edits).is_err());
+        let text = fs::read_to_string(&paths.config_file).unwrap();
+        assert!(
+            text.contains("$directory"),
+            "the first edit was not written alone: {text}"
         );
     }
 

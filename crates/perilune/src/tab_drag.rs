@@ -12,6 +12,7 @@ use iced::{
 
 use crate::app::{App, Message};
 use crate::colors::{mix, to_iced};
+use crate::pane::PaneId;
 use crate::workspace::{Edge, WindowState};
 
 /// How far the pointer moves before a press on a tab becomes a drag.
@@ -20,7 +21,8 @@ const DRAG_THRESHOLD: f32 = 6.0;
 #[derive(Debug, Clone, Copy)]
 pub struct TabDrag {
     pub window: window::Id,
-    pub tab: usize,
+    /// The dragged tab's focused pane, which finds the tab even if others close meanwhile.
+    pane: PaneId,
     start: Option<Point>,
     cursor: Option<Point>,
     dragging: bool,
@@ -40,14 +42,37 @@ struct DropTarget {
 
 impl App {
     pub fn on_tab_pressed(&mut self, window: window::Id, tab: usize) -> Task<Message> {
-        self.tab_drag = Some(TabDrag {
+        let pane = self
+            .windows
+            .get(&window)
+            .and_then(|state| state.tabs.get(tab))
+            .and_then(|tab| tab.focused_pane());
+        self.tab_drag = pane.map(|pane| TabDrag {
             window,
-            tab,
+            pane,
             start: None,
             cursor: None,
             dragging: false,
         });
         Task::none()
+    }
+
+    /// A release over the tab itself, seen in order with the press: a click selects it,
+    /// and a drag let go over the tab bar goes nowhere.
+    pub fn on_tab_released(&mut self, window: window::Id, tab: usize) -> Task<Message> {
+        let Some(drag) = self.tab_drag.take().filter(|drag| drag.window == window) else {
+            return Task::none();
+        };
+        if !drag.dragging
+            && let Some(state) = self.windows.get_mut(&window)
+        {
+            state.select(tab);
+        }
+        Task::none()
+    }
+
+    pub fn cancel_tab_drag(&mut self) -> bool {
+        self.tab_drag.take().is_some()
     }
 
     pub fn on_tab_pointer(&mut self, window: window::Id, pointer: TabPointer) -> Task<Message> {
@@ -67,10 +92,13 @@ impl App {
                 let Some(state) = self.windows.get_mut(&window) else {
                     return Task::none();
                 };
+                let Some(tab) = state.locate(drag.pane) else {
+                    return Task::none();
+                };
                 if !drag.dragging {
-                    state.select(drag.tab);
+                    state.select(tab);
                 } else if let Some(target) = target
-                    && state.move_tab_pane(drag.tab, target.pane, target.edge)
+                    && state.move_tab_pane(tab, target.pane, target.edge)
                 {
                     self.save_layout();
                 }
@@ -82,7 +110,12 @@ impl App {
     /// The pane and side a drag in progress would drop onto, if any.
     fn drop_target(&self, drag: &TabDrag) -> Option<DropTarget> {
         let state = self.windows.get(&drag.window)?;
-        if !drag.dragging || drag.tab == state.active || drag.tab >= state.tabs.len() {
+        let tab = state.locate(drag.pane)?;
+        let searching = matches!(
+            self.overlays.get(&drag.window),
+            Some(crate::overlay::Overlay::Search(_))
+        );
+        if !drag.dragging || tab == state.active || searching {
             return None;
         }
         let cursor = drag.cursor?;
@@ -173,7 +206,21 @@ fn nearest_half(region: Rectangle, cursor: Point) -> (Edge, Rectangle) {
     (edge, highlight)
 }
 
-pub fn events(
+/// Left releases are always listened for, so one arriving in the same batch as the press
+/// that started a drag still ends it.
+pub fn releases(
+    event: iced::Event,
+    _status: iced::event::Status,
+    window: window::Id,
+) -> Option<Message> {
+    matches!(
+        event,
+        iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
+    )
+    .then_some(Message::TabPointer(window, TabPointer::Released))
+}
+
+pub fn moves(
     event: iced::Event,
     _status: iced::event::Status,
     window: window::Id,
@@ -181,9 +228,6 @@ pub fn events(
     match event {
         iced::Event::Mouse(mouse::Event::CursorMoved { position }) => {
             Some(Message::TabPointer(window, TabPointer::Moved(position)))
-        }
-        iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
-            Some(Message::TabPointer(window, TabPointer::Released))
         }
         _ => None,
     }
@@ -197,11 +241,8 @@ pub fn overlay<'a>(app: &App, window: window::Id) -> Option<Element<'a, Message>
     let cursor = drag.cursor?;
     let accent = to_iced(app.palette.indexed[4]);
     let label = app
-        .windows
-        .get(&window)
-        .and_then(|state| state.tabs.get(drag.tab))
-        .and_then(|tab| tab.focused_pane())
-        .and_then(|pane| app.panes.get(&pane))
+        .panes
+        .get(&drag.pane)
         .map(crate::pane::Pane::label)
         .unwrap_or_default();
     let surface = to_iced(mix(app.palette.background, app.palette.foreground, 0.08));

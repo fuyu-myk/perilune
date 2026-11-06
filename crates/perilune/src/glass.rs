@@ -1,5 +1,5 @@
-//! Liquid Glass behind a window's content on macOS 26, or a blurred backdrop on
-//! earlier releases. Elsewhere windows stay as they are.
+//! A blurred, translucent backdrop behind a window's content on macOS. Elsewhere
+//! windows stay as they are.
 
 use iced::{Task, window};
 

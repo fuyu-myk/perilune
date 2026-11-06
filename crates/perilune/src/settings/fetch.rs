@@ -42,6 +42,7 @@ pub struct FetchPage {
     art: text_editor::Content,
     issues: Vec<String>,
     info: Option<SystemInfo>,
+    reading: bool,
     row: Option<usize>,
 }
 
@@ -51,14 +52,18 @@ impl FetchPage {
             art: text_editor::Content::with_text(&config.art),
             issues: Vec::new(),
             info: None,
+            reading: false,
             row: None,
         };
         page.check();
         page
     }
 
-    pub fn needs_details(&self) -> bool {
-        self.info.is_none()
+    /// Whether to start reading this machine's details: not while a read is under way.
+    pub fn start_reading(&mut self) -> bool {
+        let start = self.info.is_none() && !self.reading;
+        self.reading |= start;
+        start
     }
 
     fn check(&mut self) {
@@ -111,6 +116,7 @@ impl App {
             }
             FetchMessage::Info(info) => {
                 page.info = Some(*info);
+                page.reading = false;
                 Task::none()
             }
             FetchMessage::Save if page.issues.is_empty() => {

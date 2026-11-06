@@ -44,10 +44,10 @@ pub fn window<'a>(controls: &Controls<'a>) -> Vec<Element<'a, Message>> {
         controls.section(
             "Background",
             vec![
-                controls.switch("Liquid Glass", Field::Glass),
+                controls.switch("Glass background", Field::Glass),
                 controls.number("Background opacity", Field::Opacity, 0.1..=1.0, 0.05),
                 controls.note(
-                    "With glass on, the title bar and tab bar are clear and only the tabs stay solid.",
+                    "A blurred view of what is behind the window. With it on, the title bar and tab bar are clear and only the tabs stay solid.",
                 ),
             ],
         ),

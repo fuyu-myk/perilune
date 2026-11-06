@@ -286,6 +286,7 @@ impl App {
                 if let Some(state) = self.windows.get_mut(&window) {
                     state.size = size;
                 }
+                return crate::glass::measure_titlebar(window);
             }
             window::Event::Rescaled(scale) => {
                 if let Some(state) = self.windows.get_mut(&window) {
