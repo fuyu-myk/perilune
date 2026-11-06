@@ -25,6 +25,7 @@ perilune-plugin.workspace = true
 rustix.workspace = true
 anyhow.workspace = true
 clap.workspace = true
+clap_complete = "4.6"
 crossterm.workspace = true
 signal-hook = "0.4"
 trash = "5"

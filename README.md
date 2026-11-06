@@ -34,7 +34,7 @@ ln -sf "$PWD/target/release/peri" ~/.local/bin/peri
 | `peri list` | Running sessions, their state, directory and current job |
 | `peri rename TARGET NAME`, `peri kill TARGET`, `peri prune` | Manage sessions and clean up after crashes |
 
-Inside `peri attach`, Ctrl-\ detaches. Reattaching from a new SSH connection refreshes `SSH_AUTH_SOCK`, `DISPLAY` and similar variables in the running shell.
+Tab completion for `peri` loads automatically inside Perilune; elsewhere, add `peri completions zsh` (or `fish`, `bash`) to your shell's completions. Inside `peri attach`, Ctrl-\ detaches. Reattaching from a new SSH connection refreshes `SSH_AUTH_SOCK`, `DISPLAY` and similar variables in the running shell.
 
 ## In the app
 

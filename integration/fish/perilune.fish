@@ -29,6 +29,15 @@ test "$__perilune_transient" = 1; and set -g fish_transient_prompt 1
 
 command $__perilune_peri doctor --brief
 
+# A PATH entry that is a file can never hold a command, yet it makes fish report every
+# unknown command as a PATH error and skip its typo suggestions.
+set -l __perilune_path
+for dir in $PATH
+    test -e $dir; and not test -d $dir; and continue
+    set -a __perilune_path $dir
+end
+set -gx PATH $__perilune_path
+
 function __perilune_appearance
     if test "$fish_terminal_color_theme" = light
         echo light

@@ -178,6 +178,13 @@ bindkey '^R' __perilune_history_widget
 bindkey '^T' __perilune_files_widget
 bindkey '\ec' __perilune_dirs_widget
 
+# Completions need compdef, which exists only once .zshrc has run compinit.
+__perilune_completions() {
+    add-zsh-hook -d precmd __perilune_completions
+    (( $+functions[compdef] )) && eval "$("$__perilune_peri" completions zsh)"
+}
+
+add-zsh-hook precmd __perilune_completions
 add-zsh-hook precmd __perilune_precmd
 add-zsh-hook preexec __perilune_preexec
 add-zsh-hook chpwd __perilune_chpwd

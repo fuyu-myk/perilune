@@ -409,6 +409,8 @@ fn link_target(uri: &str) -> Option<LinkTarget> {
 
 pub fn chord_of(key: &Key, modifiers: Modifiers) -> Option<Chord> {
     let name = match key {
+        Key::Character(text) if text.as_str() == "-" => "minus".to_owned(),
+        Key::Character(text) if text.as_str() == "+" => "plus".to_owned(),
         Key::Character(text) => text.to_lowercase(),
         Key::Named(named) => named_key(*named)?.to_owned(),
         Key::Unidentified => return None,
@@ -476,6 +478,14 @@ mod tests {
         .unwrap();
         assert_eq!(chord, "cmd-alt-left".parse().unwrap());
         assert!(chord_of(&Key::Named(Named::Shift), Modifiers::SHIFT).is_none());
+    }
+
+    #[test]
+    fn symbol_keys_match_their_named_bindings() {
+        let minus = chord_of(&Key::Character("-".into()), Modifiers::LOGO).unwrap();
+        assert_eq!(minus, "cmd-minus".parse().unwrap());
+        let plus = chord_of(&Key::Character("+".into()), Modifiers::LOGO).unwrap();
+        assert_eq!(plus, "cmd-plus".parse().unwrap());
     }
 
     #[test]

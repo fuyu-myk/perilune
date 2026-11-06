@@ -22,7 +22,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use anyhow::Result;
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, Parser, Subcommand};
 use perilune_config::Paths;
 
 #[derive(Debug, Parser)]
@@ -77,6 +77,7 @@ enum Command {
     /// Print the output of the last finished command in a session.
     LastOutput { target: Option<String> },
     /// Render the shell prompt (used by the shell plugin).
+    #[command(hide = true)]
     Prompt(prompt::PromptArgs),
     /// Fuzzy-pick a file, directory or session.
     #[command(subcommand)]
@@ -87,6 +88,7 @@ enum Command {
     /// Print the most frecent directory matching the keywords.
     Z { keywords: Vec<String> },
     /// Suggest commands close to one that was not found.
+    #[command(hide = true)]
     Suggest {
         command: String,
         /// Extra names to consider, such as shell functions.
@@ -94,6 +96,8 @@ enum Command {
     },
     /// Print the settings the shell plugin loads.
     Init { shell: String },
+    /// Print tab completions for bash, zsh or fish.
+    Completions { shell: clap_complete::Shell },
     /// Inspect the configuration.
     #[command(subcommand)]
     Config(config_cmd::ConfigCommand),
@@ -125,6 +129,7 @@ enum Command {
     #[command(subcommand)]
     Trust(trust::TrustCommand),
     /// Shell code applying a trusted directory's environment (used by the shell plugin).
+    #[command(hide = true)]
     Env {
         #[arg(long, value_enum)]
         shell: project_env::Shell,
@@ -136,6 +141,7 @@ enum Command {
     #[command(subcommand)]
     Plugin(plugin_cmd::PluginCommand),
     /// Preview a destructive command before it runs (used by the shell plugin).
+    #[command(hide = true)]
     Check(check::CheckArgs),
     /// Move files to the system trash.
     Trash {
@@ -180,7 +186,11 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Dir(command) => dirs::run(&paths, command),
         Command::Z { keywords } => dirs::run(&paths, dirs::DirCommand::Query { keywords }),
         Command::Suggest { command, extra } => suggest::run(&command, &extra),
-        Command::Init { shell } => shell_init::run(&paths, &shell),
+        Command::Init { shell } => shell_init::run(&paths, &shell, Cli::command()),
+        Command::Completions { shell } => {
+            print!("{}", shell_init::completions(shell, Cli::command()));
+            Ok(ExitCode::SUCCESS)
+        }
         Command::Config(command) => config_cmd::run(&paths, command),
         Command::Doctor {
             path_only,

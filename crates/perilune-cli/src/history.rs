@@ -16,8 +16,10 @@ const PICK_LIMIT: usize = 20_000;
 pub enum HistoryCommand {
     /// Exit 0 when a command may be saved; the shell asks before every command.
     /// The command comes from stdin when not given, which keeps it out of `ps`.
+    #[command(hide = true)]
     Check { command: Option<String> },
     /// Record a finished command.
+    #[command(hide = true)]
     Record {
         #[arg(long, allow_negative_numbers = true)]
         status: Option<i32>,

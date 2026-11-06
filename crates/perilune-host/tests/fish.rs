@@ -186,3 +186,19 @@ fn resizing_redraws_the_prompt_once() {
     );
     terminal.type_line("exit");
 }
+
+#[test]
+fn peri_subcommands_complete_instead_of_file_names() {
+    let (root, paths) = sandbox();
+    std::fs::write(root.path().join("attachment.txt"), "").unwrap();
+    let Some(id) = start_fish(&paths, root.path()) else {
+        return;
+    };
+    let mut terminal = VirtualTerminal::attach(&paths, id);
+    terminal.wait_for("❯");
+    terminal.type_line("complete -C 'peri at'; echo end-of-(echo list)");
+    let screen = terminal.wait_for("end-of-list\n");
+    assert!(screen.contains("Attach to a session"), "{screen}");
+    assert!(!screen.contains("attachment.txt"), "{screen}");
+    terminal.type_line("exit");
+}

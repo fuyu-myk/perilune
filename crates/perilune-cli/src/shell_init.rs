@@ -9,14 +9,27 @@ use std::process::ExitCode;
 use anyhow::{Result, bail};
 use perilune_config::{Chord, Config, Paths, PromptLayout, ShellAction};
 
-pub fn run(paths: &Paths, shell: &str) -> Result<ExitCode> {
+pub fn run(paths: &Paths, shell: &str, cli: clap::Command) -> Result<ExitCode> {
     let config = Config::load(paths).unwrap_or_default();
     match shell {
-        "fish" => print!("{}", fish_init(&config)),
+        "fish" => print!(
+            "{}{}{FISH_SESSION_COMPLETIONS}",
+            fish_init(&config),
+            completions(clap_complete::Shell::Fish, cli)
+        ),
         "zsh" => print!("{}", zsh_init(&config)),
         other => bail!("{other:?} is not supported; use fish or zsh"),
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// Session ids for the commands that take one, which static completions cannot know.
+const FISH_SESSION_COMPLETIONS: &str = "complete -c peri -n '__fish_seen_subcommand_from attach kill rename last-output' -f -a '(peri list --ids 2>/dev/null)'\n";
+
+pub fn completions(shell: clap_complete::Shell, mut cli: clap::Command) -> String {
+    let mut out = Vec::new();
+    clap_complete::generate(shell, &mut cli, "peri", &mut out);
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 pub fn zsh_init(config: &Config) -> String {
