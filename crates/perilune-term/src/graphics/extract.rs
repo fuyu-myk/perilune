@@ -48,6 +48,13 @@ impl Extractor {
     /// ranges into the returned buffer, which also holds bytes carried over from the
     /// previous call.
     pub fn split<'a>(&mut self, input: &'a [u8]) -> (Cow<'a, [u8]>, Vec<Piece>) {
+        let mut pieces = Vec::new();
+        let ended_by_escape = self.open.as_ref().is_some_and(|open| open.after_escape)
+            && input.first().is_some_and(|byte| *byte != b'\\');
+        if ended_by_escape && let Some(open) = self.open.take() {
+            pieces.extend(finish(open));
+            self.carry = vec![ESC];
+        }
         let data: Cow<'a, [u8]> = if self.carry.is_empty() {
             Cow::Borrowed(input)
         } else {
@@ -55,8 +62,25 @@ impl Extractor {
             joined.extend_from_slice(input);
             Cow::Owned(joined)
         };
-        let pieces = self.scan(&data);
+        pieces.extend(self.scan(&data));
         (data, pieces)
+    }
+
+    /// The bytes of a sequence still waiting for its end, so another parser can be
+    /// brought to the same point.
+    pub fn pending(&self) -> Vec<u8> {
+        let mut out = self.carry.clone();
+        if let Some(open) = self.open.as_ref().filter(|open| !open.oversized) {
+            out.extend_from_slice(match open.kind {
+                Kind::Kitty => KITTY,
+                Kind::Iterm => ITERM_FILE,
+            });
+            out.extend_from_slice(&open.body);
+            if open.after_escape {
+                out.push(ESC);
+            }
+        }
+        out
     }
 
     fn scan(&mut self, bytes: &[u8]) -> Vec<Piece> {
@@ -135,8 +159,11 @@ fn push_text(pieces: &mut Vec<Piece>, range: Range<usize>) {
 /// `None` when the input ran out first.
 fn continue_sequence(open: &mut Open, bytes: &[u8]) -> Option<usize> {
     if open.after_escape {
+        if bytes.is_empty() {
+            return None;
+        }
         open.after_escape = false;
-        return Some(usize::from(bytes.first() == Some(&b'\\')));
+        return Some(1);
     }
     let end = bytes
         .iter()
@@ -222,6 +249,28 @@ mod tests {
             ["text:a", "cell-size?", "text:b"]
         );
         assert_eq!(run(&[b"\x1b[14t"]), ["text:\x1b[14t"]);
+    }
+
+    #[test]
+    fn an_escape_ending_a_sequence_at_a_read_boundary_starts_the_next_one() {
+        assert_eq!(
+            run(&[b"\x1b_Gi=1;AA\x1b", b"[31mred"]),
+            ["kitty:i=1;AA", "text:\x1b[31mred"]
+        );
+        assert_eq!(
+            run(&[b"\x1b_Gi=1;AA\x1b", b"\\z"]),
+            ["kitty:i=1;AA", "text:z"]
+        );
+    }
+
+    #[test]
+    fn a_half_received_sequence_can_be_handed_to_another_parser() {
+        let mut first = Extractor::default();
+        first.split(b"text\x1b_Ga=T;QUJ");
+        let mut second = Extractor::default();
+        second.split(&first.pending());
+        let (_, pieces) = second.split(b"D\x1b\\");
+        assert_eq!(pieces, [Piece::Kitty(b"a=T;QUJD".to_vec())]);
     }
 
     #[test]

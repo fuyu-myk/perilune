@@ -182,36 +182,37 @@ impl Graphics {
             control.size(),
             (!control.unicode).then_some(room),
         );
-        self.store.insert(
-            id,
-            super::StoredImage {
-                columns,
-                rows,
-                ..stored
-            },
-        );
+        let resized = super::StoredImage {
+            columns,
+            rows,
+            ..stored
+        };
         if control.number > 0 {
             control.id = id;
         }
         let mut outcome = reply(&control, Ok(()));
-        if !control.unicode {
-            outcome.place = Some(Placement {
-                image: id,
-                columns,
-                rows,
-                keep_cursor: control.keep_cursor,
-            });
+        if control.unicode {
+            self.keep(id, resized);
+            return outcome;
         }
+        let placement = self.own_id();
+        self.keep(placement, resized);
+        outcome.place = Some(Placement {
+            image: placement,
+            columns,
+            rows,
+            keep_cursor: control.keep_cursor,
+        });
         outcome
     }
 
     fn delete(&mut self, control: &Control) {
         match control.delete.to_ascii_lowercase() {
             b'a' | 0 => self.store.clear(),
-            b'i' => self.store.remove(control.id),
+            b'i' => self.store.remove_source(control.id),
             b'n' => {
                 if let Some(id) = self.numbers.remove(&control.number) {
-                    self.store.remove(id);
+                    self.store.remove_source(id);
                 }
             }
             _ => {}
@@ -311,6 +312,40 @@ mod tests {
         let end = format!("q=2,m=0;{rest}");
         assert_eq!(graphics.kitty(end.as_bytes(), ROOM), Outcome::default());
         assert_eq!(graphics.store.get(5).unwrap().data.rgba.len(), 16);
+    }
+
+    #[test]
+    fn placing_again_keeps_earlier_placements_at_their_size() {
+        let rgba = STANDARD.encode([9u8; 20 * 20 * 4]);
+        let mut graphics = graphics();
+        let sent = format!("q=2,i=7,a=t,f=32,s=20,v=20;{rgba}");
+        graphics.kitty(sent.as_bytes(), ROOM);
+        let small = graphics.kitty(b"q=2,a=p,i=7,c=2,r=2", ROOM).place.unwrap();
+        let large = graphics.kitty(b"q=2,a=p,i=7,c=6,r=6", ROOM).place.unwrap();
+        assert_ne!(small.image, large.image);
+        assert_eq!(graphics.store.get(small.image).unwrap().columns, 2);
+        assert_eq!(graphics.store.get(large.image).unwrap().columns, 6);
+        graphics.kitty(b"a=d,d=I,i=7", ROOM);
+        assert!(
+            graphics.store.is_empty(),
+            "deleting the image removes its placements"
+        );
+    }
+
+    #[test]
+    fn own_ids_skip_ones_a_snapshot_brought_along() {
+        let rgba = STANDARD.encode([9u8; 4]);
+        let mut graphics = graphics();
+        let from_snapshot = format!(
+            "q=2,i={},a=t,f=32,s=1,v=1;{rgba}",
+            super::super::FIRST_OWN_ID
+        );
+        graphics.kitty(from_snapshot.as_bytes(), ROOM);
+        let png = decode::encode_png(1, 1, &[1, 2, 3, 255]);
+        let next = format!("a=T,f=100;{}", STANDARD.encode(png));
+        let placed = graphics.kitty(next.as_bytes(), ROOM).place.unwrap();
+        assert_ne!(placed.image, super::super::FIRST_OWN_ID);
+        assert_eq!(graphics.store.len(), 2);
     }
 
     #[test]

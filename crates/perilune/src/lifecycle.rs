@@ -228,6 +228,18 @@ impl App {
         let Some(action) = crate::menu::action_for(id) else {
             return Task::none();
         };
+        let settings_in_front = self
+            .settings
+            .as_ref()
+            .is_some_and(|settings| settings.focused);
+        if settings_in_front
+            && matches!(
+                action,
+                perilune_config::AppAction::ClosePane | perilune_config::AppAction::CloseTab
+            )
+        {
+            return self.close_settings();
+        }
         let target = self
             .last_focused
             .filter(|window| self.windows.contains_key(window))
@@ -240,9 +252,17 @@ impl App {
     }
 
     pub fn on_window_event(&mut self, window: window::Id, event: window::Event) -> Task<Message> {
-        if self.is_settings_window(window) {
+        if let Some(settings) = self
+            .settings
+            .as_mut()
+            .filter(|settings| settings.id == window)
+        {
             return match event {
                 window::Event::CloseRequested => self.close_settings(),
+                window::Event::Focused | window::Event::Unfocused => {
+                    settings.focused = matches!(event, window::Event::Focused);
+                    Task::none()
+                }
                 _ => Task::none(),
             };
         }

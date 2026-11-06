@@ -104,6 +104,7 @@ pub enum SettingsMessage {
 pub struct SettingsWindow {
     pub id: window::Id,
     pub state: SettingsState,
+    pub focused: bool,
 }
 
 pub struct SettingsState {
@@ -231,6 +232,7 @@ impl App {
         self.settings = Some(SettingsWindow {
             id,
             state: SettingsState::from_config(&self.config),
+            focused: true,
         });
         opened.discard()
     }

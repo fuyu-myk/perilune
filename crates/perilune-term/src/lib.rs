@@ -108,10 +108,12 @@ impl<L: EventListener + Clone> Screen<L> {
             match piece {
                 graphics::Piece::Text(range) => self.feed_text(&data[range], &mut on_segment),
                 graphics::Piece::Kitty(body) => {
+                    self.flush_sync();
                     let outcome = self.graphics.kitty(&body, self.room());
                     self.apply(outcome);
                 }
                 graphics::Piece::Iterm(body) => {
+                    self.flush_sync();
                     let outcome = self.graphics.iterm(&body, self.room());
                     self.apply(outcome);
                 }
@@ -125,12 +127,25 @@ impl<L: EventListener + Clone> Screen<L> {
         }
     }
 
+    /// Where an image would start: a line that is full waits to wrap, so its image goes
+    /// at the start of the next one.
     fn room(&self) -> graphics::Room {
+        let cursor = &self.term.grid().cursor;
         graphics::Room {
-            column: self.term.grid().cursor.point.column.0,
+            column: if cursor.input_needs_wrap {
+                0
+            } else {
+                cursor.point.column.0
+            },
             columns: self.term.columns(),
             lines: self.term.screen_lines(),
         }
+    }
+
+    /// Clears the parser's partial state, for a client that starts from a snapshot.
+    pub fn reset_input(&mut self) {
+        self.extractor = graphics::Extractor::default();
+        self.graphics.forget_transfer();
     }
 
     /// Answers the program and writes the placeholders that show a placed image.
@@ -138,17 +153,27 @@ impl<L: EventListener + Clone> Screen<L> {
         if let Some(reply) = outcome.reply {
             self.listener.send_event(Event::PtyWrite(reply));
         }
-        let Some(place) = outcome.place else {
-            return;
-        };
+        if let Some(place) = outcome.place {
+            self.place(place);
+        }
+        if self.graphics.wants_collection() {
+            let shown = graphics::shown_images(&mut self.term);
+            self.graphics.collect(&shown);
+        }
+    }
+
+    fn place(&mut self, place: graphics::Placement) {
+        if self.term.grid().cursor.input_needs_wrap {
+            self.advance(b"\r\n");
+        }
+        let saved = place.keep_cursor.then(|| self.term.grid().cursor.clone());
         let foreground = sgr_foreground(self.term.grid().cursor.template.fg);
         let start = self.term.grid().cursor.point.column.0;
         let cells =
             graphics::placeholder::draw(place.image, place.columns, place.rows, start, &foreground);
-        if place.keep_cursor {
-            self.advance(format!("\x1b7{cells}\x1b8").as_bytes());
-        } else {
-            self.advance(cells.as_bytes());
+        self.advance(cells.as_bytes());
+        if let Some(cursor) = saved {
+            self.term.grid_mut().cursor = cursor;
         }
     }
 
@@ -281,8 +306,9 @@ impl<L: EventListener + Clone> Screen<L> {
 
     /// Images still on screen are sent ahead of the grid, so their placeholders draw.
     pub fn snapshot(&mut self, options: SnapshotOptions) -> Vec<u8> {
-        let mut out = graphics::transmissions(&self.graphics.store, &self.term);
+        let mut out = graphics::transmissions(&self.graphics.store, &mut self.term);
         out.extend(snapshot(&mut self.term, options));
+        out.extend(self.extractor.pending());
         out
     }
 }
@@ -427,6 +453,108 @@ mod tests {
         screen.set_cell_size(9, 18);
         screen.feed(b"\x1b[16t", |_, _, _| {});
         assert_eq!(*listener.0.lock().unwrap(), ["\x1b[6;18;9t"]);
+    }
+
+    fn image_ids(screen: &Screen<VoidListener>) -> Vec<u32> {
+        let mut ids: Vec<u32> = placeholder_slots(screen)
+            .iter()
+            .map(|slot| slot.image)
+            .collect();
+        ids.dedup();
+        ids
+    }
+
+    #[test]
+    fn images_sent_after_a_reattach_never_replace_earlier_ones() {
+        let mut host = screen(20, 8);
+        host.set_cell_size(10, 20);
+        host.feed(&kitty_png(20, 20), |_, _, _| {});
+        let mut client = round_trip(&mut host, SnapshotOptions { scrollback: false });
+        client.set_cell_size(10, 20);
+        client.feed(b"\r\n", |_, _, _| {});
+        client.feed(&kitty_png(30, 20), |_, _, _| {});
+        let ids = image_ids(&client);
+        assert_eq!(ids.len(), 2, "{ids:?}");
+        let widths: Vec<u32> = ids
+            .iter()
+            .map(|id| client.images().get(*id).unwrap().data.width)
+            .collect();
+        assert_eq!(widths, [20, 30]);
+    }
+
+    #[test]
+    fn images_inside_a_synchronized_update_use_the_cursor_it_set() {
+        let mut screen = screen(30, 6);
+        screen.set_cell_size(10, 20);
+        let mut bytes = b"\x1b[?2026h\x1b[2;21H\x1b[31m".to_vec();
+        bytes.extend(kitty_png(30, 40));
+        bytes.extend(b"X\x1b[?2026l");
+        screen.feed(&bytes, |_, _, _| {});
+        let grid = screen.term().grid();
+        let first_column = |line: i32| {
+            (0..grid.columns())
+                .find(|column| grid[Line(line)][Column(*column)].c == placeholder::PLACEHOLDER)
+        };
+        assert_eq!(first_column(1), Some(20));
+        assert_eq!(first_column(2), Some(20));
+        let after = &grid[Line(2)][Column(23)];
+        assert_eq!(after.c, 'X');
+        assert_eq!(
+            after.fg,
+            alacritty_terminal::vte::ansi::Color::Named(
+                alacritty_terminal::vte::ansi::NamedColor::Red
+            )
+        );
+    }
+
+    #[test]
+    fn snapshots_carry_images_from_the_screen_under_a_full_screen_program() {
+        let mut original = screen(20, 6);
+        original.set_cell_size(10, 20);
+        original.feed(&kitty_png(20, 20), |_, _, _| {});
+        original.feed(b"\x1b[?1049h", |_, _, _| {});
+        let mut copy = round_trip(&mut original, SnapshotOptions { scrollback: false });
+        copy.feed(b"\x1b[?1049l", |_, _, _| {});
+        let ids = image_ids(&copy);
+        assert_eq!(ids.len(), 1);
+        assert!(copy.images().get(ids[0]).is_some());
+    }
+
+    #[test]
+    fn keeping_the_cursor_leaves_the_programs_saved_cursor_alone() {
+        let mut screen = screen(20, 6);
+        screen.set_cell_size(10, 20);
+        screen.feed(b"\x1b[3;5H\x1b7\x1b[1;1H", |_, _, _| {});
+        let png = graphics::encode_test_png(20, 20);
+        use base64::Engine as _;
+        let data = base64::engine::general_purpose::STANDARD.encode(png);
+        screen.feed(
+            format!("\x1b_Ga=T,f=100,C=1;{data}\x1b\\").as_bytes(),
+            |_, _, _| {},
+        );
+        assert_eq!(screen.term().grid().cursor.point.line.0, 0);
+        screen.feed(b"\x1b8", |_, _, _| {});
+        let point = screen.term().grid().cursor.point;
+        assert_eq!((point.line.0, point.column.0), (2, 4));
+    }
+
+    #[test]
+    fn attaching_mid_transfer_does_not_print_the_rest_as_text() {
+        let mut host = screen(20, 4);
+        host.set_cell_size(10, 20);
+        let full = kitty_png(10, 10);
+        let (first, rest) = full.split_at(full.len() / 2);
+        host.feed(first, |_, _, _| {});
+        let mut client = round_trip(&mut host, SnapshotOptions { scrollback: false });
+        client.set_cell_size(10, 20);
+        host.feed(rest, |_, _, _| {});
+        client.feed(rest, |_, _, _| {});
+        assert!(
+            text_of(&client).iter().all(|line| !line.contains('=')),
+            "{:?}",
+            text_of(&client)
+        );
+        assert_eq!(image_ids(&client).len(), 1);
     }
 
     #[test]

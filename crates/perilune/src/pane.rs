@@ -259,6 +259,10 @@ impl Reader {
         loop {
             let session = attached.info.id;
             let since = Instant::now();
+            self.screen
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .reset_input();
             events::send(AppEvent::Connected {
                 pane: self.id,
                 sender: attached.sender.clone(),

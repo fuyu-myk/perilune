@@ -37,13 +37,15 @@ mod platform {
     const BEHIND_CONTENT: f64 = -1.0;
 
     pub fn set_glass(window: &impl HasWindowHandle, enabled: bool) -> Result<(), GlassError> {
-        let RawWindowHandle::AppKit(handle) = window.window_handle()?.as_raw() else {
+        let handle = window.window_handle()?;
+        let RawWindowHandle::AppKit(appkit) = handle.as_raw() else {
             return Err(GlassError::Unsupported);
         };
         let main = MainThreadMarker::new().ok_or(GlassError::NotMainThread)?;
         // SAFETY: an AppKit window handle points at the window's live content view, and
-        // the toolkit only hands it out on the main thread while the window exists.
-        let view = unsafe { handle.ns_view.cast::<NSView>().as_ref() };
+        // the toolkit only hands it out on the main thread while the window exists. The
+        // view is borrowed no longer than `handle`, which keeps that guarantee in force.
+        let view: &NSView = unsafe { appkit.ns_view.cast::<NSView>().as_ref() };
         remove_backdrops(view);
         if enabled {
             let backdrop = backdrop(main, view);

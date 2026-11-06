@@ -7,15 +7,21 @@ use iced::wgpu;
 
 use crate::frame::FrameImage;
 
-const UNUSED_TRIMS_BEFORE_DROP: u32 = 600;
+/// Frames an image may go unseen before its texture is dropped.
+const UNUSED_FRAMES_BEFORE_DROP: u64 = 120;
+/// GPU memory image textures may hold; past it the least recently shown go first.
+const TEXTURE_BUDGET: usize = 256 * 1024 * 1024;
 
 struct Cached {
     view: wgpu::TextureView,
-    unused_trims: u32,
+    bytes: usize,
+    shown_in: u64,
 }
 
 pub(crate) struct ImageCache {
     textures: HashMap<u64, Cached>,
+    bytes: usize,
+    frame: u64,
     sampler: wgpu::Sampler,
     format: wgpu::TextureFormat,
 }
@@ -30,6 +36,8 @@ impl ImageCache {
         });
         Self {
             textures: HashMap::new(),
+            bytes: 0,
+            frame: 0,
             sampler,
             format: if srgb {
                 wgpu::TextureFormat::Rgba8UnormSrgb
@@ -55,7 +63,11 @@ impl ImageCache {
         image: &FrameImage,
     ) {
         if let Some(cached) = self.textures.get_mut(&image.key) {
-            cached.unused_trims = 0;
+            cached.shown_in = self.frame;
+            return;
+        }
+        let largest = device.limits().max_texture_dimension_2d;
+        if image.width > largest || image.height > largest {
             return;
         }
         let size = wgpu::Extent3d {
@@ -93,22 +105,49 @@ impl ImageCache {
             image.key,
             Cached {
                 view,
-                unused_trims: 0,
+                bytes: image.rgba.len(),
+                shown_in: self.frame,
             },
         );
+        self.bytes += image.rgba.len();
     }
 
-    /// Drops textures no frame has shown for a while and returns their keys.
+    /// Runs after each frame: drops textures no frame has shown for a while, then the
+    /// least recently shown ones beyond the budget, and returns their keys.
     pub(crate) fn trim(&mut self) -> Vec<u64> {
-        let mut dropped = Vec::new();
-        self.textures.retain(|key, cached| {
-            cached.unused_trims += 1;
-            let keep = cached.unused_trims < UNUSED_TRIMS_BEFORE_DROP;
-            if !keep {
-                dropped.push(*key);
+        let frame = self.frame;
+        let mut dropped: Vec<u64> = self
+            .textures
+            .iter()
+            .filter(|(_, cached)| frame - cached.shown_in >= UNUSED_FRAMES_BEFORE_DROP)
+            .map(|(key, _)| *key)
+            .collect();
+        let mut by_age: Vec<(u64, u64)> = self
+            .textures
+            .iter()
+            .filter(|(key, cached)| cached.shown_in < frame && !dropped.contains(key))
+            .map(|(key, cached)| (cached.shown_in, *key))
+            .collect();
+        by_age.sort_unstable();
+        let mut held = self.bytes
+            - dropped
+                .iter()
+                .filter_map(|key| self.textures.get(key))
+                .map(|cached| cached.bytes)
+                .sum::<usize>();
+        for (_, key) in by_age {
+            if held <= TEXTURE_BUDGET {
+                break;
             }
-            keep
-        });
+            held -= self.textures.get(&key).map_or(0, |cached| cached.bytes);
+            dropped.push(key);
+        }
+        for key in &dropped {
+            if let Some(cached) = self.textures.remove(key) {
+                self.bytes -= cached.bytes;
+            }
+        }
+        self.frame += 1;
         dropped
     }
 }

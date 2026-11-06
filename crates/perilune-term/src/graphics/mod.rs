@@ -8,19 +8,27 @@ mod iterm;
 mod kitty;
 pub mod placeholder;
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use alacritty_terminal::Term;
 use alacritty_terminal::event::EventListener;
-use alacritty_terminal::grid::Dimensions;
+use alacritty_terminal::grid::{Dimensions, Grid};
 use alacritty_terminal::index::{Column, Line};
+use alacritty_terminal::term::TermMode;
+use alacritty_terminal::term::cell::Cell;
 
 pub use extract::{Extractor, Piece};
 
 /// Pixel memory a screen keeps for images before dropping the oldest.
 const MAX_STORED_BYTES: usize = 192 * 1024 * 1024;
+const MAX_IMAGES: usize = 4096;
+/// What even a one-pixel image counts against the memory limit.
+const MIN_CHARGE: usize = 4096;
+/// Recent images are kept even when no cell shows them yet, since a program may send
+/// an image before the placeholders that show it.
+const KEEP_RECENT: usize = 32;
 /// Placeholder rows and columns are numbered with this many combining marks.
 const MAX_CELLS: u32 = 297;
 /// Ids Perilune hands out itself, clear of the small ids programs pick.
@@ -48,33 +56,66 @@ pub struct StoredImage {
     pub rows: u16,
     /// Fill the box instead of fitting inside it with the image's own proportions.
     pub stretch: bool,
+    /// The id the program knows the image by; placements get ids of their own.
+    pub source: u32,
 }
 
+impl StoredImage {
+    fn charge(&self) -> usize {
+        self.data.rgba.len().max(MIN_CHARGE)
+    }
+}
+
+#[derive(Debug)]
+struct Entry {
+    image: StoredImage,
+    age: u64,
+}
+
+/// Images by id, dropping the least recently stored when over the memory or count limit.
 #[derive(Debug, Default)]
 pub struct ImageStore {
-    images: HashMap<u32, StoredImage>,
-    order: VecDeque<u32>,
+    images: HashMap<u32, Entry>,
+    by_age: BTreeMap<u64, u32>,
+    next_age: u64,
     bytes: usize,
 }
 
 impl ImageStore {
     pub fn get(&self, id: u32) -> Option<&StoredImage> {
-        self.images.get(&id)
+        self.images.get(&id).map(|entry| &entry.image)
     }
 
+    pub fn len(&self) -> usize {
+        self.images.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.images.is_empty()
+    }
+
+    /// Oldest first.
     pub fn iter(&self) -> impl Iterator<Item = (u32, &StoredImage)> {
-        self.order
-            .iter()
-            .filter_map(|id| self.images.get(id).map(|image| (*id, image)))
+        self.by_age
+            .values()
+            .filter_map(|id| self.images.get(id).map(|entry| (*id, &entry.image)))
+    }
+
+    fn contains(&self, id: u32) -> bool {
+        self.images.contains_key(&id)
     }
 
     fn insert(&mut self, id: u32, image: StoredImage) {
         self.remove(id);
-        self.bytes += image.data.rgba.len();
-        self.images.insert(id, image);
-        self.order.push_back(id);
-        while self.bytes > MAX_STORED_BYTES && self.order.len() > 1 {
-            let Some(oldest) = self.order.front().copied() else {
+        self.bytes += image.charge();
+        let age = self.next_age;
+        self.next_age += 1;
+        self.images.insert(id, Entry { image, age });
+        self.by_age.insert(age, id);
+        while (self.bytes > MAX_STORED_BYTES || self.images.len() > MAX_IMAGES)
+            && self.images.len() > 1
+        {
+            let Some((_, oldest)) = self.by_age.pop_first() else {
                 break;
             };
             self.remove(oldest);
@@ -82,9 +123,37 @@ impl ImageStore {
     }
 
     fn remove(&mut self, id: u32) {
-        if let Some(image) = self.images.remove(&id) {
-            self.bytes -= image.data.rgba.len();
-            self.order.retain(|stored| *stored != id);
+        if let Some(entry) = self.images.remove(&id) {
+            self.bytes -= entry.image.charge();
+            self.by_age.remove(&entry.age);
+        }
+    }
+
+    /// Removes an image the program named, with every placement made from it.
+    fn remove_source(&mut self, source: u32) {
+        let made_from: Vec<u32> = self
+            .images
+            .iter()
+            .filter(|(_, entry)| entry.image.source == source)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in made_from {
+            self.remove(id);
+        }
+    }
+
+    /// Keeps what the screen shows and the most recent images, dropping the rest.
+    fn retain_shown(&mut self, shown: &HashSet<u32>) {
+        let unshown: Vec<u32> = self
+            .by_age
+            .values()
+            .rev()
+            .skip(KEEP_RECENT)
+            .filter(|id| !shown.contains(id))
+            .copied()
+            .collect();
+        for id in unshown {
+            self.remove(id);
         }
     }
 
@@ -130,6 +199,7 @@ pub struct Graphics {
     numbers: HashMap<u32, u32>,
     next_id: u32,
     cell: (u32, u32),
+    collect_at: usize,
 }
 
 impl Graphics {
@@ -149,13 +219,19 @@ impl Graphics {
         }
     }
 
+    /// An unused id from Perilune's own range. The store never holds more images than
+    /// the range has ids, so a free one is always found.
     fn own_id(&mut self) -> u32 {
-        if !(FIRST_OWN_ID..=LAST_OWN_ID).contains(&self.next_id) {
-            self.next_id = FIRST_OWN_ID;
+        loop {
+            if !(FIRST_OWN_ID..=LAST_OWN_ID).contains(&self.next_id) {
+                self.next_id = FIRST_OWN_ID;
+            }
+            let id = self.next_id;
+            self.next_id += 1;
+            if !self.store.contains(id) {
+                return id;
+            }
         }
-        let id = self.next_id;
-        self.next_id += 1;
-        id
     }
 
     fn store(&mut self, id: u32, pixels: decode::Pixels, columns: u16, rows: u16, stretch: bool) {
@@ -165,15 +241,41 @@ impl Graphics {
             height: pixels.height,
             rgba: pixels.rgba.into(),
         };
-        self.store.insert(
-            id,
-            StoredImage {
-                data: Arc::new(data),
-                columns,
-                rows,
-                stretch,
-            },
-        );
+        let image = StoredImage {
+            data: Arc::new(data),
+            columns,
+            rows,
+            stretch,
+            source: id,
+        };
+        self.keep(id, image);
+    }
+
+    /// Stores an image under `id`. An id from Perilune's own range, as a reattached
+    /// snapshot carries, moves the allocator past it so new images never reuse it.
+    fn keep(&mut self, id: u32, image: StoredImage) {
+        if (FIRST_OWN_ID..LAST_OWN_ID).contains(&id) && id >= self.next_id {
+            self.next_id = id + 1;
+        }
+        self.store.insert(id, image);
+        if self.numbers.len() > self.store.len() {
+            let store = &self.store;
+            self.numbers.retain(|_, id| store.contains(*id));
+        }
+    }
+
+    pub fn forget_transfer(&mut self) {
+        self.transfer = None;
+    }
+
+    /// Whether enough images have accumulated to look for ones no cell shows.
+    pub fn wants_collection(&self) -> bool {
+        self.store.len() > self.collect_at.max(KEEP_RECENT * 4)
+    }
+
+    pub fn collect(&mut self, shown: &HashSet<u32>) {
+        self.store.retain_shown(shown);
+        self.collect_at = self.store.len() * 2;
     }
 
     /// The box an image covers: the requested size where given, the rest from its
@@ -218,7 +320,7 @@ pub(crate) fn encode_test_png(width: u32, height: u32) -> Vec<u8> {
 
 /// Kitty escapes that recreate the images the placeholders on `term` show, for a
 /// client attaching to a screen it has not seen.
-pub fn transmissions<L: EventListener>(store: &ImageStore, term: &Term<L>) -> Vec<u8> {
+pub fn transmissions<L: EventListener>(store: &ImageStore, term: &mut Term<L>) -> Vec<u8> {
     use base64::Engine as _;
     let shown = shown_images(term);
     let mut out = Vec::new();
@@ -248,8 +350,21 @@ pub fn transmissions<L: EventListener>(store: &ImageStore, term: &Term<L>) -> Ve
     out
 }
 
-fn shown_images<L: EventListener>(term: &Term<L>) -> HashSet<u32> {
-    let grid = term.grid();
+/// Images placeholders show on either screen. The primary screen is read by briefly
+/// swapping, and the alternate grid is then put back exactly as it was.
+pub fn shown_images<L: EventListener>(term: &mut Term<L>) -> HashSet<u32> {
+    let mut shown = shown_in(term.grid());
+    if term.mode().contains(TermMode::ALT_SCREEN) {
+        let alt_grid = term.grid().clone();
+        term.swap_alt();
+        shown.extend(shown_in(term.grid()));
+        term.swap_alt();
+        *term.grid_mut() = alt_grid;
+    }
+    shown
+}
+
+fn shown_in(grid: &Grid<Cell>) -> HashSet<u32> {
     let mut shown = HashSet::new();
     for line in grid.topmost_line().0..=grid.bottommost_line().0 {
         let row = &grid[Line(line)];
@@ -304,6 +419,7 @@ mod tests {
                     columns: 1,
                     rows: 1,
                     stretch: false,
+                    source: id,
                 },
             );
         }
