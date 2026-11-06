@@ -241,3 +241,14 @@ fn stale_sockets_are_listed_and_pruned() {
     assert_eq!(prune_stale(&sandbox.paths).unwrap().len(), 1);
     assert!(list_sessions(&sandbox.paths).unwrap().is_empty());
 }
+
+#[test]
+fn detached_sessions_end_after_the_configured_timeout() {
+    let sandbox = Sandbox::new();
+    let config = &sandbox.paths.config_file;
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    std::fs::write(config, "[session]\ndetached_timeout = \"1s\"\n").unwrap();
+    let id = sandbox.spawn(&["/bin/sh", "-c", "sleep 600"]);
+    assert!(Connection::open(&sandbox.paths, id).is_ok());
+    wait_until(|| live_sessions(&sandbox.paths).unwrap().is_empty());
+}

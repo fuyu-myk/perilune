@@ -63,6 +63,7 @@ pub struct HostConfig {
     pub command: Vec<OsString>,
     pub paths: Paths,
     pub notifications: (bool, u64),
+    pub detached_timeout: Option<std::time::Duration>,
 }
 
 fn main() -> ExitCode {
@@ -97,6 +98,7 @@ fn start(args: Args) -> Result<()> {
         background: args.background.unwrap_or([0x14, 0x14, 0x1c]),
         command: args.command,
         notifications: notification_settings(&paths),
+        detached_timeout: detached_timeout(&paths),
         paths,
     };
     tokio::runtime::Builder::new_current_thread()
@@ -112,6 +114,14 @@ fn notification_settings(paths: &Paths) -> (bool, u64) {
         .app
         .notifications;
     (settings.enabled, settings.min_duration.0)
+}
+
+fn detached_timeout(paths: &Paths) -> Option<std::time::Duration> {
+    let timeout = perilune_config::Config::load(paths)
+        .unwrap_or_default()
+        .session
+        .detached_timeout;
+    (!timeout.is_zero()).then(|| timeout.as_duration())
 }
 
 /// The first stdout line tells the spawning client whether the session is up.

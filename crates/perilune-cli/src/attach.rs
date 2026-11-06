@@ -3,15 +3,13 @@ use std::process::ExitCode;
 
 use anyhow::{Context, Result, bail};
 use perilune_client::{Connection, SessionSender, refreshable_env};
-use perilune_config::Paths;
+use perilune_config::{Chord, Config, Paths};
 use perilune_proto::{AttachRequest, HostMessage, SessionId, WinSize};
 use signal_hook::consts::{SIGTERM, SIGWINCH};
 use signal_hook::iterator::Signals;
 
 use crate::sessions::{self, current_session, resolve};
 
-const DETACH_BYTE: u8 = 0x1c;
-const DETACH_KITTY: &[u8] = b"\x1b[92;5u";
 const ENTER_SCREEN: &str = "\x1b[?1049h\x1b[H\x1b[2J";
 const RESET_TERMINAL: &str = concat!(
     "\x1b[0m\x1b[?25h\x1b[0 q\x1b[r",
@@ -52,9 +50,10 @@ pub fn attach_id(paths: &Paths, id: SessionId, scrollback: bool) -> Result<ExitC
         env: refreshable_env(),
         replay_scrollback: scrollback,
     };
+    let detach_key = DetachKey::from_config(paths);
     let (sender, mut receiver) = connection.attach(request)?;
     let guard = TerminalGuard::enter()?;
-    spawn_input_relay(sender.clone());
+    spawn_input_relay(sender.clone(), detach_key);
     spawn_signal_relay(sender)?;
 
     let mut stdout = io::stdout().lock();
@@ -98,7 +97,66 @@ fn terminal_size() -> WinSize {
     WinSize::cells(cols, rows)
 }
 
-fn spawn_input_relay(sender: SessionSender) {
+/// The chord that detaches, as a terminal sends it in legacy and kitty keyboard modes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DetachKey {
+    byte: u8,
+    kitty: Vec<u8>,
+}
+
+impl DetachKey {
+    const DEFAULT: char = '\\';
+
+    fn from_config(paths: &Paths) -> Self {
+        let configured = Config::load(paths)
+            .ok()
+            .map(|config| config.session.detach_key);
+        match configured.as_deref().map(str::parse::<Chord>) {
+            Some(Ok(chord)) => Self::from_chord(&chord).unwrap_or_else(|| {
+                eprintln!("peri: only ctrl chords can detach; using ctrl-\\");
+                Self::ctrl(Self::DEFAULT).expect("ctrl-\\ is a control character")
+            }),
+            _ => Self::ctrl(Self::DEFAULT).expect("ctrl-\\ is a control character"),
+        }
+    }
+
+    fn from_chord(chord: &Chord) -> Option<Self> {
+        let only_ctrl = chord.modifiers.ctrl
+            && !chord.modifiers.cmd
+            && !chord.modifiers.alt
+            && !chord.modifiers.shift;
+        let mut chars = chord.key.chars();
+        let key = chars
+            .next()
+            .filter(|_| chars.next().is_none() && only_ctrl)?;
+        Self::ctrl(key)
+    }
+
+    fn ctrl(key: char) -> Option<Self> {
+        let byte = match key {
+            'a'..='z' => key as u8 - b'a' + 1,
+            '\\' => 0x1c,
+            ']' => 0x1d,
+            '^' => 0x1e,
+            '_' => 0x1f,
+            _ => return None,
+        };
+        Some(Self {
+            byte,
+            kitty: format!("\x1b[{};5u", key as u32).into_bytes(),
+        })
+    }
+
+    fn position(&self, bytes: &[u8]) -> Option<usize> {
+        let plain = bytes.iter().position(|&byte| byte == self.byte);
+        let kitty = bytes
+            .windows(self.kitty.len())
+            .position(|window| window == self.kitty);
+        plain.into_iter().chain(kitty).min()
+    }
+}
+
+fn spawn_input_relay(sender: SessionSender, detach_key: DetachKey) {
     std::thread::spawn(move || {
         let mut stdin = io::stdin().lock();
         let mut buffer = [0u8; 8192];
@@ -109,11 +167,10 @@ fn spawn_input_relay(sender: SessionSender) {
                 Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
                 Err(_) => break,
             };
-            if let Some(index) = detach_position(read) {
+            if let Some(index) = detach_key.position(read) {
                 let before = &read[..index];
-                if (!before.is_empty() && sender.input(before).is_err()) || sender.detach().is_err()
-                {
-                    break;
+                if before.is_empty() || sender.input(before).is_ok() {
+                    sender.detach().ok();
                 }
                 break;
             }
@@ -122,14 +179,6 @@ fn spawn_input_relay(sender: SessionSender) {
             }
         }
     });
-}
-
-fn detach_position(bytes: &[u8]) -> Option<usize> {
-    let plain = bytes.iter().position(|&byte| byte == DETACH_BYTE);
-    let kitty = bytes
-        .windows(DETACH_KITTY.len())
-        .position(|window| window == DETACH_KITTY);
-    plain.into_iter().chain(kitty).min()
 }
 
 fn spawn_signal_relay(sender: SessionSender) -> Result<()> {
@@ -191,8 +240,18 @@ mod tests {
 
     #[test]
     fn detach_key_is_found_in_either_encoding() {
-        assert_eq!(detach_position(b"ls\x1c"), Some(2));
-        assert_eq!(detach_position(b"x\x1b[92;5u"), Some(1));
-        assert_eq!(detach_position(b"plain typing"), None);
+        let key = DetachKey::ctrl('\\').unwrap();
+        assert_eq!(key.position(b"ls\x1c"), Some(2));
+        assert_eq!(key.position(b"x\x1b[92;5u"), Some(1));
+        assert_eq!(key.position(b"plain typing"), None);
+    }
+
+    #[test]
+    fn detach_keys_come_from_ctrl_chords_only() {
+        let key = DetachKey::from_chord(&"ctrl-b".parse().unwrap()).unwrap();
+        assert_eq!(key.byte, 0x02);
+        assert_eq!(key.kitty, b"\x1b[98;5u");
+        assert!(DetachKey::from_chord(&"alt-b".parse().unwrap()).is_none());
+        assert!(DetachKey::from_chord(&"ctrl-f1".parse().unwrap()).is_none());
     }
 }

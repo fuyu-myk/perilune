@@ -49,6 +49,7 @@ pub enum Event {
     },
     RestoreSize,
     ForceKill,
+    DetachedCheck,
 }
 
 pub async fn run(config: HostConfig) -> Result<()> {
@@ -75,6 +76,7 @@ pub async fn run(config: HostConfig) -> Result<()> {
     silence_stdio()?;
 
     let mut session = Session::new(config, spawned.pty, pty_input, shell_pid, events);
+    session.became_detached();
     while let Some(event) = inbox.recv().await {
         if let Flow::Exit = session.handle(event).await {
             break;
@@ -202,6 +204,8 @@ struct Session {
     running: Option<RunningCommand>,
     last_output: Option<String>,
     notifier: Notifier,
+    detached_timeout: Option<Duration>,
+    detached_at: Option<Instant>,
     events: mpsc::Sender<Event>,
 }
 
@@ -241,6 +245,8 @@ impl Session {
             running: None,
             last_output: None,
             notifier: Notifier::new(config.notifications.0, config.notifications.1),
+            detached_timeout: config.detached_timeout,
+            detached_at: None,
             events,
         }
     }
@@ -267,11 +273,25 @@ impl Session {
             Event::Disconnected { conn } => {
                 self.clients.remove(&conn);
                 if self.attached == Some(conn) {
-                    self.attached = None;
+                    self.became_detached();
                 }
             }
             Event::RestoreSize => self.apply_size(self.size),
             Event::ForceKill => self.signal_shell(Signal::KILL),
+            Event::DetachedCheck => {
+                let expired =
+                    self.detached_at
+                        .zip(self.detached_timeout)
+                        .is_some_and(|(since, timeout)| {
+                            self.attached.is_none() && since.elapsed() >= timeout
+                        });
+                if expired {
+                    eprintln!(
+                        "perilune-host: ending a session that stayed detached past its timeout"
+                    );
+                    self.kill();
+                }
+            }
         }
         Flow::Continue
     }
@@ -364,7 +384,7 @@ impl Session {
                 self.size = size.clamped();
                 self.apply_size(self.size);
             }
-            ClientMessage::Detach if is_attached => self.attached = None,
+            ClientMessage::Detach if is_attached => self.became_detached(),
             ClientMessage::Input(_) | ClientMessage::Resize(_) | ClientMessage::Detach => {}
             ClientMessage::Rename(name) => {
                 self.name = name;
@@ -385,6 +405,7 @@ impl Session {
             handle.outbox.try_send(HostMessage::AttachedElsewhere).ok();
         }
         self.attached = Some(conn);
+        self.detached_at = None;
         self.write_env_file(&request.env);
         let size = request.size.clamped();
         if size != self.size {
@@ -508,8 +529,22 @@ impl Session {
         if !delivered {
             eprintln!("perilune-host: detaching a client that stopped reading");
             self.clients.remove(&conn);
-            self.attached = None;
+            self.became_detached();
         }
+    }
+
+    /// Starts the optional countdown that ends sessions nobody comes back to.
+    fn became_detached(&mut self) {
+        self.attached = None;
+        self.detached_at = Some(Instant::now());
+        let Some(timeout) = self.detached_timeout else {
+            return;
+        };
+        let events = self.events.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(timeout).await;
+            events.send(Event::DetachedCheck).await.ok();
+        });
     }
 
     async fn flush_clients(&mut self) {

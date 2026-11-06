@@ -51,6 +51,16 @@ pub fn new(
 ) -> Result<ExitCode> {
     let (cols, rows) = crossterm::terminal::size().unwrap_or((80, 24));
     let mut options = SpawnOptions::new(WinSize::cells(cols, rows));
+    let session = perilune_config::Config::load(paths)
+        .unwrap_or_default()
+        .session;
+    if !session.shell.trim().is_empty() {
+        options.command = std::iter::once(OsString::from(&session.shell))
+            .chain(session.shell_args.iter().map(OsString::from))
+            .collect();
+    }
+    options.login = session.login;
+    options.scrollback = session.scrollback;
     options.name = name.map(|name| name.parse()).transpose()?;
     options.cwd = Some(match cwd {
         Some(dir) => dir,
