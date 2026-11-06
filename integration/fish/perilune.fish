@@ -219,3 +219,7 @@ end
 function with-secret --description 'Run a command with a keychain secret in its environment'
     command $__perilune_peri with-secret $argv
 end
+
+if test "$__perilune_fetch" = 1
+    command $__perilune_peri fetch --appearance (__perilune_appearance)
+end

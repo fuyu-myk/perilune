@@ -119,6 +119,9 @@ fn check_config(report: &mut Report, paths: &Paths) {
         Ok(()) => report.add(Level::Ok, "prompt format is valid"),
         Err(err) => report.add(Level::Fail, format!("prompt: {err}")),
     }
+    if let Err(err) = perilune_fetch::validate_config(&config.fetch) {
+        report.add(Level::Fail, format!("config: {err}"));
+    }
     for variant in [Variant::Dark, Variant::Light] {
         if let Err(err) = config.theme_for(variant, paths) {
             report.add(Level::Fail, format!("theme: {err}"));

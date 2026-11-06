@@ -34,10 +34,11 @@ pub fn completions(shell: clap_complete::Shell, mut cli: clap::Command) -> Strin
 
 pub fn zsh_init(config: &Config) -> String {
     format!(
-        "typeset -g __perilune_transient={}\ntypeset -g __perilune_safety={}\ntypeset -g __perilune_history={}\n",
+        "typeset -g __perilune_transient={}\ntypeset -g __perilune_safety={}\ntypeset -g __perilune_history={}\ntypeset -g __perilune_fetch={}\n",
         flag(config.prompt.transient),
         flag(config.safety.enabled),
         flag(config.history.enabled),
+        flag(config.fetch.on_new_session),
     )
 }
 
@@ -62,6 +63,10 @@ pub fn fish_init(config: &Config) -> String {
         (
             "__perilune_history",
             flag(config.history.enabled).to_string(),
+        ),
+        (
+            "__perilune_fetch",
+            flag(config.fetch.on_new_session).to_string(),
         ),
     ];
     for (name, value) in settings {
@@ -120,6 +125,16 @@ mod tests {
         assert!(init.contains("bind -M default ctrl-r __perilune_history_widget"));
         assert!(init.contains("bind -M insert alt-c __perilune_dirs_widget"));
         assert!(init.contains("set -g __perilune_transient 1"));
+    }
+
+    #[test]
+    fn the_fetch_flag_follows_on_new_session() {
+        let mut config = Config::default();
+        assert!(fish_init(&config).contains("set -g __perilune_fetch 0\n"));
+        assert!(zsh_init(&config).contains("typeset -g __perilune_fetch=0\n"));
+        config.fetch.on_new_session = true;
+        assert!(fish_init(&config).contains("set -g __perilune_fetch 1\n"));
+        assert!(zsh_init(&config).contains("typeset -g __perilune_fetch=1\n"));
     }
 
     #[test]

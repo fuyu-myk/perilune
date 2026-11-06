@@ -126,6 +126,25 @@ git_force_push = "warn"
 
 Built-in themes are `perilune-dark`, `perilune-light`, `catppuccin-mocha`, `catppuccin-latte`, `tokyo-night`, `gruvbox-dark`, `solarized-dark` and `solarized-light`. A file in `~/.config/perilune/themes/NAME.toml` adds or overrides one; `peri config theme-schema` describes the format.
 
+`peri fetch` prints a summary of the machine (OS, model, kernel, uptime, packages, terminal, CPU, GPU, memory and battery) beside a moon or your own art, in the theme's colors. Set `on_new_session` to show it whenever a session's shell starts:
+
+```toml
+[fetch]
+on_new_session = true
+art = '''
+ /\_/\
+( o.o )
+ > ^ <
+'''                         # empty draws the built-in moon; at most 40 lines by 80 columns
+art_colors = ["#cdbedd", "bright-cyan"]   # one per row, the last one repeats
+key_color = "#f4ffa3"       # empty uses the theme accent
+fields = ["title", "separator", "os", "host", "kernel", "uptime", "packages",
+          "terminal", "cpu", "gpu", "memory", "battery", "blank", "colors"]
+gap = 4
+```
+
+Write art in `'''` quotes so backslashes stay as they are. Tabs, control characters, escape sequences and invisible or direction-changing characters are rejected, and `peri config check` points at the line and column of the first one. Slow hardware probes are cached for 30 days, so the summary adds only a few milliseconds to a shell start.
+
 ## Security
 
 See [SECURITY.md](SECURITY.md) for the threat model. `peri doctor` checks directory permissions, config validity, PATH hygiene and the terminal in one report.

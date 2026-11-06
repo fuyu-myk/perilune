@@ -28,6 +28,7 @@ perilune-trust = { path = "crates/perilune-trust" }
 perilune-fuzzy = { path = "crates/perilune-fuzzy" }
 perilune-prompt = { path = "crates/perilune-prompt" }
 perilune-plugin = { path = "crates/perilune-plugin" }
+perilune-fetch = { path = "crates/perilune-fetch" }
 
 anyhow = "1"
 thiserror = "2"
