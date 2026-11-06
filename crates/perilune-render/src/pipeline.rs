@@ -33,6 +33,7 @@ struct Globals {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct GlyphKey {
+    scale: u32,
     ch: char,
     combining: Option<Box<str>>,
     bold: bool,
@@ -65,6 +66,8 @@ pub struct GridPipeline {
     atlas_view: wgpu::TextureView,
     atlas: Atlas,
     glyphs: HashMap<GlyphKey, Option<AtlasGlyph>>,
+    atlas_full: bool,
+    scale: f32,
     rasterizer: Rasterizer,
     to_linear: Option<[f32; 256]>,
     panes: HashMap<u64, PaneGpu>,
@@ -179,6 +182,8 @@ impl shader::Pipeline for GridPipeline {
             atlas_view,
             atlas: Atlas::default(),
             glyphs: HashMap::new(),
+            atlas_full: false,
+            scale: 1.0,
             rasterizer: Rasterizer::default(),
             to_linear: srgb.then(linear_table),
             panes: HashMap::new(),
@@ -186,7 +191,12 @@ impl shader::Pipeline for GridPipeline {
         }
     }
 
+    /// A full atlas is emptied between frames, never while glyphs placed this frame are in use.
     fn trim(&mut self) {
+        if std::mem::take(&mut self.atlas_full) {
+            self.atlas.clear();
+            self.glyphs.clear();
+        }
         for pane in self.panes.values_mut() {
             pane.unused_trims += 1;
         }
@@ -205,6 +215,7 @@ impl GridPipeline {
         viewport: &Viewport,
     ) {
         let scale = viewport.scale_factor();
+        self.scale = scale;
         if self.rasterizer.configure(&primitive.font, scale) {
             self.glyphs.clear();
             self.atlas.clear();
@@ -453,6 +464,7 @@ impl GridPipeline {
 
     fn glyph(&mut self, cell: &FrameCell) -> Option<AtlasGlyph> {
         let key = GlyphKey {
+            scale: self.scale.to_bits(),
             ch: cell.ch,
             combining: cell.combining.clone(),
             bold: cell.style.bold,
@@ -461,37 +473,29 @@ impl GridPipeline {
         if let Some(entry) = self.glyphs.get(&key) {
             return *entry;
         }
+        if self.atlas_full {
+            return None;
+        }
         let mut text = String::from(cell.ch);
         text.push_str(cell.combining.as_deref().unwrap_or(""));
-        let placed = self
-            .rasterizer
-            .rasterize(&text, key.bold, key.italic)
-            .and_then(|image| {
-                let (width, height, left, top, color) = (
-                    image.width,
-                    image.height,
-                    image.left,
-                    image.top,
-                    image.color,
-                );
-                let origin = match self.atlas.insert(width, height, image.rgba) {
-                    Ok(origin) => origin,
-                    Err(rgba) => {
-                        self.atlas.clear();
-                        self.glyphs.clear();
-                        self.atlas.insert(width, height, rgba).ok()?
-                    }
-                };
-                let texel = 1.0 / ATLAS_SIZE as f32;
-                let (u, v) = (origin.0 as f32 * texel, origin.1 as f32 * texel);
-                Some(AtlasGlyph {
-                    uv: [u, v, u + width as f32 * texel, v + height as f32 * texel],
-                    size: [width as f32, height as f32],
-                    left: left as f32,
-                    top: top as f32,
-                    color,
-                })
-            });
+        let Some(image) = self.rasterizer.rasterize(&text, key.bold, key.italic) else {
+            self.glyphs.insert(key, None);
+            return None;
+        };
+        let (width, height) = (image.width, image.height);
+        let Ok(origin) = self.atlas.insert(width, height, image.rgba) else {
+            self.atlas_full = true;
+            return None;
+        };
+        let texel = 1.0 / ATLAS_SIZE as f32;
+        let (u, v) = (origin.0 as f32 * texel, origin.1 as f32 * texel);
+        let placed = Some(AtlasGlyph {
+            uv: [u, v, u + width as f32 * texel, v + height as f32 * texel],
+            size: [width as f32, height as f32],
+            left: image.left as f32,
+            top: image.top as f32,
+            color: image.color,
+        });
         self.glyphs.insert(key, placed);
         placed
     }

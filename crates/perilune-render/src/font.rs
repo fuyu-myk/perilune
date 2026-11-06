@@ -122,12 +122,17 @@ impl Default for Rasterizer {
 }
 
 impl Rasterizer {
-    /// Switches font or scale; returns true when cached glyphs are no longer valid.
+    /// Switches font or scale; returns true when the font itself changed.
     pub fn configure(&mut self, spec: &FontSpec, scale: f32) -> bool {
-        if self
+        let font_changed = self
             .spec
             .as_ref()
-            .is_some_and(|(current, current_scale)| current == spec && *current_scale == scale)
+            .is_none_or(|(current, _)| current != spec);
+        if !font_changed
+            && self
+                .spec
+                .as_ref()
+                .is_some_and(|(_, current)| *current == scale)
         {
             return false;
         }
@@ -138,7 +143,7 @@ impl Rasterizer {
         self.family_found = has_family(system, &spec.family);
         self.metrics = Some(measure(system, spec, scale));
         self.spec = Some((spec.clone(), scale));
-        true
+        font_changed
     }
 
     pub fn metrics(&self) -> Option<CellMetrics> {
@@ -183,6 +188,9 @@ fn has_missing_glyph(buffer: &Buffer) -> bool {
 
 type Piece = (i32, i32, SwashImage);
 
+/// Larger cells, such as a pile of combining marks, are not drawn.
+const MAX_GLYPH_EXTENT: u32 = 512;
+
 /// Merges the glyphs of one cell (a base character plus combining marks) into one image.
 /// `left` and `top` place the image relative to the cell's pen position on the baseline.
 fn composite(pieces: &[Piece]) -> Option<GlyphImage> {
@@ -198,8 +206,11 @@ fn composite(pieces: &[Piece]) -> Option<GlyphImage> {
     });
     let (left, top, right, bottom) = extents
         .reduce(|(al, at, ar, ab), (l, t, r, b)| (al.min(l), at.max(t), ar.max(r), ab.min(b)))?;
-    let width = (right - left) as u32;
-    let height = (top - bottom) as u32;
+    let width = u32::try_from(right - left).ok()?;
+    let height = u32::try_from(top - bottom).ok()?;
+    if width > MAX_GLYPH_EXTENT || height > MAX_GLYPH_EXTENT {
+        return None;
+    }
     let mut rgba = vec![0u8; (width * height * 4) as usize];
     let color = pieces
         .iter()
