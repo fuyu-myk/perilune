@@ -162,7 +162,7 @@ fn subagents_sit_under_their_agent() {
     let drawn = drawn(&mut panel(vec![entry]), 90, 8);
     let row = line(&drawn.buffer, 3);
     assert!(
-        row.starts_with("╰─●"),
+        row.starts_with("┗━ ●"),
         "a branch from the agent's lane: {row:?}"
     );
     assert!(row.contains("Explore"), "{row:?}");

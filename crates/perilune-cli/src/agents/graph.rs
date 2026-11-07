@@ -11,10 +11,18 @@ pub struct Node {
     pub depth: Option<usize>,
 }
 
+/// Columns per level: the line, then room for the branch and a space before the dot.
+const LANE: usize = 3;
+const LINE: &str = "┃  ";
+const GAP: &str = "   ";
+const BRANCH: &str = "┣━ ";
+const LAST_BRANCH: &str = "┗━ ";
+const DOWN: &str = "┃";
+
 /// Part of a row's graph.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Piece {
-    /// Two columns of the lane for this level: a line, a branch, or a gap.
+    /// The lane for this level: a line, a branch, or a gap.
     Lane(usize, &'static str),
     /// The row's own dot, drawn by the caller in the agent's state colour.
     Dot,
@@ -33,7 +41,7 @@ pub struct Drawn {
 pub fn width(nodes: &[Node]) -> u16 {
     let deepest = nodes.iter().filter_map(|node| node.depth).max();
     deepest.map_or(1, |depth| {
-        u16::try_from(2 * (depth + 1) + 1).unwrap_or(u16::MAX)
+        u16::try_from(LANE * (depth + 1) + 1).unwrap_or(u16::MAX)
     })
 }
 
@@ -72,15 +80,11 @@ fn has_child(nodes: &[Node], row: usize) -> bool {
 
 fn drawn(nodes: &[Node], row: usize) -> Drawn {
     let line = |lane: usize| {
-        if goes_on(nodes, row, lane) {
-            "│ "
-        } else {
-            "  "
-        }
+        if goes_on(nodes, row, lane) { LINE } else { GAP }
     };
     let Some(depth) = nodes[row].depth else {
         let rest = if has_child(nodes, row) {
-            vec![Piece::Lane(0, "│")]
+            vec![Piece::Lane(0, DOWN)]
         } else {
             vec![Piece::Blank]
         };
@@ -93,16 +97,16 @@ fn drawn(nodes: &[Node], row: usize) -> Drawn {
         .map(|lane| Piece::Lane(lane, line(lane)))
         .collect();
     let branch = if goes_on(nodes, row, depth) {
-        "├─"
+        BRANCH
     } else {
-        "╰─"
+        LAST_BRANCH
     };
     first.extend([Piece::Lane(depth, branch), Piece::Dot]);
     let mut rest: Vec<Piece> = (0..=depth)
         .map(|lane| Piece::Lane(lane, line(lane)))
         .collect();
     rest.push(if has_child(nodes, row) {
-        Piece::Lane(depth + 1, "│")
+        Piece::Lane(depth + 1, DOWN)
     } else {
         Piece::Blank
     });
@@ -144,18 +148,18 @@ mod tests {
             .iter()
             .map(|drawn| text(&drawn.first))
             .collect();
-        assert_eq!(first, ["●", "├─●", "│ ╰─●", "╰─●", "  ╰─●", "●"]);
+        assert_eq!(first, ["●", "┣━ ●", "┃  ┗━ ●", "┗━ ●", "   ┗━ ●", "●"]);
         let rest: Vec<String> = draw(&nodes).iter().map(|drawn| text(&drawn.rest)).collect();
-        assert_eq!(rest, ["│", "│ │", "│", "  │", "", ""]);
-        assert_eq!(width(&nodes), 5);
+        assert_eq!(rest, ["┃", "┃  ┃", "┃", "   ┃", "", ""]);
+        assert_eq!(width(&nodes), 7);
     }
 
     #[test]
     fn lanes_are_coloured_by_level() {
         let nodes = [node(0, None), node(0, Some(0)), node(0, Some(1))];
         let drawn = draw(&nodes);
-        assert_eq!(drawn[2].first[0], Piece::Lane(0, "  "));
-        assert_eq!(drawn[2].first[1], Piece::Lane(1, "╰─"));
+        assert_eq!(drawn[2].first[0], Piece::Lane(0, GAP));
+        assert_eq!(drawn[2].first[1], Piece::Lane(1, LAST_BRANCH));
     }
 
     #[test]
