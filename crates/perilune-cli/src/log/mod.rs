@@ -30,7 +30,15 @@ pub fn run(path: Option<PathBuf>, print: bool, count: usize) -> Result<ExitCode>
         print_log(&repo, count)?;
         return Ok(ExitCode::SUCCESS);
     }
-    let root = repo.root()?;
+    let root = match repo.root() {
+        Ok(root) => root,
+        Err(err) => {
+            // Opened over a window, the view would vanish before the reason could be read.
+            println!("No history here: {err:#}\r\nPress any key.");
+            wait_for_key()?;
+            return Ok(ExitCode::FAILURE);
+        }
+    };
     let name = root.file_name().map_or_else(
         || root.display().to_string(),
         |name| name.to_string_lossy().into_owned(),
@@ -42,6 +50,19 @@ pub fn run(path: Option<PathBuf>, print: bool, count: usize) -> Result<ExitCode>
     ratatui::restore();
     outcome?;
     Ok(ExitCode::SUCCESS)
+}
+
+fn wait_for_key() -> Result<()> {
+    crossterm::terminal::enable_raw_mode()?;
+    let pressed = loop {
+        match crossterm::event::read() {
+            Ok(crossterm::event::Event::Key(_)) => break Ok(()),
+            Ok(_) => {}
+            Err(err) => break Err(err),
+        }
+    };
+    crossterm::terminal::disable_raw_mode()?;
+    Ok(pressed?)
 }
 
 fn now_unix() -> u64 {

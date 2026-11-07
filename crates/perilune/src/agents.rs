@@ -297,8 +297,9 @@ impl App {
         }
     }
 
-    /// `peri agents` over the window, in a session of its own that ends when it closes.
-    pub fn toggle_floating_agents(&mut self, window: window::Id) -> Task<Message> {
+    /// A `peri` view, such as `agents` or `log`, over the window in a session of its own
+    /// that ends when it closes; it runs in the focused pane's folder.
+    pub fn toggle_floating(&mut self, window: window::Id, view: &str) -> Task<Message> {
         let Some(state) = self.windows.get(&window) else {
             return Task::none();
         };
@@ -314,7 +315,7 @@ impl App {
             self.dismiss_overlay(window);
         }
         let mut options = self.spawn_options(self.focused_cwd(window));
-        options.command = vec![peri.into_os_string(), "agents".into()];
+        options.command = vec![peri.into_os_string(), view.into()];
         options.login = false;
         options.ephemeral = true;
         let pane = self.start_pane(Origin::New(options), Some(window));

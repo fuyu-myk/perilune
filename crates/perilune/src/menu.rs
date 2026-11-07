@@ -72,6 +72,7 @@ mod native {
         Some(("Command Palette…", AppAction::Palette)),
         Some(("Agents…", AppAction::Agents)),
         Some(("Agents Sidebar", AppAction::AgentsSidebar)),
+        Some(("History…", AppAction::History)),
         None,
         Some(("Bigger", AppAction::FontBigger)),
         Some(("Smaller", AppAction::FontSmaller)),

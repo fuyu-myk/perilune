@@ -25,8 +25,8 @@ enum Floating {
 fn floating_rule(action: AppAction) -> Floating {
     use AppAction::*;
     match action {
-        Agents | AgentsSidebar | Copy | Paste | ClearScrollback | FontBigger | FontSmaller
-        | FontReset | Settings | ReloadConfig | Quit | Unbound => Floating::Keep,
+        Agents | AgentsSidebar | History | Copy | Paste | ClearScrollback | FontBigger
+        | FontSmaller | FontReset | Settings | ReloadConfig | Quit | Unbound => Floating::Keep,
         ClosePane | CloseTab | EndSession | MovePaneToTab | MovePaneToWindow | ZoomPane
         | FocusLeft | FocusRight | FocusUp | FocusDown | ResizeLeft | ResizeRight | ResizeUp
         | ResizeDown | PreviousPrompt | NextPrompt | CopyLastOutput => Floating::Close,
@@ -152,7 +152,8 @@ impl App {
                     tab.toggle_zoom();
                 }
             }
-            Agents => return self.toggle_floating_agents(window),
+            Agents => return self.toggle_floating(window, "agents"),
+            History => return self.toggle_floating(window, "log"),
             AgentsSidebar => return self.toggle_agents_sidebar(window),
             Palette | Sessions => {
                 let mode = if action == Palette {
@@ -298,6 +299,7 @@ mod tests {
     fn actions_on_a_pane_behind_the_floating_list_only_close_it() {
         assert_eq!(floating_rule(AppAction::Paste), Floating::Keep);
         assert_eq!(floating_rule(AppAction::Agents), Floating::Keep);
+        assert_eq!(floating_rule(AppAction::History), Floating::Keep);
         assert_eq!(floating_rule(AppAction::ClosePane), Floating::Close);
         assert_eq!(floating_rule(AppAction::ZoomPane), Floating::Close);
         assert_eq!(floating_rule(AppAction::NewTab), Floating::CloseAndGo);
