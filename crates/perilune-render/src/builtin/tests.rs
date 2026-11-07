@@ -247,6 +247,34 @@ fn dashed_lines_leave_gaps() {
 }
 
 #[test]
+fn dashes_stay_apart_in_small_cells() {
+    for width in [5.0, 6.0, 7.0] {
+        let metrics = CellMetrics {
+            width,
+            height: 14.0,
+            baseline: 11.0,
+            stroke: 1.0,
+        };
+        for (ch, dashes) in [('┄', 3), ('┈', 4), ('┊', 4)] {
+            let mask = draw(ch, metrics);
+            let inked = |line: &Vec<u8>| line.iter().map(|alpha| u32::from(*alpha)).sum::<u32>();
+            let lines: Vec<Vec<u8>> = if ch == '┊' {
+                (0..mask.width).map(|x| mask.column(x)).collect()
+            } else {
+                (0..mask.height).map(|y| mask.row(y)).collect()
+            };
+            let line = lines.into_iter().max_by_key(inked).expect("a line");
+            let fit = if ch == '┊' {
+                14 / 2
+            } else {
+                width as usize / 2
+            };
+            assert_eq!(runs(&line), dashes.min(fit), "{ch} at width {width}");
+        }
+    }
+}
+
+#[test]
 fn diagonals_join_opposite_corners() {
     for metrics in ALL {
         let rising = draw('╱', metrics);

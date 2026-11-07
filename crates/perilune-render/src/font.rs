@@ -45,11 +45,13 @@ fn pixel_size(spec: &FontSpec, scale: f32) -> (f32, f32) {
     (font_px, (font_px * spec.line_height).round().max(1.0))
 }
 
-fn has_family(system: &FontSystem, family: &str) -> bool {
-    system.db().faces().any(|face| {
+/// The family's name as the font database spells it, since lookups by name are exact.
+fn resolve_family(system: &FontSystem, family: &str) -> Option<String> {
+    system.db().faces().find_map(|face| {
         face.families
             .iter()
-            .any(|(name, _)| name.eq_ignore_ascii_case(family))
+            .find(|(name, _)| name.eq_ignore_ascii_case(family))
+            .map(|(name, _)| name.clone())
     })
 }
 
@@ -76,9 +78,15 @@ fn shape(
 }
 
 fn measure(system: &mut FontSystem, spec: &FontSpec, scale: f32) -> CellMetrics {
-    let family = has_family(system, &spec.family).then_some(spec.family.as_str());
+    let family = resolve_family(system, &spec.family);
     let (font_px, line_px) = pixel_size(spec, scale);
-    let buffer = shape(system, spec, scale, "M", &attrs(family, false, false));
+    let buffer = shape(
+        system,
+        spec,
+        scale,
+        "M",
+        &attrs(family.as_deref(), false, false),
+    );
     let (advance, baseline) = buffer
         .layout_runs()
         .next()
@@ -110,7 +118,8 @@ pub struct GlyphImage {
 pub struct Rasterizer {
     swash: SwashCache,
     spec: Option<(FontSpec, f32)>,
-    family_found: bool,
+    /// The configured family as the font database names it, if it is installed.
+    family: Option<String>,
     metrics: Option<CellMetrics>,
     /// Faces of the grid's own family. Glyphs from any other face are fallbacks.
     primary: HashSet<fontdb::ID>,
@@ -121,7 +130,7 @@ impl Default for Rasterizer {
         Self {
             swash: SwashCache::new(),
             spec: None,
-            family_found: false,
+            family: None,
             metrics: None,
             primary: HashSet::new(),
         }
@@ -147,9 +156,12 @@ impl Rasterizer {
             .write()
             .expect("the font system lock is never poisoned");
         let system = system.raw();
-        self.family_found = has_family(system, &spec.family);
-        let family = self.family_found.then_some(spec.family.as_str());
-        self.primary = primary_faces(system, spec, scale, family);
+        // Which faces make up the family does not depend on the scale, which flips
+        // whenever windows on displays of different densities are drawn in turn.
+        if font_changed {
+            self.family = resolve_family(system, &spec.family);
+            self.primary = primary_faces(system, spec, scale, self.family.as_deref());
+        }
         self.metrics = Some(measure(system, spec, scale));
         self.spec = Some((spec.clone(), scale));
         font_changed
@@ -174,16 +186,16 @@ impl Rasterizer {
         let columns = if wide { 2 } else { 1 };
         let mut chars = text.chars();
         if let (Some(ch), None) = (chars.next(), chars.next())
-            && builtin::covers(ch)
+            && let Some(glyph) = builtin::glyph(ch, metrics, columns)
         {
-            return builtin::glyph(ch, metrics, columns);
+            return Some(glyph);
         }
         let (spec, scale) = self.spec.clone()?;
         let mut system = font_system()
             .write()
             .expect("the font system lock is never poisoned");
         let system = system.raw();
-        let family = self.family_found.then_some(spec.family.as_str());
+        let family = self.family.as_deref();
         let attempts = [(bold, italic), (bold, false), (false, false)];
         let buffer = attempts
             .iter()
@@ -191,18 +203,27 @@ impl Rasterizer {
             .find(|buffer| !has_missing_glyph(buffer))
             .unwrap_or_else(|| shape(system, &spec, scale, text, &attrs(family, bold, italic)));
         let run = buffer.layout_runs().next()?;
-        let image = render(&mut self.swash, system, run.glyphs, 1.0)?;
-        let span = metrics.width as u32 * columns;
         let fallback = run
             .glyphs
             .iter()
             .all(|glyph| !self.primary.contains(&glyph.font_id));
-        let Some(factor) = shrink_factor(&image, span, metrics.height as u32).filter(|_| fallback)
-        else {
-            return Some(image);
-        };
-        let shrunk = shrink(&mut self.swash, system, run.glyphs, factor, span)?;
-        Some(place(shrunk, &image, metrics, span))
+        if !fallback {
+            return render(&mut self.swash, system, run.glyphs, 1.0, MAX_GLYPH_EXTENT);
+        }
+        // A fallback glyph may start out larger than a cell can hold, as it shrinks to fit.
+        let original = render(
+            &mut self.swash,
+            system,
+            run.glyphs,
+            1.0,
+            MAX_FALLBACK_EXTENT,
+        )?;
+        let span = metrics.width as u32 * columns;
+        let shrunk = shrink_factor(&original, span, metrics.height as u32)
+            .and_then(|factor| shrink(&mut self.swash, system, run.glyphs, factor, span))
+            .map(|shrunk| settle(shrunk, &original, metrics));
+        let image = within_span(shrunk.unwrap_or(original), span);
+        (image.width <= MAX_GLYPH_EXTENT && image.height <= MAX_GLYPH_EXTENT).then_some(image)
     }
 }
 
@@ -241,6 +262,7 @@ fn render(
     system: &mut FontSystem,
     glyphs: &[LayoutGlyph],
     scale: f32,
+    max_extent: u32,
 ) -> Option<GlyphImage> {
     let pieces: Vec<_> = glyphs
         .iter()
@@ -251,7 +273,7 @@ fn render(
                 .then_some((physical.x, physical.y, image))
         })
         .collect();
-    composite(&pieces)
+    composite(&pieces, max_extent)
 }
 
 /// Extra attempts when rounding leaves a shrunk glyph wider than its cells.
@@ -267,13 +289,13 @@ fn shrink(
     span: u32,
 ) -> Option<GlyphImage> {
     let mut factor = factor;
-    let mut image = render(swash, system, glyphs, factor)?;
+    let mut image = render(swash, system, glyphs, factor, MAX_GLYPH_EXTENT)?;
     for _ in 0..SHRINK_RETRIES {
         if image.width <= span {
             break;
         }
         factor *= span as f32 / image.width as f32;
-        image = render(swash, system, glyphs, factor)?;
+        image = render(swash, system, glyphs, factor, MAX_GLYPH_EXTENT)?;
     }
     Some(image)
 }
@@ -288,10 +310,12 @@ type Piece = (i32, i32, SwashImage);
 
 /// Larger cells, such as a pile of combining marks, are not drawn.
 pub(crate) const MAX_GLYPH_EXTENT: u32 = 512;
+/// How large a fallback glyph may be drawn before it is shrunk to its cells.
+const MAX_FALLBACK_EXTENT: u32 = 2 * MAX_GLYPH_EXTENT;
 
 /// Merges the glyphs of one cell (a base character plus combining marks) into one image.
 /// `left` and `top` place the image relative to the cell's pen position on the baseline.
-fn composite(pieces: &[Piece]) -> Option<GlyphImage> {
+fn composite(pieces: &[Piece], max_extent: u32) -> Option<GlyphImage> {
     let extents = pieces.iter().map(|(x, y, image)| {
         let left = x + image.placement.left;
         let top = image.placement.top - y;
@@ -306,7 +330,7 @@ fn composite(pieces: &[Piece]) -> Option<GlyphImage> {
         .reduce(|(al, at, ar, ab), (l, t, r, b)| (al.min(l), at.max(t), ar.max(r), ab.min(b)))?;
     let width = u32::try_from(right - left).ok()?;
     let height = u32::try_from(top - bottom).ok()?;
-    if width > MAX_GLYPH_EXTENT || height > MAX_GLYPH_EXTENT {
+    if width > max_extent || height > max_extent {
         return None;
     }
     let mut rgba = vec![0u8; (width * height * 4) as usize];
@@ -369,20 +393,34 @@ fn shrink_factor(image: &GlyphImage, span: u32, height: u32) -> Option<f32> {
         .then(|| (span as f32 / image.width as f32).min(height as f32 / image.height as f32))
 }
 
-/// Centres a shrunk glyph across its cells and on the original's vertical centre,
-/// kept inside the cell.
-fn place(image: GlyphImage, original: &GlyphImage, metrics: CellMetrics, span: u32) -> GlyphImage {
-    let image = crop(image, span);
+/// Places a shrunk glyph upright in its cell. Letters stay where rendering smaller put
+/// them, on the baseline beside unshrunk text; colour glyphs such as emoji keep the
+/// original's vertical centre. Either way the glyph stays inside the cell.
+fn settle(image: GlyphImage, original: &GlyphImage, metrics: CellMetrics) -> GlyphImage {
     let height = image.height as i32;
-    let doubled_centre = 2 * original.top - original.height as i32;
+    let top = if image.color {
+        (2 * original.top - original.height as i32 + height).div_euclid(2)
+    } else {
+        image.top
+    };
     let ceiling = metrics.baseline as i32;
     let floor = ceiling - metrics.height as i32 + height;
     GlyphImage {
+        top: top.min(ceiling).max(floor),
+        ..image
+    }
+}
+
+/// Keeps a fallback glyph across its cells: cropped to the span, and centred when its
+/// ink would otherwise spill past either edge into a neighbour.
+fn within_span(image: GlyphImage, span: u32) -> GlyphImage {
+    let image = crop(image, span);
+    let right = image.left + image.width as i32;
+    if image.left >= 0 && right <= span as i32 {
+        return image;
+    }
+    GlyphImage {
         left: (span - image.width) as i32 / 2,
-        top: (doubled_centre + height)
-            .div_euclid(2)
-            .min(ceiling)
-            .max(floor),
         ..image
     }
 }
@@ -392,7 +430,8 @@ fn crop(image: GlyphImage, width: u32) -> GlyphImage {
     if image.width <= width {
         return image;
     }
-    let skip = ((image.width - width) / 2 * 4) as usize;
+    let skipped = (image.width - width) / 2;
+    let skip = (skipped * 4) as usize;
     let rgba = image
         .rgba
         .chunks_exact(image.width as usize * 4)
@@ -401,6 +440,7 @@ fn crop(image: GlyphImage, width: u32) -> GlyphImage {
         .collect();
     GlyphImage {
         width,
+        left: image.left + skipped as i32,
         rgba,
         ..image
     }
@@ -455,28 +495,63 @@ mod tests {
     }
 
     #[test]
-    fn shrunk_glyphs_are_centred_across_their_cells() {
+    fn shrunk_letters_stay_on_the_baseline_and_emoji_keep_their_centre() {
         let original = ink(20, 20, -2, 20);
-        let placed = place(ink(12, 12, 1, 16), &original, RETINA, 16);
-        assert_eq!(placed.left, 2);
-        assert_eq!(placed.top, 16, "keeps the original's vertical centre");
-        let placed = place(ink(12, 12, 1, 16), &original, RETINA, 32);
-        assert_eq!(placed.left, 10);
+        let letter = settle(ink(12, 12, 1, 12), &original, RETINA);
+        assert_eq!(
+            letter.top, 12,
+            "rendered smaller about the baseline already"
+        );
+        let emoji = settle(
+            GlyphImage {
+                color: true,
+                ..ink(12, 12, 1, 12)
+            },
+            &original,
+            RETINA,
+        );
+        assert_eq!(emoji.top, 16, "the original's vertical centre");
     }
 
     #[test]
     fn shrunk_glyphs_stay_inside_the_cell() {
-        let high = place(ink(14, 10, 0, 40), &ink(20, 10, 0, 40), RETINA, 16);
+        let high = settle(ink(14, 10, 0, 40), &ink(20, 10, 0, 40), RETINA);
         assert_eq!(high.top, 24, "top at the cell's top");
-        let low = place(ink(14, 10, 0, -10), &ink(20, 10, 0, -10), RETINA, 16);
+        let low = settle(ink(14, 10, 0, -10), &ink(20, 10, 0, -10), RETINA);
         assert_eq!(low.top, 24 - 31 + 10, "bottom at the cell's bottom");
     }
 
     #[test]
-    fn glyphs_still_too_wide_after_shrinking_are_cropped() {
-        let placed = place(ink(18, 10, 0, 10), &ink(20, 10, 0, 10), RETINA, 16);
-        assert_eq!((placed.width, placed.left), (16, 0));
-        assert_eq!(placed.rgba.len(), 16 * 10 * 4);
+    fn fallback_ink_spilling_out_of_its_cells_is_brought_back() {
+        assert_eq!(within_span(ink(14, 10, 1, 10), 16).left, 1, "fits as drawn");
+        assert_eq!(within_span(ink(14, 10, -2, 10), 16).left, 1);
+        assert_eq!(within_span(ink(14, 10, 3, 10), 16).left, 1);
+        assert_eq!(within_span(ink(12, 10, 0, 10), 32).left, 0);
+        let cropped = within_span(ink(18, 10, 0, 10), 16);
+        assert_eq!((cropped.width, cropped.left), (16, 0));
+        assert_eq!(cropped.rgba.len(), 16 * 10 * 4);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_family_named_in_another_case_still_draws_in_it() {
+        let lower = FontSpec {
+            family: "menlo".into(),
+            ..menlo()
+        };
+        assert_eq!(cell_metrics(&lower, 2.0), cell_metrics(&menlo(), 2.0));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn box_drawing_in_cells_too_big_to_build_comes_from_the_font() {
+        let mut rasterizer = Rasterizer::default();
+        let huge = FontSpec {
+            size: 300.0,
+            ..menlo()
+        };
+        rasterizer.configure(&huge, 2.0);
+        assert!(rasterizer.rasterize("─", false, false, false).is_some());
     }
 
     #[test]

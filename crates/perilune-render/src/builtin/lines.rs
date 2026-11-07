@@ -314,6 +314,8 @@ fn dashed(canvas: &mut Canvas, arms: Arms, stroke: i32, dashes: i32) {
 fn dashes_along(surface: &mut impl Surface, thickness: i32, dashes: i32) {
     let (length, height) = surface.size();
     let top = centred(height, thickness);
+    // Each dash and each gap needs a pixel; a short cell draws fewer dashes.
+    let dashes = dashes.min(length / 2).max(1);
     let gap = ((length as f32 / dashes as f32 * 0.4).round() as i32).max(1);
     for dash in 0..dashes {
         let start = length * dash / dashes + gap / 2;
