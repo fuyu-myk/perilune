@@ -44,13 +44,8 @@ pub fn current_session() -> Option<SessionId> {
     std::env::var("PERILUNE_SESSION").ok()?.parse().ok()
 }
 
-pub fn new(
-    paths: &Paths,
-    name: Option<String>,
-    cwd: Option<PathBuf>,
-    detached: bool,
-    command: Vec<OsString>,
-) -> Result<ExitCode> {
+/// A session running the configured shell, sized like this terminal.
+fn shell_options(paths: &Paths) -> SpawnOptions {
     let (cols, rows) = crossterm::terminal::size().unwrap_or((80, 24));
     let mut options = SpawnOptions::new(WinSize::cells(cols, rows));
     let session = perilune_config::Config::load(paths)
@@ -63,6 +58,24 @@ pub fn new(
     }
     options.login = session.login;
     options.scrollback = session.scrollback;
+    options
+}
+
+/// Starts a detached session with the configured shell in `cwd`.
+pub fn spawn_shell(paths: &Paths, cwd: Option<PathBuf>) -> Result<SessionId> {
+    let mut options = shell_options(paths);
+    options.cwd = cwd;
+    Ok(spawn_host(paths, &options)?)
+}
+
+pub fn new(
+    paths: &Paths,
+    name: Option<String>,
+    cwd: Option<PathBuf>,
+    detached: bool,
+    command: Vec<OsString>,
+) -> Result<ExitCode> {
+    let mut options = shell_options(paths);
     options.name = name.map(|name| name.parse()).transpose()?;
     options.cwd = Some(match cwd {
         Some(dir) => dir,

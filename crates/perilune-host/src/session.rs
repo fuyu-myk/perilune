@@ -432,6 +432,10 @@ impl Session {
             }
             ClientMessage::Detach if is_attached => self.became_detached(),
             ClientMessage::Input(_) | ClientMessage::Resize(_) | ClientMessage::Detach => {}
+            ClientMessage::Type(bytes) => {
+                self.write_pty(bytes);
+                self.agents_after_input();
+            }
             ClientMessage::Rename(name) => {
                 self.name = name;
                 self.reply(conn, HostMessage::Info(self.info()));

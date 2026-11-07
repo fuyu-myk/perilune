@@ -18,7 +18,7 @@ use perilune_proto::{
 
 pub use agents::{
     Board, ExternalAgent, SessionAgent, ago, elsewhere, folder_name, history, in_sessions,
-    status_of,
+    status_of, still_running,
 };
 pub use discovery::{SessionEntry, list_sessions, live_sessions, prune_stale};
 pub use spawn::{SpawnOptions, default_shell, sibling_binary, spawn_host};
@@ -109,6 +109,12 @@ impl Connection {
             HostMessage::LastOutput(text) => Ok(text),
             _ => Err(ClientError::UnexpectedReply),
         }
+    }
+
+    /// Types `bytes` into the session without attaching to it.
+    pub fn type_bytes(&mut self, bytes: &[u8]) -> Result<()> {
+        write_frame(&mut self.stream, &ClientMessage::Type(bytes.to_vec()))?;
+        Ok(())
     }
 
     pub fn kill(mut self) -> Result<()> {

@@ -236,6 +236,27 @@ fn renaming_is_visible_to_other_clients() {
 }
 
 #[test]
+fn clients_that_are_not_attached_can_type_into_a_session() {
+    let sandbox = Sandbox::new();
+    let id = sandbox.spawn(&["/bin/sh", "-c", "read line; echo \"got:$line\"; sleep 30"]);
+    Connection::open(&sandbox.paths, id)
+        .unwrap()
+        .type_bytes(b"hello\r")
+        .unwrap();
+    wait_until(|| {
+        let (_, snapshot) = Connection::open(&sandbox.paths, id)
+            .unwrap()
+            .peek()
+            .unwrap();
+        String::from_utf8_lossy(&snapshot).contains("got:hello")
+    });
+    Connection::open(&sandbox.paths, id)
+        .unwrap()
+        .kill()
+        .unwrap();
+}
+
+#[test]
 fn last_output_is_captured_between_shell_markers() {
     let sandbox = Sandbox::new();
     let script = "printf '\\033]133;C;cmdline_url=ls\\033\\\\'; echo first; printf 'loading\\r\\033[Kdone\\n'; printf '\\033]133;D;0\\033\\\\'; sleep 30";

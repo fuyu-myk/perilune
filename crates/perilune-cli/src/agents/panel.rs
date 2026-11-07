@@ -1,258 +1,485 @@
 //! The panel's state and what keys and the mouse do to it, kept apart from the terminal
 //! and the sessions so it can be tested.
 
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crossterm::event::{
     Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
+use perilune_client::claude::Subagent;
 use ratatui::widgets::TableState;
 
-use super::view::{Hits, Preview};
+use super::actions::{Action, Compose, Op, Target, available};
+use super::conversation::{self, Conversation};
+use super::detail::{Detail, Tab, WHEEL_LINES};
+use super::view::{Hits, at};
 use super::{Entry, Key, Section, entries};
 
 const PAGE: usize = 10;
-/// A second click on the same agent this soon opens it.
+/// A second click on the same agent this soon opens its session.
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
+const MAX_MESSAGE: usize = 4000;
+
+/// A selectable row: an agent, or one of its subagents.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pick {
+    pub section: usize,
+    /// Index among all entries.
+    pub entry: usize,
+    /// A subagent's id and how deep it sits below the agent.
+    pub sub: Option<(String, usize)>,
+}
+
+/// What a row stands for, so it stays selected while the list changes around it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Choice {
+    key: Key,
+    sub: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Focus {
+    List,
+    Detail,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Mode {
+    Browse,
+    Compose(Compose),
+    Confirm { question: String, op: Op },
+}
 
 /// What the caller should do after an event.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
     Nothing,
     Quit,
-    Refresh,
-    /// Open the selected agent's session.
-    Open,
+    /// Start an action on the selection.
+    Act(Action),
+    /// Run something that was confirmed.
+    Run(Op),
+    /// Send a message that was written.
+    Send(Compose),
 }
 
 pub struct Panel {
     pub sections: Vec<Section>,
-    /// Index among the entries, not counting section titles.
+    pub rows: Vec<Pick>,
+    /// Index into `rows`.
     pub selected: usize,
-    /// The selected entry, so it stays selected while the list changes around it.
-    chosen: Option<Key>,
+    chosen: Option<Choice>,
     pub table: TableState,
-    pub preview: Option<Preview>,
     pub status: String,
     /// Where the last frame drew things.
     pub hits: Hits,
     last_click: Option<(usize, Instant)>,
+    pub focus: Focus,
+    pub mode: Mode,
+    pub detail: Detail,
+    /// What the detail pane was made for.
+    detail_for: Option<Choice>,
+    /// Whether the detail pane sits beside the list, as last drawn.
+    pub side_by_side: bool,
+    pub now_unix: u64,
+    /// Conversations of finished runs, looked up when one is first chosen.
+    ended: HashMap<Key, Option<Conversation>>,
+    /// Sessions still running, so finished runs in them can be opened.
+    pub live: HashSet<String>,
 }
 
 impl Panel {
-    pub fn new(sections: Vec<Section>) -> Self {
+    pub fn new(sections: Vec<Section>, now_unix: u64) -> Self {
         let mut panel = Self {
             sections: Vec::new(),
+            rows: Vec::new(),
             selected: 0,
             chosen: None,
             table: TableState::default(),
-            preview: None,
             status: String::from("Agents that need you are listed first."),
             hits: Hits::default(),
             last_click: None,
+            focus: Focus::List,
+            mode: Mode::Browse,
+            detail: Detail::default(),
+            detail_for: None,
+            side_by_side: true,
+            now_unix,
+            ended: HashMap::new(),
+            live: HashSet::new(),
         };
-        panel.replace(sections);
+        panel.replace(sections, now_unix);
         panel
     }
 
-    /// New sections, keeping the same agent selected when it is still there.
-    pub fn replace(&mut self, sections: Vec<Section>) {
+    /// New sections, keeping the same row selected when it is still there.
+    pub fn replace(&mut self, sections: Vec<Section>, now_unix: u64) {
         self.sections = sections;
-        if let Some(index) = self
-            .chosen
-            .as_ref()
-            .and_then(|key| entries(&self.sections).position(|entry| entry.key() == *key))
-        {
+        self.now_unix = now_unix;
+        self.rows = picks(&self.sections, now_unix);
+        if let Some(index) = self.chosen.clone().and_then(|chosen| {
+            self.rows
+                .iter()
+                .position(|pick| self.choice_of(pick).as_ref() == Some(&chosen))
+        }) {
             self.selected = index;
         }
         self.select(self.selected);
     }
 
-    pub fn entry(&self) -> Option<&Entry> {
-        entries(&self.sections).nth(self.selected)
+    pub fn entry_at(&self, index: usize) -> Option<&Entry> {
+        entries(&self.sections).nth(index)
     }
 
-    pub fn chosen(&self) -> Option<&Key> {
+    pub fn pick(&self) -> Option<&Pick> {
+        self.rows.get(self.selected)
+    }
+
+    /// The selected row's agent, or the agent of the selected subagent.
+    pub fn entry(&self) -> Option<&Entry> {
+        self.pick().and_then(|pick| self.entry_at(pick.entry))
+    }
+
+    pub fn chosen(&self) -> Option<&Choice> {
         self.chosen.as_ref()
     }
 
-    fn count(&self) -> usize {
-        entries(&self.sections).count()
+    fn choice_of(&self, pick: &Pick) -> Option<Choice> {
+        Some(Choice {
+            key: self.entry_at(pick.entry)?.key(),
+            sub: pick.sub.as_ref().map(|(id, _)| id.clone()),
+        })
+    }
+
+    pub fn conversation_of<'a>(&'a self, entry: &'a Entry) -> Option<&'a Conversation> {
+        match entry {
+            Entry::Session(agent) => agent.conversation.as_ref(),
+            Entry::Elsewhere(agent) => agent.conversation.as_ref(),
+            Entry::Finished(_) => self.ended.get(&entry.key()).and_then(Option::as_ref),
+        }
+    }
+
+    pub fn subagent_of(&self, pick: &Pick) -> Option<&Subagent> {
+        let (id, _) = pick.sub.as_ref()?;
+        self.conversation_of(self.entry_at(pick.entry)?)?
+            .subagent(id)
+    }
+
+    pub fn target(&self) -> Option<Target<'_>> {
+        let pick = self.pick()?;
+        let entry = self.entry_at(pick.entry)?;
+        Some(match self.subagent_of(pick) {
+            Some(agent) => Target::Sub {
+                parent: entry,
+                agent,
+            },
+            None => Target::Agent(entry, self.conversation_of(entry)),
+        })
+    }
+
+    pub fn actions(&self) -> Vec<Action> {
+        let Some(target) = self.target() else {
+            return Vec::new();
+        };
+        let live =
+            matches!(self.entry(), Some(Entry::Finished(run)) if self.live.contains(&run.session));
+        available(target, live, self.now_unix)
     }
 
     fn select(&mut self, index: usize) {
-        self.selected = index.min(self.count().saturating_sub(1));
-        self.chosen = self.entry().map(Entry::key);
+        self.selected = index.min(self.rows.len().saturating_sub(1));
+        self.chosen = self.pick().cloned().and_then(|pick| self.choice_of(&pick));
+    }
+
+    /// Points the detail pane at the selection, finding a finished run's conversation the
+    /// first time it is chosen.
+    pub fn sync(&mut self, home: Option<&Path>) {
+        let unknown = match self.entry() {
+            Some(entry @ Entry::Finished(run)) if !self.ended.contains_key(&entry.key()) => {
+                Some((entry.key(), conversation::of_finished(home, run)))
+            }
+            _ => None,
+        };
+        if let Some((key, found)) = unknown {
+            self.ended.insert(key, found);
+        }
+        if self.detail_for == self.chosen {
+            return;
+        }
+        self.detail_for = self.chosen.clone();
+        let transcript = self.transcript();
+        self.detail = Detail::new(transcript, self.has_screen());
+    }
+
+    /// The selection's transcript, and whether it is a subagent's own.
+    fn transcript(&self) -> Option<(PathBuf, bool)> {
+        let pick = self.pick()?;
+        if let Some(agent) = self.subagent_of(pick) {
+            return Some((agent.transcript.clone(), true));
+        }
+        let conversation = self.conversation_of(self.entry_at(pick.entry)?)?;
+        Some((conversation.transcript.clone(), false))
+    }
+
+    /// Agents in sessions show their screen; finished ones what was last on it.
+    fn has_screen(&self) -> bool {
+        matches!(self.entry(), Some(Entry::Session(_) | Entry::Finished(_)))
+            && self.pick().is_some_and(|pick| pick.sub.is_none())
+    }
+
+    /// The tabs the detail pane offers for the selection.
+    pub fn tabs(&self) -> Vec<Tab> {
+        match (self.detail.transcript.is_some(), self.has_screen()) {
+            (true, true) => vec![Tab::Chat, Tab::Screen],
+            (false, true) => vec![Tab::Screen],
+            _ => vec![Tab::Chat],
+        }
     }
 
     pub fn on_event(&mut self, event: &Event, now: Instant) -> Command {
-        match event {
-            Event::Key(key) if key.kind == KeyEventKind::Press => self.on_key(key),
-            Event::Mouse(mouse) => self.on_mouse(mouse, now),
+        match (&mut self.mode, event) {
+            (Mode::Compose(compose), Event::Paste(text)) => {
+                push_text(&mut compose.text, text);
+                Command::Nothing
+            }
+            (_, Event::Key(key)) if key.kind == KeyEventKind::Press => self.on_key(key),
+            (_, Event::Mouse(mouse)) => self.on_mouse(mouse, now),
             _ => Command::Nothing,
         }
     }
 
     fn on_key(&mut self, key: &KeyEvent) -> Command {
-        let last = self.count().saturating_sub(1);
+        if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
+            return Command::Quit;
+        }
+        match std::mem::replace(&mut self.mode, Mode::Browse) {
+            Mode::Compose(compose) => self.compose_key(compose, key),
+            Mode::Confirm { question, op } => match key.code {
+                KeyCode::Char('y' | 'Y') | KeyCode::Enter => Command::Run(op),
+                KeyCode::Char('n' | 'N') | KeyCode::Esc => {
+                    self.status = "Left as it was.".into();
+                    Command::Nothing
+                }
+                _ => {
+                    self.mode = Mode::Confirm { question, op };
+                    Command::Nothing
+                }
+            },
+            Mode::Browse => self.browse_key(key),
+        }
+    }
+
+    fn compose_key(&mut self, mut compose: Compose, key: &KeyEvent) -> Command {
         match key.code {
-            KeyCode::Char('q') | KeyCode::Esc => return Command::Quit,
-            KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                return Command::Quit;
+            KeyCode::Enter => return Command::Send(compose),
+            KeyCode::Esc => {
+                self.status = "Not sent.".into();
+                return Command::Nothing;
             }
+            KeyCode::Backspace => {
+                compose.text.pop();
+            }
+            KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                push_text(&mut compose.text, &c.to_string());
+            }
+            _ => {}
+        }
+        self.mode = Mode::Compose(compose);
+        Command::Nothing
+    }
+
+    fn browse_key(&mut self, key: &KeyEvent) -> Command {
+        if let KeyCode::Char(c) = key.code
+            && let Some(action) = Action::from_key(c)
+        {
+            return self.act(action);
+        }
+        match (self.focus, key.code) {
+            (_, KeyCode::Char('q')) => return Command::Quit,
+            (Focus::List, KeyCode::Esc) => return Command::Quit,
+            (_, KeyCode::Char('s')) => self.switch_tab(),
+            (_, KeyCode::Tab) => self.focus = flip(self.focus),
+            (Focus::Detail, KeyCode::Esc | KeyCode::Left | KeyCode::Char('h')) => {
+                self.focus = Focus::List;
+            }
+            (Focus::List, KeyCode::Enter | KeyCode::Right | KeyCode::Char('l')) => {
+                self.focus = Focus::Detail;
+            }
+            (Focus::List, code) => self.list_key(code),
+            (Focus::Detail, code) => self.detail_key(code),
+        }
+        Command::Nothing
+    }
+
+    fn act(&mut self, action: Action) -> Command {
+        if self.actions().contains(&action) {
+            Command::Act(action)
+        } else {
+            self.status = format!("{} is not possible for this one.", action.label());
+            Command::Nothing
+        }
+    }
+
+    fn switch_tab(&mut self) {
+        let tabs = self.tabs();
+        if let Some(index) = tabs.iter().position(|tab| *tab == self.detail.tab) {
+            self.detail.tab = tabs[(index + 1) % tabs.len()];
+        }
+    }
+
+    fn list_key(&mut self, code: KeyCode) {
+        match code {
             KeyCode::Up | KeyCode::Char('k') => self.select(self.selected.saturating_sub(1)),
             KeyCode::Down | KeyCode::Char('j') => self.select(self.selected + 1),
             KeyCode::PageUp => self.select(self.selected.saturating_sub(PAGE)),
             KeyCode::PageDown => self.select(self.selected + PAGE),
             KeyCode::Home => self.select(0),
-            KeyCode::End => self.select(last),
-            KeyCode::Char('r') => return Command::Refresh,
-            KeyCode::Enter => return Command::Open,
+            KeyCode::End => self.select(self.rows.len().saturating_sub(1)),
             _ => {}
         }
-        Command::Nothing
+    }
+
+    fn detail_key(&mut self, code: KeyCode) {
+        let detail = &mut self.detail;
+        match code {
+            KeyCode::Up | KeyCode::Char('k') => detail.move_cursor(-1),
+            KeyCode::Down | KeyCode::Char('j') => detail.move_cursor(1),
+            KeyCode::Enter | KeyCode::Char(' ') => detail.toggle_cursor(),
+            KeyCode::PageUp => detail.scroll_by(-detail.page()),
+            KeyCode::PageDown => detail.scroll_by(detail.page()),
+            KeyCode::Home | KeyCode::Char('g') => detail.go_top(),
+            KeyCode::End | KeyCode::Char('G') => detail.go_end(),
+            _ => {}
+        }
     }
 
     fn on_mouse(&mut self, mouse: &MouseEvent, now: Instant) -> Command {
-        let over_list = self.hits.list.contains((mouse.column, mouse.row).into());
+        let (x, y) = (mouse.column, mouse.row);
+        let over = |rect: ratatui::layout::Rect| rect.contains((x, y).into());
+        let wheel = isize::try_from(WHEEL_LINES).unwrap_or(1);
         match mouse.kind {
-            MouseEventKind::ScrollUp if over_list => {
+            MouseEventKind::ScrollUp if over(self.hits.detail) => self.detail.scroll_by(-wheel),
+            MouseEventKind::ScrollDown if over(self.hits.detail) => self.detail.scroll_by(wheel),
+            MouseEventKind::ScrollUp if over(self.hits.list) => {
                 self.select(self.selected.saturating_sub(1));
             }
-            MouseEventKind::ScrollDown if over_list => self.select(self.selected + 1),
-            MouseEventKind::Down(MouseButton::Left) => {
-                let Some(index) = self.hits.entry_at(mouse.column, mouse.row) else {
-                    return Command::Nothing;
-                };
-                let again = self.last_click.is_some_and(|(last, at)| {
-                    last == index && now.duration_since(at) <= DOUBLE_CLICK
-                });
-                self.select(index);
-                if again {
-                    self.last_click = None;
-                    return Command::Open;
-                }
-                self.last_click = Some((index, now));
-            }
+            MouseEventKind::ScrollDown if over(self.hits.list) => self.select(self.selected + 1),
+            MouseEventKind::Down(MouseButton::Left) => return self.click(x, y, now),
             _ => {}
         }
         Command::Nothing
     }
+
+    fn click(&mut self, x: u16, y: u16, now: Instant) -> Command {
+        if let Some(yes) = at(&self.hits.answers, x, y) {
+            let mode = std::mem::replace(&mut self.mode, Mode::Browse);
+            return match mode {
+                Mode::Confirm { op, .. } if yes => Command::Run(op),
+                Mode::Confirm { .. } => {
+                    self.status = "Left as it was.".into();
+                    Command::Nothing
+                }
+                other => {
+                    self.mode = other;
+                    Command::Nothing
+                }
+            };
+        }
+        if !matches!(self.mode, Mode::Browse) {
+            return Command::Nothing;
+        }
+        if let Some(action) = at(&self.hits.actions, x, y) {
+            return self.act(action);
+        }
+        if let Some(tab) = at(&self.hits.tabs, x, y) {
+            self.detail.tab = tab;
+            return Command::Nothing;
+        }
+        if self
+            .hits
+            .back
+            .is_some_and(|rect| rect.contains((x, y).into()))
+        {
+            self.focus = Focus::List;
+            return Command::Nothing;
+        }
+        if let Some(item) = at(&self.hits.blocks, x, y) {
+            self.focus = Focus::Detail;
+            self.detail.toggle(item);
+            return Command::Nothing;
+        }
+        let Some(row) = at(&self.hits.rows, x, y) else {
+            return Command::Nothing;
+        };
+        let again = self
+            .last_click
+            .is_some_and(|(last, at)| last == row && now.duration_since(at) <= DOUBLE_CLICK);
+        self.select(row);
+        self.focus = if self.side_by_side {
+            Focus::List
+        } else {
+            Focus::Detail
+        };
+        if again {
+            self.last_click = None;
+            return self.act(Action::Open);
+        }
+        self.last_click = Some((row, now));
+        Command::Nothing
+    }
+}
+
+fn flip(focus: Focus) -> Focus {
+    match focus {
+        Focus::List => Focus::Detail,
+        Focus::Detail => Focus::List,
+    }
+}
+
+/// Typed or pasted text added to a message, on one line and within bounds.
+fn push_text(message: &mut String, text: &str) {
+    for c in text.chars() {
+        if message.chars().count() >= MAX_MESSAGE {
+            return;
+        }
+        match c {
+            '\n' | '\r' | '\t' => message.push(' '),
+            c if !c.is_control() => message.push(c),
+            _ => {}
+        }
+    }
+}
+
+/// Every selectable row in order: each agent, then the subagents shown under it.
+fn picks(sections: &[Section], now_unix: u64) -> Vec<Pick> {
+    let mut rows = Vec::new();
+    let mut index = 0;
+    for (section, entries) in sections.iter().enumerate() {
+        for entry in &entries.entries {
+            rows.push(Pick {
+                section,
+                entry: index,
+                sub: None,
+            });
+            let conversation = match entry {
+                Entry::Session(agent) => agent.conversation.as_ref(),
+                Entry::Elsewhere(agent) => agent.conversation.as_ref(),
+                Entry::Finished(_) => None,
+            };
+            for (depth, agent) in conversation.map(|c| c.shown(now_unix)).unwrap_or_default() {
+                rows.push(Pick {
+                    section,
+                    entry: index,
+                    sub: Some((agent.id.clone(), depth)),
+                });
+            }
+            index += 1;
+        }
+    }
+    rows
 }
 
 #[cfg(test)]
-mod tests {
-    use crossterm::event::KeyEventState;
-    use perilune_proto::AgentRun;
-    use ratatui::layout::Rect;
-
-    use super::*;
-
-    fn run(ended_unix: u64) -> Entry {
-        Entry::Finished(AgentRun {
-            program: "claude".into(),
-            session: "abcdefgh".into(),
-            session_name: None,
-            task: None,
-            cwd: None,
-            branch: None,
-            started_unix: 0,
-            ended_unix,
-            exit_code: Some(0),
-            last_lines: Vec::new(),
-        })
-    }
-
-    fn panel(count: u64) -> Panel {
-        let mut panel = Panel::new(vec![Section {
-            title: "FINISHED",
-            entries: (0..count).map(run).collect(),
-        }]);
-        panel.hits = Hits {
-            list: Rect::new(0, 1, 40, 10),
-            entries: (0..count)
-                .map(|index| {
-                    let y = 2 + u16::try_from(index).expect("a small index");
-                    (
-                        Rect::new(0, y, 40, 1),
-                        usize::try_from(index).expect("small"),
-                    )
-                })
-                .collect(),
-        };
-        panel
-    }
-
-    fn key(code: KeyCode) -> Event {
-        Event::Key(KeyEvent {
-            code,
-            modifiers: KeyModifiers::NONE,
-            kind: KeyEventKind::Press,
-            state: KeyEventState::NONE,
-        })
-    }
-
-    fn mouse(kind: MouseEventKind, column: u16, row: u16) -> Event {
-        Event::Mouse(MouseEvent {
-            kind,
-            column,
-            row,
-            modifiers: KeyModifiers::NONE,
-        })
-    }
-
-    #[test]
-    fn keys_move_the_selection_within_the_list() {
-        let now = Instant::now();
-        let mut panel = panel(3);
-        panel.on_event(&key(KeyCode::Down), now);
-        panel.on_event(&key(KeyCode::Down), now);
-        panel.on_event(&key(KeyCode::Down), now);
-        assert_eq!(panel.selected, 2);
-        panel.on_event(&key(KeyCode::Home), now);
-        assert_eq!(panel.selected, 0);
-        assert_eq!(panel.on_event(&key(KeyCode::Enter), now), Command::Open);
-        assert_eq!(panel.on_event(&key(KeyCode::Char('q')), now), Command::Quit);
-    }
-
-    #[test]
-    fn a_click_selects_and_a_second_quick_one_opens() {
-        let now = Instant::now();
-        let mut panel = panel(3);
-        let click = mouse(MouseEventKind::Down(MouseButton::Left), 5, 3);
-        assert_eq!(panel.on_event(&click, now), Command::Nothing);
-        assert_eq!(panel.selected, 1);
-        let later = now + Duration::from_millis(100);
-        assert_eq!(panel.on_event(&click, later), Command::Open);
-        let much_later = later + Duration::from_secs(2);
-        assert_eq!(panel.on_event(&click, much_later), Command::Nothing);
-        let miss = mouse(MouseEventKind::Down(MouseButton::Left), 5, 9);
-        assert_eq!(panel.on_event(&miss, much_later), Command::Nothing);
-        assert_eq!(panel.selected, 1);
-    }
-
-    #[test]
-    fn the_wheel_over_the_list_moves_the_selection() {
-        let now = Instant::now();
-        let mut panel = panel(3);
-        panel.on_event(&mouse(MouseEventKind::ScrollDown, 5, 4), now);
-        assert_eq!(panel.selected, 1);
-        panel.on_event(&mouse(MouseEventKind::ScrollUp, 5, 4), now);
-        assert_eq!(panel.selected, 0);
-        panel.on_event(&mouse(MouseEventKind::ScrollDown, 60, 4), now);
-        assert_eq!(panel.selected, 0, "outside the list");
-    }
-
-    #[test]
-    fn the_selected_agent_stays_selected_as_the_list_changes() {
-        let mut panel = panel(3);
-        panel.on_event(&key(KeyCode::End), Instant::now());
-        let chosen = panel.chosen().cloned();
-        panel.replace(vec![Section {
-            title: "FINISHED",
-            entries: vec![run(9), run(2), run(5)],
-        }]);
-        assert_eq!(panel.selected, 1);
-        assert_eq!(panel.chosen().cloned(), chosen);
-    }
-}
+mod tests;

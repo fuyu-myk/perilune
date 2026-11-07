@@ -136,6 +136,14 @@ pub struct ExternalAgent {
     pub activity: Option<Activity>,
 }
 
+/// Whether `pid` is still the process that started at `started_unix`, not a later one
+/// given the same pid.
+pub fn still_running(pid: i32, started_unix: u64) -> bool {
+    perilune_pty::own_processes()
+        .iter()
+        .any(|process| process.pid == pid && process.started_unix == started_unix)
+}
+
 /// Agents running anywhere on the machine outside Perilune's sessions, newest first.
 pub fn elsewhere(config: &AgentsConfig) -> Vec<ExternalAgent> {
     let processes = perilune_pty::own_processes();

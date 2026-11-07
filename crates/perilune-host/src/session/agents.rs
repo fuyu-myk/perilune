@@ -118,6 +118,9 @@ impl Session {
             .last_check
             .is_some_and(|last| at.instant.duration_since(last) < CHECK_GAP);
         if recent && !always {
+            // Output too soon after the last look still gets one once the gap has passed,
+            // or an agent that starts and goes quiet would never be seen.
+            self.spawn_agent_tick(CHECK_GAP);
             return false;
         }
         self.agents.last_check = Some(at.instant);
@@ -198,13 +201,19 @@ impl Session {
     }
 
     fn schedule_agent_tick(&mut self) {
-        if self.agents.ticking || !self.agents.tracker.is_running() {
+        if self.agents.tracker.is_running() {
+            self.spawn_agent_tick(TICK);
+        }
+    }
+
+    fn spawn_agent_tick(&mut self, after: Duration) {
+        if self.agents.ticking {
             return;
         }
         self.agents.ticking = true;
         let events = self.events.clone();
         tokio::spawn(async move {
-            tokio::time::sleep(TICK).await;
+            tokio::time::sleep(after).await;
             events.send(Event::AgentTick).await.ok();
         });
     }

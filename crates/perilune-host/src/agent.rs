@@ -69,6 +69,7 @@ impl Tracker {
             cwd: running.cwd.clone(),
             started_unix: running.started_unix,
             since_unix: running.since_unix,
+            pid: Some(running.group),
         })
     }
 

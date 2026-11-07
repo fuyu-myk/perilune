@@ -356,6 +356,7 @@ mod tests {
             cwd: None,
             started_unix: 0,
             since_unix: 0,
+            pid: None,
         }
     }
 

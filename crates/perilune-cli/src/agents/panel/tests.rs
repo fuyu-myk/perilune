@@ -1,0 +1,247 @@
+use crossterm::event::KeyEventState;
+use perilune_proto::{AgentRun, AgentState};
+use ratatui::layout::Rect;
+
+use super::*;
+use crate::agents::fixtures::{conversation, elsewhere, in_session, subagent};
+
+const NOW: u64 = 1000;
+
+fn run(ended_unix: u64) -> Entry {
+    Entry::Finished(AgentRun {
+        program: "claude".into(),
+        session: "abcdefgh".into(),
+        session_name: None,
+        task: None,
+        cwd: None,
+        branch: None,
+        started_unix: 0,
+        ended_unix,
+        exit_code: Some(0),
+        last_lines: Vec::new(),
+    })
+}
+
+fn section(entries: Vec<Entry>) -> Vec<Section> {
+    vec![Section {
+        title: "AGENTS",
+        entries,
+    }]
+}
+
+/// A panel whose rows were drawn one per line from the third line down.
+fn panel(entries: Vec<Entry>) -> Panel {
+    let mut panel = Panel::new(section(entries), NOW);
+    panel.hits = Hits {
+        list: Rect::new(0, 1, 40, 10),
+        rows: (0..panel.rows.len())
+            .map(|index| {
+                let y = 2 + u16::try_from(index).expect("a small index");
+                (Rect::new(0, y, 40, 1), index)
+            })
+            .collect(),
+        detail: Rect::new(41, 1, 40, 10),
+        ..Hits::default()
+    };
+    panel
+}
+
+fn key(code: KeyCode) -> Event {
+    Event::Key(KeyEvent {
+        code,
+        modifiers: KeyModifiers::NONE,
+        kind: KeyEventKind::Press,
+        state: KeyEventState::NONE,
+    })
+}
+
+fn char_key(c: char) -> Event {
+    key(KeyCode::Char(c))
+}
+
+fn mouse(kind: MouseEventKind, column: u16, row: u16) -> Event {
+    Event::Mouse(MouseEvent {
+        kind,
+        column,
+        row,
+        modifiers: KeyModifiers::NONE,
+    })
+}
+
+fn click(column: u16, row: u16) -> Event {
+    mouse(MouseEventKind::Down(MouseButton::Left), column, row)
+}
+
+#[test]
+fn keys_move_the_selection_and_the_focus() {
+    let now = Instant::now();
+    let mut panel = panel(vec![run(1), run(2), run(3)]);
+    for _ in 0..3 {
+        panel.on_event(&key(KeyCode::Down), now);
+    }
+    assert_eq!(panel.selected, 2);
+    panel.on_event(&key(KeyCode::Home), now);
+    assert_eq!(panel.selected, 0);
+    panel.on_event(&key(KeyCode::Enter), now);
+    assert_eq!(panel.focus, Focus::Detail);
+    assert_eq!(panel.on_event(&key(KeyCode::Esc), now), Command::Nothing);
+    assert_eq!(panel.focus, Focus::List);
+    assert_eq!(panel.on_event(&key(KeyCode::Esc), now), Command::Quit);
+    assert_eq!(panel.on_event(&char_key('q'), now), Command::Quit);
+}
+
+#[test]
+fn a_click_selects_and_a_second_quick_one_opens_the_session() {
+    let now = Instant::now();
+    let mut panel = panel(vec![
+        in_session(AgentState::Working),
+        in_session(AgentState::Waiting),
+    ]);
+    assert_eq!(panel.on_event(&click(5, 3), now), Command::Nothing);
+    assert_eq!(panel.selected, 1);
+    let soon = now + Duration::from_millis(100);
+    assert_eq!(
+        panel.on_event(&click(5, 3), soon),
+        Command::Act(Action::Open)
+    );
+    let later = soon + Duration::from_secs(2);
+    assert_eq!(panel.on_event(&click(5, 3), later), Command::Nothing);
+    assert_eq!(panel.on_event(&click(5, 9), later), Command::Nothing);
+    assert_eq!(panel.selected, 1);
+}
+
+#[test]
+fn narrow_screens_open_the_chat_on_a_click() {
+    let mut panel = panel(vec![run(1)]);
+    panel.side_by_side = false;
+    panel.on_event(&click(5, 2), Instant::now());
+    assert_eq!(panel.focus, Focus::Detail);
+}
+
+#[test]
+fn the_wheel_moves_the_selection_over_the_list_and_scrolls_the_chat() {
+    let now = Instant::now();
+    let mut panel = panel(vec![run(1), run(2), run(3)]);
+    panel.on_event(&mouse(MouseEventKind::ScrollDown, 5, 4), now);
+    assert_eq!(panel.selected, 1);
+    panel.on_event(&mouse(MouseEventKind::ScrollUp, 5, 4), now);
+    assert_eq!(panel.selected, 0);
+    panel.on_event(&mouse(MouseEventKind::ScrollDown, 50, 4), now);
+    assert_eq!(panel.selected, 0, "over the chat");
+    panel.on_event(&mouse(MouseEventKind::ScrollDown, 90, 4), now);
+    assert_eq!(panel.selected, 0, "over nothing");
+}
+
+#[test]
+fn the_selection_stays_as_the_list_changes() {
+    let mut panel = panel(vec![run(1), run(2), run(3)]);
+    panel.on_event(&key(KeyCode::End), Instant::now());
+    let chosen = panel.chosen().cloned();
+    panel.replace(section(vec![run(9), run(3), run(5)]), NOW);
+    assert_eq!(panel.selected, 1);
+    assert_eq!(panel.chosen().cloned(), chosen);
+}
+
+#[test]
+fn action_keys_work_only_where_the_action_does() {
+    let now = Instant::now();
+    let mut panel = panel(vec![in_session(AgentState::Working), elsewhere()]);
+    assert_eq!(
+        panel.on_event(&char_key('x'), now),
+        Command::Act(Action::Stop)
+    );
+    panel.on_event(&key(KeyCode::Down), now);
+    assert_eq!(panel.on_event(&char_key('m'), now), Command::Nothing);
+    assert!(
+        panel.status.contains("Message is not possible"),
+        "{}",
+        panel.status
+    );
+}
+
+fn composing(panel: &mut Panel) {
+    panel.mode = Mode::Compose(Compose {
+        prompt: "Message: ".into(),
+        session: crate::agents::fixtures::session_id(),
+        relay: None,
+        text: String::new(),
+    });
+}
+
+#[test]
+fn a_message_is_written_then_sent_or_dropped() {
+    let now = Instant::now();
+    let mut panel = panel(vec![in_session(AgentState::Waiting)]);
+    composing(&mut panel);
+    for c in "fix it".chars() {
+        panel.on_event(&char_key(c), now);
+    }
+    panel.on_event(&key(KeyCode::Backspace), now);
+    panel.on_event(&Event::Paste("t\nnow\x1b".into()), now);
+    let Command::Send(compose) = panel.on_event(&key(KeyCode::Enter), now) else {
+        panic!("Enter sends");
+    };
+    assert_eq!(compose.text, "fix it now");
+    assert_eq!(panel.mode, Mode::Browse);
+    composing(&mut panel);
+    panel.on_event(&char_key('x'), now);
+    assert_eq!(panel.on_event(&key(KeyCode::Esc), now), Command::Nothing);
+    assert_eq!(panel.mode, Mode::Browse);
+    assert_eq!(panel.status, "Not sent.");
+}
+
+#[test]
+fn questions_are_answered_by_key_or_click() {
+    let now = Instant::now();
+    let mut panel = panel(vec![in_session(AgentState::Working)]);
+    let ask = |panel: &mut Panel| {
+        panel.mode = Mode::Confirm {
+            question: "Stop?".into(),
+            op: Op::Open,
+        };
+    };
+    ask(&mut panel);
+    panel.on_event(&char_key('z'), now);
+    assert!(
+        matches!(panel.mode, Mode::Confirm { .. }),
+        "other keys wait"
+    );
+    assert_eq!(panel.on_event(&char_key('y'), now), Command::Run(Op::Open));
+    ask(&mut panel);
+    assert_eq!(panel.on_event(&char_key('n'), now), Command::Nothing);
+    assert_eq!(panel.mode, Mode::Browse);
+    ask(&mut panel);
+    panel.hits.answers = vec![
+        (Rect::new(1, 11, 7, 1), true),
+        (Rect::new(11, 11, 6, 1), false),
+    ];
+    assert_eq!(panel.on_event(&click(3, 11), now), Command::Run(Op::Open));
+}
+
+#[test]
+fn subagents_are_rows_of_their_own_that_point_at_them() {
+    let mut entry = in_session(AgentState::Working);
+    if let Entry::Session(agent) = &mut entry {
+        agent.conversation = Some(conversation(vec![
+            subagent("a1", true, false, NOW),
+            subagent("old", true, true, 0),
+        ]));
+    }
+    let mut panel = panel(vec![entry]);
+    assert_eq!(panel.rows.len(), 2, "the old finished one is left out");
+    panel.on_event(&key(KeyCode::Down), Instant::now());
+    let Some(Target::Sub { agent, .. }) = panel.target() else {
+        panic!("the subagent is the target");
+    };
+    assert_eq!(agent.id, "a1");
+    assert_eq!(
+        panel.actions(),
+        [Action::Stop, Action::Message, Action::Open]
+    );
+    panel.sync(None);
+    assert_eq!(
+        panel.tabs(),
+        [Tab::Chat],
+        "subagents have no screen of their own"
+    );
+}

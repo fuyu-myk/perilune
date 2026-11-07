@@ -91,6 +91,9 @@ pub enum ClientMessage {
     QueryLastOutput,
     /// A look at the screen without attaching. Hosts older than this end the connection.
     Peek,
+    /// Keystrokes for the session from a client that is not attached, such as `peri agents`
+    /// sending an agent a message. Hosts older than this end the connection.
+    Type(Vec<u8>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

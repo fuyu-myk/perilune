@@ -95,6 +95,7 @@ mod tests {
             cwd: None,
             started_unix: 1,
             since_unix: 2,
+            pid: Some(3),
         };
         write_status(&path, Some(&status));
         let read: AgentStatus = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();

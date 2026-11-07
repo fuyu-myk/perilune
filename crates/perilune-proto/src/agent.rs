@@ -28,6 +28,10 @@ pub struct AgentStatus {
     pub started_unix: u64,
     /// When the agent entered its current state.
     pub since_unix: u64,
+    /// The agent's process group, which its leader's pid names. Hosts that predate it
+    /// leave it out.
+    #[serde(default)]
+    pub pid: Option<i32>,
 }
 
 /// An agent that has exited, as kept in the history.
