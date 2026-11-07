@@ -73,7 +73,8 @@ fn chars(range: std::ops::RangeInclusive<u32>) -> impl Iterator<Item = char> {
 #[test]
 fn covers_box_drawing_and_block_elements_only() {
     assert!(covers('─') && covers('╳') && covers('▀') && covers('▟'));
-    assert!(!covers('a') && !covers('\u{24ff}') && !covers('\u{25a0}'));
+    assert!(covers('●'), "the black circle, for graphs");
+    assert!(!covers('a') && !covers('\u{24ff}') && !covers('\u{25a0}') && !covers('○'));
     assert!(glyph('a', RETINA, 1).is_none());
 }
 
@@ -386,4 +387,44 @@ fn wide_cells_stretch_lines_across_both_columns() {
     };
     assert_eq!(mask.width, 32);
     assert!(mask.row(mask.height / 2).iter().all(|&alpha| alpha == 255));
+}
+
+/// The coverage-weighted middle of a mask's rows and columns.
+fn middle(mask: &Mask) -> (f32, f32) {
+    let (mut total, mut x_sum, mut y_sum) = (0.0, 0.0, 0.0);
+    for y in 0..mask.height {
+        for x in 0..mask.width {
+            let alpha = f32::from(mask.at(x, y));
+            total += alpha;
+            x_sum += alpha * (x as f32 + 0.5);
+            y_sum += alpha * (y as f32 + 0.5);
+        }
+    }
+    (x_sum / total, y_sum / total)
+}
+
+#[test]
+fn dots_sit_on_the_middle_of_heavy_lines() {
+    for metrics in ALL {
+        let dot = draw('●', metrics);
+        let line = draw('━', metrics);
+        let (dot_x, dot_y) = middle(&dot);
+        let (_, line_y) = middle(&line);
+        assert!(
+            (dot_y - line_y).abs() < 0.01,
+            "{dot_y} against {line_y} at {metrics:?}"
+        );
+        assert!(
+            (dot_x - metrics.width / 2.0).abs() < 0.01,
+            "{dot_x} at {metrics:?}"
+        );
+        let rows = (0..dot.height)
+            .filter(|y| dot.row(*y).iter().any(|a| *a > 0))
+            .count();
+        assert!(
+            rows as f32 <= metrics.width * 0.8 + 2.0,
+            "about a font's dot: {rows} rows"
+        );
+        assert_eq!(dot.at(0, 0), 0, "the corners stay clear");
+    }
 }

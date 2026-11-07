@@ -239,6 +239,12 @@ fn centred(length: i32, thickness: i32) -> i32 {
     (length - thickness).div_euclid(2)
 }
 
+/// The middle of a heavy line across `length`, where shapes that meet lines sit.
+pub(super) fn heavy_middle(length: i32, stroke: i32) -> f32 {
+    let thickness = thickness(Arm::Heavy, stroke);
+    centred(length, thickness) as f32 + thickness as f32 / 2.0
+}
+
 fn thickness(arm: Arm, stroke: i32) -> i32 {
     match arm {
         Arm::Empty => 0,
