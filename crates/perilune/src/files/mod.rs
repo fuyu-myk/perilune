@@ -5,25 +5,31 @@
 pub mod actions;
 pub mod git;
 pub mod icons;
+mod input;
 pub mod search;
 pub mod select;
 pub mod tree;
 pub mod view;
 pub mod watch;
 
-use std::collections::{HashMap, HashSet};
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use iced::{Point, Task, window};
 
 use crate::app::{App, Message};
-use crate::workspace::WindowState;
+use crate::pane::Pane;
 use select::{Click, Selection};
-use tree::{Entry, Listing, Row, Tree};
+use tree::{Entry, Kind, Listing, Row, Tree};
 
 pub const WIDTH: f32 = 260.0;
 pub const SEARCH_ID: &str = "perilune-files-search";
+pub const LIST_ID: &str = "perilune-files-list";
+/// Roots whose open folders are remembered for coming back to.
+const REMEMBERED_ROOTS: usize = 32;
 
 /// What the sidebar is showing.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,6 +52,15 @@ struct Press {
     cursor: Option<Point>,
 }
 
+/// The rows on screen, built once per change rather than once per frame.
+#[derive(Debug, Default)]
+pub struct Shown {
+    pub rows: Vec<Row>,
+    /// The paths of the rows, in order, for selecting.
+    pub order: Vec<PathBuf>,
+    kinds: HashMap<PathBuf, Kind>,
+}
+
 pub struct FilesPanel {
     pub place: Place,
     pub tree: Tree,
@@ -58,33 +73,46 @@ pub struct FilesPanel {
     press: Option<Press>,
     /// Badges for the repository around the root, when it is one you trust.
     pub git: Option<git::GitView>,
-    git_busy: bool,
+    /// The root git is being asked about, and whether to ask again after.
+    git_busy: Option<PathBuf>,
     git_again: bool,
     /// Everything under the root, read for the search, and the matches for the query.
     index: Option<(PathBuf, Arc<Vec<search::Candidate>>)>,
-    indexing: bool,
+    indexing: Option<PathBuf>,
     hits: Vec<usize>,
-    /// Open folders of each root shown before, restored on coming back to it.
-    remembered: HashMap<PathBuf, HashSet<PathBuf>>,
+    /// Bumped by each search, so matches for an older query are dropped.
+    search_generation: u64,
+    /// The list's scroll offset and height, for drawing only the rows that show.
+    pub scroll: (f32, f32),
+    /// Open folders of roots shown before, most recent first.
+    remembered: VecDeque<(PathBuf, HashSet<PathBuf>)>,
+    /// Bumped by every change to the rows.
+    pub revision: u64,
+    shown: RefCell<Option<(u64, Rc<Shown>)>>,
 }
 
 #[derive(Debug, Clone)]
 pub enum FilesMessage {
-    Listed(PathBuf, Result<Listing, String>),
+    Listed(Vec<(PathBuf, Result<Listing, String>)>),
     Git(PathBuf, Option<git::GitView>),
     Indexed(PathBuf, Vec<search::Candidate>),
-    Submit,
+    Hits(u64, Vec<usize>),
     Press(PathBuf),
+    Released,
     Enter(PathBuf),
     Exit(PathBuf),
     DoubleClick(PathBuf),
     Context(PathBuf),
     Moved(Point),
-    Released,
+    /// The button went down somewhere a row press does not explain.
+    PressedElsewhere,
+    CancelPress,
+    Scrolled(f32, f32),
     Query(String),
-    Focus,
+    Submit,
     CollapseAll,
     Refresh,
+    Trashed(Result<usize, String>, Vec<PathBuf>),
 }
 
 impl FilesPanel {
@@ -98,36 +126,75 @@ impl FilesPanel {
             hovered: None,
             press: None,
             git: None,
-            git_busy: false,
+            git_busy: None,
             git_again: false,
             index: None,
-            indexing: false,
+            indexing: None,
             hits: Vec::new(),
-            remembered: HashMap::new(),
+            search_generation: 0,
+            scroll: (0.0, 0.0),
+            remembered: VecDeque::new(),
+            revision: 0,
+            shown: RefCell::new(None),
         }
     }
 
-    /// The paths of the rows on screen, in order.
-    pub fn order(&self) -> Vec<PathBuf> {
-        self.rows()
-            .into_iter()
-            .filter_map(|row| match row {
-                Row::Entry { entry, .. } | Row::Hit { entry, .. } => Some(entry.path),
-                Row::Note { .. } => None,
-            })
-            .collect()
+    fn changed(&mut self) {
+        self.revision += 1;
     }
 
-    pub fn rows(&self) -> Vec<Row> {
-        match &self.place {
+    /// The rows as they stand, rebuilt only after a change.
+    pub fn shown(&self) -> Rc<Shown> {
+        if let Some((revision, shown)) = self.shown.borrow().as_ref()
+            && *revision == self.revision
+        {
+            return Rc::clone(shown);
+        }
+        let rows = match &self.place {
             Place::Folder(root) if self.searching() => self.search_rows(root),
             Place::Folder(_) => self.tree.rows(),
             _ => Vec::new(),
+        };
+        let mut order = Vec::with_capacity(rows.len());
+        let mut kinds = HashMap::with_capacity(rows.len());
+        for row in &rows {
+            if let Row::Entry { entry, .. } | Row::Hit { entry, .. } = row {
+                order.push(entry.path.clone());
+                kinds.insert(entry.path.clone(), entry.kind);
+            }
         }
+        let shown = Rc::new(Shown { rows, order, kinds });
+        *self.shown.borrow_mut() = Some((self.revision, Rc::clone(&shown)));
+        shown
+    }
+
+    /// Whether a row on screen is a folder or a file, known without asking the disk.
+    pub fn kind_of(&self, path: &Path) -> Option<Kind> {
+        self.shown().kinds.get(path).copied()
+    }
+
+    pub fn is_dragging(&self) -> bool {
+        self.press.is_some()
     }
 
     pub fn searching(&self) -> bool {
         !self.query.trim().is_empty()
+    }
+
+    fn root(&self) -> Option<&Path> {
+        match &self.place {
+            Place::Folder(root) => Some(root),
+            _ => None,
+        }
+    }
+
+    /// Whether a change at `path` could alter what the sidebar shows or its badges.
+    fn concerns(&self, path: &Path) -> bool {
+        self.root().is_some_and(|root| path.starts_with(root))
+            || self
+                .git
+                .as_ref()
+                .is_some_and(|git| path.starts_with(&git.top))
     }
 
     fn search_rows(&self, root: &Path) -> Vec<Row> {
@@ -148,12 +215,11 @@ impl FilesPanel {
             .filter_map(|at| candidates.get(*at))
             .map(|candidate| {
                 let relative = Path::new(&candidate.relative);
-                let name = relative
-                    .file_name()
-                    .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
                 Row::Hit {
                     entry: Entry {
-                        name,
+                        name: relative
+                            .file_name()
+                            .map_or_else(String::new, |name| name.to_string_lossy().into_owned()),
                         path: root.join(relative),
                         kind: candidate.kind,
                         link: false,
@@ -167,22 +233,6 @@ impl FilesPanel {
             .collect()
     }
 
-    /// Matches the query against the index, when it is of the root shown.
-    fn rematch(&mut self) {
-        self.hits = match (&self.index, self.root()) {
-            (Some((at, candidates)), Some(root)) if at == root && self.searching() => {
-                search::hits(candidates, self.query.trim())
-            }
-            _ => Vec::new(),
-        };
-        let order = self.order();
-        self.selection.retain(&order);
-    }
-
-    pub fn is_dragging(&self) -> bool {
-        self.press.is_some()
-    }
-
     /// Shows `place`, keeping the open folders of the root it leaves for later; true
     /// when the place changed.
     fn show(&mut self, place: Place) -> bool {
@@ -190,41 +240,69 @@ impl FilesPanel {
             return false;
         }
         if let Place::Folder(old) = &self.place {
-            self.remembered
-                .insert(old.clone(), std::mem::take(&mut self.tree.expanded));
+            let expanded = std::mem::take(&mut self.tree.expanded);
+            self.remembered.push_front((old.clone(), expanded));
+            self.remembered.truncate(REMEMBERED_ROOTS);
         }
         self.tree = match &place {
-            Place::Folder(root) => Tree::new(
-                root.clone(),
-                self.remembered.remove(root).unwrap_or_default(),
-            ),
+            Place::Folder(root) => {
+                let at = self.remembered.iter().position(|(seen, _)| seen == root);
+                let expanded = at
+                    .and_then(|at| self.remembered.remove(at))
+                    .map(|(_, expanded)| expanded)
+                    .unwrap_or_default();
+                Tree::new(root.clone(), expanded)
+            }
             _ => Tree::default(),
         };
         self.selection.clear();
         self.press = None;
         self.git = None;
-        self.git_again = false;
         self.index = None;
         self.hits.clear();
         self.query.clear();
+        self.scroll.0 = 0.0;
         self.place = place;
+        self.changed();
         true
     }
 
-    fn root(&self) -> Option<&Path> {
-        match &self.place {
-            Place::Folder(root) => Some(root),
-            _ => None,
-        }
+    /// Keeps the selection to rows still on screen.
+    fn tidy_selection(&mut self) {
+        let shown = self.shown();
+        self.selection.retain(&shown.order);
     }
+}
 
-    /// Whether a change at `path` could alter what the sidebar shows or its badges.
-    fn concerns(&self, path: &Path) -> bool {
-        self.root().is_some_and(|root| path.starts_with(root))
-            || self
-                .git
-                .as_ref()
-                .is_some_and(|git| path.starts_with(&git.top))
+/// Where `pane` is, as the sidebar shows it.
+fn place_of(pane: Option<&Pane>) -> Place {
+    let Some(pane) = pane else {
+        return Place::Unknown;
+    };
+    if let Some(host) = &pane.remote {
+        return Place::Elsewhere(host.clone());
+    }
+    match cwd_of(pane) {
+        Some(cwd) if Path::new(cwd).is_absolute() => Place::Folder(PathBuf::from(cwd)),
+        _ => Place::Unknown,
+    }
+}
+
+fn cwd_of(pane: &Pane) -> Option<&str> {
+    pane.cwd
+        .as_deref()
+        .or_else(|| pane.info.as_ref().and_then(|info| info.cwd.as_deref()))
+}
+
+/// Whether `panel` already shows where `pane` is, checked without allocating.
+fn shows(panel: &FilesPanel, pane: Option<&Pane>) -> bool {
+    match (&panel.place, pane) {
+        (Place::Elsewhere(host), Some(pane)) => pane.remote.as_ref() == Some(host),
+        (Place::Folder(root), Some(pane)) => {
+            pane.remote.is_none() && cwd_of(pane).is_some_and(|cwd| Path::new(cwd) == root)
+        }
+        (Place::Unknown, pane) => place_of(pane) == Place::Unknown,
+        _ => false,
     }
 }
 
@@ -240,14 +318,29 @@ fn off_thread<T: Send + 'static>(
     async move { receiver.await.ok() }
 }
 
+/// Reads folders, one after another on a single thread.
 fn read(window: window::Id, dirs: Vec<PathBuf>) -> Task<Message> {
-    Task::batch(dirs.into_iter().map(|dir| {
-        let at = dir.clone();
-        Task::perform(off_thread(move || tree::list(&at)), move |listing| {
-            let listing = listing.unwrap_or_else(|| Err("reading stopped".into()));
-            Message::Files(window, FilesMessage::Listed(dir.clone(), listing))
-        })
-    }))
+    if dirs.is_empty() {
+        return Task::none();
+    }
+    let asked = dirs.clone();
+    let work = move || {
+        dirs.into_iter()
+            .map(|dir| {
+                let listing = tree::list(&dir);
+                (dir, listing)
+            })
+            .collect::<Vec<_>>()
+    };
+    Task::perform(off_thread(work), move |listings| {
+        let listings = listings.unwrap_or_else(|| {
+            asked
+                .into_iter()
+                .map(|dir| (dir, Err("reading stopped".to_owned())))
+                .collect()
+        });
+        Message::Files(window, FilesMessage::Listed(listings))
+    })
 }
 
 impl App {
@@ -261,7 +354,7 @@ impl App {
         }
         self.save_layout();
         if opened {
-            return Task::batch([self.follow_files(), crate::files::view::focus_search()]);
+            return Task::batch([self.follow_files(), view::focus_search()]);
         }
         Task::none()
     }
@@ -274,266 +367,43 @@ impl App {
         self.windows.get_mut(&window)?.files.as_mut()
     }
 
-    /// Where the focused pane of `window` is, as the sidebar shows it.
-    fn focused_place(&self, state: &WindowState) -> Place {
-        let Some(pane) = state.focused_pane().and_then(|pane| self.panes.get(&pane)) else {
-            return Place::Unknown;
-        };
-        if let Some(host) = &pane.remote {
-            return Place::Elsewhere(host.clone());
-        }
-        let reported = pane.cwd.clone().map(PathBuf::from);
-        let from_session = || {
-            pane.info
-                .as_ref()
-                .and_then(|info| info.cwd.clone())
-                .map(PathBuf::from)
-        };
-        match reported.or_else(from_session) {
-            Some(path) if path.is_absolute() => Place::Folder(path),
-            _ => Place::Unknown,
-        }
-    }
-
-    /// Points each open sidebar at its window's focused pane, reading what it now needs.
+    /// Points each open sidebar at its window's focused pane when that moved.
     pub fn follow_files(&mut self) -> Task<Message> {
-        let windows: Vec<(window::Id, Place)> = self
+        let moved: Vec<(window::Id, Place)> = self
             .windows
             .iter()
-            .filter(|(_, state)| state.files.is_some())
-            .map(|(id, state)| (*id, self.focused_place(state)))
+            .filter_map(|(id, state)| {
+                let panel = state.files.as_ref()?;
+                let pane = state.focused_pane().and_then(|pane| self.panes.get(&pane));
+                (!shows(panel, pane)).then(|| (*id, place_of(pane)))
+            })
             .collect();
         let mut tasks = Vec::new();
-        for (window, place) in windows {
-            if let Some(panel) = self.files_panel_mut(window) {
-                let moved = panel.show(place);
+        for (window, place) in moved {
+            let Some(panel) = self.files_panel_mut(window) else {
+                continue;
+            };
+            if panel.show(place) {
                 let wanted = panel.tree.take_wanted();
-                if !wanted.is_empty() {
-                    tasks.push(read(window, wanted));
-                }
-                if moved {
-                    tasks.push(self.request_git(window));
-                }
+                tasks.push(read(window, wanted));
+                tasks.push(self.request_git(window));
             }
         }
         Task::batch(tasks)
     }
 
-    pub fn on_files(&mut self, window: window::Id, message: FilesMessage) -> Task<Message> {
-        let modifiers = self.modifiers;
-        let Some(panel) = self.files_panel_mut(window) else {
-            return Task::none();
-        };
-        match message {
-            FilesMessage::Listed(dir, listing) => {
-                if dir.starts_with(&panel.tree.root) {
-                    panel.tree.listed(dir, listing);
-                    let order = panel.order();
-                    panel.selection.retain(&order);
-                }
-            }
-            FilesMessage::Git(root, view) => {
-                if panel.root() == Some(root.as_path()) {
-                    panel.git = view;
-                    panel.git_busy = false;
-                    if std::mem::take(&mut panel.git_again) {
-                        return self.request_git(window);
-                    }
-                }
-            }
-            FilesMessage::Press(path) => {
-                panel.focused = true;
-                let click = if modifiers.shift() {
-                    Click::Range
-                } else if modifiers.command() {
-                    Click::Toggle
-                } else {
-                    Click::Only
-                };
-                let order = panel.order();
-                panel.selection.click(&path, click, &order);
-                panel.press = Some(Press {
-                    path,
-                    click,
-                    moved: false,
-                    cursor: None,
-                });
-            }
-            FilesMessage::Exit(path) => {
-                if panel.hovered.as_ref() == Some(&path) {
-                    panel.hovered = None;
-                }
-            }
-            FilesMessage::Enter(path) => {
-                panel.hovered = Some(path.clone());
-                if let Some(press) = panel.press.as_mut()
-                    && press.path != path
-                {
-                    press.moved = true;
-                    let order = panel.order();
-                    panel.selection.drag_to(&path, &order);
-                }
-            }
-            FilesMessage::Moved(cursor) => {
-                if let Some(press) = panel.press.as_mut() {
-                    press.cursor = Some(cursor);
-                }
-            }
-            FilesMessage::Released => return self.files_released(window),
-            FilesMessage::DoubleClick(path) => {
-                panel.press = None;
-                if path.is_dir() {
-                    return self.change_directory(window, &path);
-                }
-            }
-            FilesMessage::Context(path) => {
-                panel.press = None;
-                if !panel.selection.contains(&path) {
-                    let order = panel.order();
-                    panel.selection.click(&path, Click::Only, &order);
-                }
-                return self.files_menu(window);
-            }
-            FilesMessage::Query(query) => {
-                panel.focused = true;
-                panel.query = query;
-                if !panel.searching() {
-                    // A new search reads the tree afresh.
-                    panel.index = None;
-                }
-                panel.rematch();
-                return self.request_index(window);
-            }
-            FilesMessage::Indexed(root, candidates) => {
-                panel.indexing = false;
-                if panel.root() == Some(root.as_path()) {
-                    panel.index = Some((root, Arc::new(candidates)));
-                    panel.rematch();
-                }
-            }
-            FilesMessage::Submit => {
-                let order = panel.order();
-                let Some(first) = panel
-                    .selection
-                    .cursor
-                    .clone()
-                    .or_else(|| order.first().cloned())
-                else {
-                    return Task::none();
-                };
-                panel.selection.click(&first, Click::Only, &order);
-                if first.is_dir() {
-                    return self.change_directory(window, &first);
-                }
-            }
-            FilesMessage::Focus => panel.focused = true,
-            FilesMessage::CollapseAll => {
-                panel.tree.collapse_all();
-                let order = panel.order();
-                panel.selection.retain(&order);
-            }
-            FilesMessage::Refresh => {
-                let dirs = panel.tree.read_dirs();
-                let stale = panel.tree.stale(&dirs);
-                return read(window, stale);
-            }
-        }
-        Task::none()
-    }
-
-    /// The button came up: a click that stayed on its row opens or closes a folder, and
-    /// rows dragged out over a pane are typed there as paths.
-    fn files_released(&mut self, window: window::Id) -> Task<Message> {
-        let Some(panel) = self.files_panel_mut(window) else {
-            return Task::none();
-        };
-        let Some(press) = panel.press.take() else {
-            return Task::none();
-        };
-        let outside = press.cursor.is_some_and(|cursor| cursor.x > WIDTH);
-        if outside {
-            let order = panel.order();
-            let paths = panel.selection.in_order(&order);
-            return self.drop_paths(window, press.cursor, &paths);
-        }
-        if !press.moved && press.click == Click::Only && !panel.searching() && press.path.is_dir() {
-            let wanted = panel.tree.toggle(&press.path);
-            let order = panel.order();
-            panel.selection.retain(&order);
-            return read(window, wanted);
-        }
-        Task::none()
-    }
-
-    /// Keys while the sidebar has the keyboard and its search field does not.
-    pub fn files_key(
-        &mut self,
-        window: window::Id,
-        key: &iced::keyboard::Key,
-        text: Option<&str>,
-    ) -> Task<Message> {
-        use iced::keyboard::{Key, key::Named};
-        let shift = self.modifiers.shift();
-        let Some(panel) = self.files_panel_mut(window) else {
-            return Task::none();
-        };
-        let order = panel.order();
-        match key {
-            Key::Named(Named::ArrowDown) => panel.selection.step(1, shift, &order),
-            Key::Named(Named::ArrowUp) => panel.selection.step(-1, shift, &order),
-            Key::Named(Named::ArrowRight | Named::ArrowLeft) => {
-                let open = matches!(key, Key::Named(Named::ArrowRight));
-                let Some(cursor) = panel.selection.cursor.clone() else {
-                    return Task::none();
-                };
-                if cursor.is_dir() && panel.tree.expanded.contains(&cursor) != open {
-                    let wanted = panel.tree.toggle(&cursor);
-                    return read(window, wanted);
-                }
-                if !open
-                    && let Some(parent) = cursor
-                        .parent()
-                        .filter(|parent| order.iter().any(|path| path == parent))
-                {
-                    let parent = parent.to_path_buf();
-                    panel.selection.click(&parent, Click::Only, &order);
-                }
-            }
-            Key::Named(Named::Enter) => {
-                if let Some(cursor) = panel.selection.cursor.clone()
-                    && cursor.is_dir()
-                {
-                    return self.change_directory(window, &cursor);
-                }
-            }
-            Key::Named(Named::Escape) => panel.focused = false,
-            // Typing starts a search, as in VS Code's explorer.
-            _ => {
-                if let Some(typed) =
-                    text.filter(|typed| typed.chars().all(|c| !c.is_control()) && !typed.is_empty())
-                {
-                    panel.query.push_str(typed);
-                    return crate::files::view::focus_search();
-                }
-            }
-        }
-        Task::none()
-    }
-
-    /// Whether `window`'s sidebar has the keyboard.
-    pub fn files_focused(&self, window: window::Id) -> bool {
-        self.files_panel(window).is_some_and(|panel| panel.focused)
-    }
-
-    /// The terminal was clicked, so the keyboard goes back to it.
-    pub fn unfocus_files(&mut self, window: window::Id) {
-        if let Some(panel) = self.files_panel_mut(window) {
-            panel.focused = false;
-        }
-    }
-
-    /// Watches the folders every sidebar shows, and nothing once none is open.
+    /// Watches the folders every sidebar shows, and nothing once none is open; only
+    /// worked out again after a sidebar changed.
     pub fn watch_files(&mut self) {
+        let key: Vec<(window::Id, u64)> = self
+            .windows
+            .iter()
+            .filter_map(|(id, state)| Some((*id, state.files.as_ref()?.revision)))
+            .collect();
+        if key == self.files_watch_key && self.files_watcher.is_some() != key.is_empty() {
+            return;
+        }
+        self.files_watch_key = key;
         let dirs: HashSet<PathBuf> = self
             .windows
             .values()
@@ -562,35 +432,8 @@ impl App {
         }
     }
 
-    /// Reads the tree for the search when one is under way and nothing has been read.
-    fn request_index(&mut self, window: window::Id) -> Task<Message> {
-        let Some(panel) = self.files_panel_mut(window) else {
-            return Task::none();
-        };
-        let Some(root) = panel.root().map(Path::to_path_buf) else {
-            return Task::none();
-        };
-        if !panel.searching()
-            || panel.indexing
-            || panel.index.as_ref().is_some_and(|(at, _)| *at == root)
-        {
-            return Task::none();
-        }
-        panel.indexing = true;
-        let walked = root.clone();
-        Task::perform(
-            off_thread(move || search::index(&walked)),
-            move |candidates| {
-                Message::Files(
-                    window,
-                    FilesMessage::Indexed(root.clone(), candidates.unwrap_or_default()),
-                )
-            },
-        )
-    }
-
     /// Asks git for the badges of `window`'s sidebar, once at a time; a request while
-    /// one runs is answered by running again after it.
+    /// one runs is answered by asking again after it.
     fn request_git(&mut self, window: window::Id) -> Task<Message> {
         let (paths, trust) = (self.paths.clone(), self.config.trust.clone());
         let Some(panel) = self.files_panel_mut(window) else {
@@ -599,15 +442,67 @@ impl App {
         let Some(root) = panel.root().map(Path::to_path_buf) else {
             return Task::none();
         };
-        if panel.git_busy {
+        if panel.git_busy.is_some() {
             panel.git_again = true;
             return Task::none();
         }
-        panel.git_busy = true;
+        panel.git_busy = Some(root.clone());
         let asked = root.clone();
         Task::perform(
             off_thread(move || git::status(&paths, &trust, &asked)),
-            move |view| Message::Files(window, FilesMessage::Git(root.clone(), view.flatten())),
+            move |view| Message::Files(window, FilesMessage::Git(root, view.flatten())),
+        )
+    }
+
+    /// Reads the tree for the search when one is under way and none is read or reading.
+    fn request_index(&mut self, window: window::Id) -> Task<Message> {
+        let Some(panel) = self.files_panel_mut(window) else {
+            return Task::none();
+        };
+        let Some(root) = panel.root().map(Path::to_path_buf) else {
+            return Task::none();
+        };
+        let read = panel.index.as_ref().is_some_and(|(at, _)| *at == root);
+        if !panel.searching() || read || panel.indexing.is_some() {
+            return Task::none();
+        }
+        panel.indexing = Some(root.clone());
+        let walked = root.clone();
+        Task::perform(off_thread(move || search::index(&walked)), move |found| {
+            Message::Files(
+                window,
+                FilesMessage::Indexed(root, found.unwrap_or_default()),
+            )
+        })
+    }
+
+    /// Matches the query against the index on a thread of its own.
+    fn request_hits(&mut self, window: window::Id) -> Task<Message> {
+        let Some(panel) = self.files_panel_mut(window) else {
+            return Task::none();
+        };
+        panel.search_generation += 1;
+        let generation = panel.search_generation;
+        let ready = match (&panel.index, panel.root()) {
+            (Some((at, candidates)), Some(root)) if at == root && panel.searching() => {
+                Some(Arc::clone(candidates))
+            }
+            _ => None,
+        };
+        let Some(candidates) = ready else {
+            panel.hits.clear();
+            panel.changed();
+            return Task::none();
+        };
+        let query = panel.query.trim().to_owned();
+        Task::perform(
+            off_thread(move || search::hits(&candidates, &query)),
+            move |hits| {
+                Message::Files(
+                    window,
+                    FilesMessage::Hits(generation, hits.unwrap_or_default()),
+                )
+            },
         )
     }
 
@@ -620,9 +515,7 @@ impl App {
                 continue;
             };
             let stale = panel.tree.stale(dirs);
-            if !stale.is_empty() {
-                tasks.push(read(window, stale));
-            }
+            tasks.push(read(window, stale));
             if dirs.iter().any(|dir| panel.concerns(dir)) {
                 if panel.searching() {
                     panel.index = None;

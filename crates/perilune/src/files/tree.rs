@@ -209,11 +209,6 @@ impl Tree {
             .collect()
     }
 
-    /// Every folder read so far, for reading the whole tree again.
-    pub fn read_dirs(&self) -> Vec<PathBuf> {
-        self.listings.keys().cloned().collect()
-    }
-
     /// Opens or closes a folder. One opened again is read again, since it was not
     /// watched while closed.
     pub fn toggle(&mut self, dir: &Path) -> Vec<PathBuf> {

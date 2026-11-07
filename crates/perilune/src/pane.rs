@@ -178,6 +178,20 @@ impl Pane {
         marks.jump(screen.term_mut(), earlier);
     }
 
+    /// Types `bytes` only while process group `group` holds the terminal; the host
+    /// checks, so a program that has taken over never receives them.
+    pub fn type_while_holding(&self, group: i32, bytes: &[u8]) {
+        let message = perilune_proto::ClientMessage::Type {
+            group: Some(group),
+            bytes: bytes.to_vec(),
+        };
+        if let Some(sender) = &self.sender
+            && sender.send(&message).is_err()
+        {
+            eprintln!("perilune: could not write to session");
+        }
+    }
+
     /// Whether a command the shell started is still running.
     pub fn is_running(&self) -> bool {
         self.running.load(Ordering::Acquire)

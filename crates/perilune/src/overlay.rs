@@ -69,7 +69,7 @@ impl App {
                 iced::clipboard::write(text)
             }
             Some(Overlay::ConfirmEnd { pane, .. }) => self.close_pane(pane, Closing::End),
-            Some(Overlay::Trash { paths }) => self.trash_paths(&paths),
+            Some(Overlay::Trash { paths }) => self.trash_paths(window, paths),
             Some(Overlay::Palette(state)) => self.run_palette_choice(window, state),
             Some(other @ (Overlay::Search(_) | Overlay::Hints(_))) => {
                 self.overlays.insert(window, other);

@@ -4,7 +4,10 @@
 use std::path::{Path, PathBuf};
 
 use iced::{Point, Task, window};
+use perilune_safety::text::reveal_line;
 
+use super::tree::Kind;
+use super::{FilesMessage, off_thread};
 use crate::app::{App, Message};
 use crate::overlay::Overlay;
 use crate::pane::PaneId;
@@ -15,6 +18,12 @@ use crate::workspace::WindowState;
 const CD_KEY: &[u8] = b"\x1b[24;8~";
 /// Shells whose Perilune plugin binds `CD_KEY`.
 const PLUGIN_SHELLS: &[&str] = &["fish", "zsh"];
+
+/// The selection a context menu was opened for, which its choice acts on.
+pub struct MenuFor {
+    window: window::Id,
+    paths: Vec<(PathBuf, Kind)>,
+}
 
 /// Something chosen from the sidebar's context menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,13 +85,13 @@ impl MenuOp {
         }
     }
 
-    /// Whether it applies to these paths: folder-only actions need exactly one folder.
+    /// Whether it applies to these rows: folder-only actions need exactly one folder.
     #[cfg_attr(
         not(target_os = "macos"),
         allow(dead_code, reason = "the menu shows on macOS only")
     )]
-    fn applies(self, paths: &[PathBuf]) -> bool {
-        let one_folder = paths.len() == 1 && paths[0].is_dir();
+    fn applies(self, paths: &[(PathBuf, Kind)]) -> bool {
+        let one_folder = matches!(paths, [(_, Kind::Dir)]);
         match self {
             MenuOp::ChangeDirectory | MenuOp::NewTab => one_folder,
             _ => !paths.is_empty(),
@@ -104,6 +113,17 @@ pub fn quoted(path: &Path) -> Option<String> {
     Some(format!("'{}'", text.replace('\'', r"'\''")))
 }
 
+/// Runs `/usr/bin/open`, reaping it once it exits.
+fn open(path: &Path, reveal: bool) -> Result<(), String> {
+    let mut command = std::process::Command::new("/usr/bin/open");
+    if reveal {
+        command.arg("-R");
+    }
+    let mut child = command.arg(path).spawn().map_err(|err| err.to_string())?;
+    std::thread::spawn(move || child.wait());
+    Ok(())
+}
+
 impl App {
     fn following(&self, window: window::Id) -> Option<PaneId> {
         self.windows
@@ -111,10 +131,20 @@ impl App {
             .and_then(WindowState::focused_pane)
     }
 
-    fn selected_paths(&self, window: window::Id) -> Vec<PathBuf> {
-        self.files_panel(window)
-            .map(|panel| panel.selection.in_order(&panel.order()))
-            .unwrap_or_default()
+    fn selected_paths(&self, window: window::Id) -> Vec<(PathBuf, Kind)> {
+        let Some(panel) = self.files_panel(window) else {
+            return Vec::new();
+        };
+        let shown = panel.shown();
+        panel
+            .selection
+            .in_order(&shown.order)
+            .into_iter()
+            .filter_map(|path| {
+                let kind = panel.kind_of(&path)?;
+                Some((path, kind))
+            })
+            .collect()
     }
 
     fn say(&mut self, text: impl Into<String>) {
@@ -123,7 +153,8 @@ impl App {
 
     /// Asks the shell of the pane the sidebar follows to change into `dir`. It goes
     /// through a request file and a key the shell plugin binds, so whatever is typed at
-    /// the prompt stays, and nothing happens while a command runs.
+    /// the prompt stays, and the host types the key only while the shell holds the
+    /// terminal.
     pub fn change_directory(&mut self, window: window::Id, dir: &Path) -> Task<Message> {
         if let Err(reason) = self.request_cd(window, dir) {
             self.say(reason);
@@ -147,34 +178,33 @@ impl App {
             .as_ref()
             .map(|info| info.shell_pid)
             .ok_or("The pane's session has not started yet.")?;
-        let shell = i32::try_from(shell_pid)
-            .ok()
-            .and_then(perilune_pty::process_name)
-            .unwrap_or_default();
+        let group =
+            i32::try_from(shell_pid).map_err(|_| "The shell's process id is out of range.")?;
+        let shell = perilune_pty::process_name(group).unwrap_or_default();
         if !PLUGIN_SHELLS.contains(&shell.trim_start_matches('-')) {
             return Err("cd from the sidebar needs fish or zsh with Perilune's plugin.".into());
         }
         write_request(&self.paths, shell_pid, dir)?;
-        pane.send(CD_KEY);
+        pane.type_while_holding(group, CD_KEY);
         Ok(())
     }
 
-    /// Types `paths` at the prompt of the pane under `cursor`, or the focused pane.
+    /// Types `paths` at the prompt of the pane under `cursor`; dropped anywhere else,
+    /// nothing is typed.
     pub fn drop_paths(
         &mut self,
         window: window::Id,
-        cursor: Option<Point>,
+        cursor: Point,
         paths: &[PathBuf],
     ) -> Task<Message> {
-        let pane = cursor
-            .and_then(|cursor| self.pane_at(window, cursor))
-            .or_else(|| self.following(window));
-        match pane {
+        match self.pane_at(window, cursor) {
             Some(pane) => self.insert_paths(pane, paths),
             None => Task::none(),
         }
     }
 
+    /// Types quoted paths at a pane's prompt as a paste, so line editors and full-screen
+    /// programs take them as text rather than keys.
     pub fn insert_paths(&mut self, pane: PaneId, paths: &[PathBuf]) -> Task<Message> {
         let Some(words) = paths
             .iter()
@@ -184,10 +214,8 @@ impl App {
             self.say("A name has control characters, so it was not typed.");
             return Task::none();
         };
-        if let Some(pane) = self.panes.get(&pane)
-            && !words.is_empty()
-        {
-            pane.send(format!("{} ", words.join(" ")).as_bytes());
+        if !words.is_empty() {
+            self.send_paste(pane, &format!("{} ", words.join(" ")));
         }
         Task::none()
     }
@@ -198,18 +226,19 @@ impl App {
         if paths.is_empty() {
             return Task::none();
         }
-        self.files_menu_window = Some(window);
-        show_menu(window, &paths)
+        let task = show_menu(window, &paths);
+        self.files_menu_for = Some(MenuFor { window, paths });
+        task
     }
 
     pub fn on_files_menu(&mut self, op: MenuOp) -> Task<Message> {
-        let Some(window) = self.files_menu_window.take() else {
+        let Some(MenuFor { window, paths }) = self.files_menu_for.take() else {
             return Task::none();
         };
-        let paths = self.selected_paths(window);
-        let Some(first) = paths.first().cloned() else {
+        let Some((first, _)) = paths.first().cloned() else {
             return Task::none();
         };
+        let plain: Vec<PathBuf> = paths.into_iter().map(|(path, _)| path).collect();
         match op {
             MenuOp::ChangeDirectory => return self.change_directory(window, &first),
             MenuOp::NewTab => {
@@ -220,13 +249,10 @@ impl App {
                 self.save_layout();
             }
             MenuOp::Open | MenuOp::Reveal => {
-                for path in &paths {
-                    let mut command = std::process::Command::new("/usr/bin/open");
-                    if op == MenuOp::Reveal {
-                        command.arg("-R");
-                    }
-                    if let Err(err) = command.arg(path).spawn() {
-                        self.say(format!("Could not open {}: {err}", path.display()));
+                for path in &plain {
+                    if let Err(err) = open(path, op == MenuOp::Reveal) {
+                        let shown = reveal_line(&path.display().to_string());
+                        self.say(format!("Could not open {shown}: {err}"));
                     }
                 }
             }
@@ -235,7 +261,7 @@ impl App {
                     .files_panel(window)
                     .map(|panel| panel.tree.root.clone())
                     .unwrap_or_default();
-                let lines: Vec<String> = paths
+                let lines: Vec<String> = plain
                     .iter()
                     .map(|path| {
                         let shown = if op == MenuOp::CopyRelative {
@@ -250,30 +276,47 @@ impl App {
             }
             MenuOp::Insert => {
                 if let Some(pane) = self.following(window) {
-                    return self.insert_paths(pane, &paths);
+                    return self.insert_paths(pane, &plain);
                 }
             }
             MenuOp::Trash => {
-                self.overlays.insert(window, Overlay::Trash { paths });
+                self.overlays
+                    .insert(window, Overlay::Trash { paths: plain });
             }
         }
         Task::none()
     }
 
-    /// Moves confirmed paths to the trash, then reads their folders again.
-    pub fn trash_paths(&mut self, paths: &[PathBuf]) -> Task<Message> {
-        match trash::delete_all(paths) {
-            Ok(()) => {
-                let noun = if paths.len() == 1 { "item" } else { "items" };
-                self.say(format!("Moved {} {noun} to the trash.", paths.len()));
-            }
-            Err(err) => self.say(format!("Could not move to the trash: {err}")),
+    /// Copies the selected rows' paths, one per line; `None` when none is selected.
+    pub fn copy_file_paths(&self, window: window::Id) -> Option<Task<Message>> {
+        let paths = self.selected_paths(window);
+        if paths.is_empty() {
+            return None;
         }
+        let lines: Vec<String> = paths
+            .iter()
+            .map(|(path, _)| path.display().to_string())
+            .collect();
+        Some(iced::clipboard::write(lines.join("\n")))
+    }
+
+    /// Moves confirmed paths to the trash off the main thread; Finder may first ask
+    /// whether Perilune can control it.
+    pub fn trash_paths(&mut self, window: window::Id, paths: Vec<PathBuf>) -> Task<Message> {
         let parents: Vec<PathBuf> = paths
             .iter()
             .filter_map(|path| path.parent().map(Path::to_path_buf))
             .collect();
-        self.files_changed(&parents)
+        let count = paths.len();
+        let work = move || {
+            trash::delete_all(&paths)
+                .map(|()| count)
+                .map_err(|err| err.to_string())
+        };
+        Task::perform(off_thread(work), move |result| {
+            let result = result.unwrap_or_else(|| Err("the trash did not answer".into()));
+            Message::Files(window, FilesMessage::Trashed(result, parents))
+        })
     }
 }
 
@@ -293,7 +336,7 @@ fn write_request(paths: &perilune_config::Paths, shell_pid: u32, dir: &Path) -> 
 }
 
 #[cfg(target_os = "macos")]
-fn show_menu(window: window::Id, paths: &[PathBuf]) -> Task<Message> {
+fn show_menu(window: window::Id, paths: &[(PathBuf, Kind)]) -> Task<Message> {
     let count = paths.len();
     let ops: Vec<MenuOp> = MenuOp::ALL
         .into_iter()
@@ -322,7 +365,7 @@ fn show_menu(window: window::Id, paths: &[PathBuf]) -> Task<Message> {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn show_menu(_window: window::Id, _paths: &[PathBuf]) -> Task<Message> {
+fn show_menu(_window: window::Id, _paths: &[(PathBuf, Kind)]) -> Task<Message> {
     Task::none()
 }
 
@@ -356,10 +399,12 @@ mod tests {
         for op in MenuOp::ALL {
             assert_eq!(MenuOp::from_id(op.id()), Some(op));
         }
-        let dir = std::env::temp_dir();
+        let dir = (PathBuf::from("/a"), Kind::Dir);
+        let file = (PathBuf::from("/a/b"), Kind::File);
         assert!(MenuOp::ChangeDirectory.applies(std::slice::from_ref(&dir)));
         assert!(!MenuOp::ChangeDirectory.applies(&[dir.clone(), dir.clone()]));
-        assert!(MenuOp::CopyPath.applies(&[dir.clone(), dir]));
+        assert!(!MenuOp::NewTab.applies(std::slice::from_ref(&file)));
+        assert!(MenuOp::CopyPath.applies(&[dir, file]));
     }
 
     #[test]

@@ -168,7 +168,14 @@ impl App {
                 return crate::palette::focus_input();
             }
             Settings => return self.open_settings(),
-            Copy => return self.copy_selection(window),
+            Copy => {
+                if self.files_focused(window)
+                    && let Some(task) = self.copy_file_paths(window)
+                {
+                    return task;
+                }
+                return self.copy_selection(window);
+            }
             Paste => {
                 let Some(pane) = self
                     .windows

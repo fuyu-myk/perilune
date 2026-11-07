@@ -7,12 +7,14 @@ use iced::widget::{
 use iced::{Background, Border, Color, Element, Fill, Font, Length, Task, window};
 
 use super::tree::{Kind, Row as TreeRow};
-use super::{FilesMessage, FilesPanel, Place, SEARCH_ID, WIDTH};
+use super::{FilesMessage, FilesPanel, LIST_ID, Place, SEARCH_ID, WIDTH};
 use crate::app::{App, Message};
 use crate::colors::{mix, to_iced};
 use perilune_prompt::git::FileChange;
 
-const ROW_HEIGHT: f32 = 22.0;
+pub const ROW_HEIGHT: f32 = 22.0;
+/// Rows drawn beyond each edge of the view, so a scroll never shows a gap.
+const MARGIN: usize = 10;
 const INDENT: f32 = 12.0;
 const ICON: f32 = 16.0;
 
@@ -31,6 +33,9 @@ pub fn drag_events(
     let message = match event {
         iced::Event::Mouse(Mouse::CursorMoved { position }) => FilesMessage::Moved(position),
         iced::Event::Mouse(Mouse::ButtonReleased(Button::Left)) => FilesMessage::Released,
+        iced::Event::Mouse(Mouse::ButtonPressed(Button::Left)) => FilesMessage::PressedElsewhere,
+        // A button let go outside the window is never heard, so leaving ends the press.
+        iced::Event::Mouse(Mouse::CursorLeft) => FilesMessage::CancelPress,
         _ => return None,
     };
     Some(Message::Files(window, message))
@@ -92,7 +97,13 @@ pub fn view<'a>(app: &'a App, window: window::Id, panel: &'a FilesPanel) -> Elem
     let on = move |message: FilesMessage| Message::Files(window, message);
     let body: Element<'a, Message> = match &panel.place {
         Place::Folder(_) => list(app, panel, &colors, window),
-        Place::Elsewhere(host) => note(format!("This pane's shell is on {host}."), &colors),
+        Place::Elsewhere(host) => note(
+            format!(
+                "This pane's shell is on {}.",
+                perilune_safety::text::reveal_line(host)
+            ),
+            &colors,
+        ),
         Place::Unknown => note("Waiting for the shell to say where it is.".into(), &colors),
     };
     let search = text_input("Search files", &panel.query)
@@ -182,8 +193,22 @@ fn list<'a>(
     colors: &Colors,
     window: window::Id,
 ) -> Element<'a, Message> {
-    let mut rows = Column::new();
-    for row in panel.rows() {
+    let shown = panel.shown();
+    let total = shown.rows.len();
+    let (offset, mut height) = panel.scroll;
+    if height <= 0.0 {
+        height = app
+            .windows
+            .get(&window)
+            .map_or(800.0, |state| state.size.height);
+    }
+    // Only the rows in view are built; spacers stand in for the rest.
+    let first = ((offset / ROW_HEIGHT) as usize)
+        .saturating_sub(MARGIN)
+        .min(total);
+    let last = (first + (height / ROW_HEIGHT).ceil() as usize + 2 * MARGIN).min(total);
+    let mut rows = Column::new().push(Space::new().height(first as f32 * ROW_HEIGHT));
+    for row in &shown.rows[first..last] {
         rows = rows.push(match row {
             TreeRow::Entry {
                 entry,
@@ -194,16 +219,22 @@ fn list<'a>(
                 panel,
                 colors,
                 window,
-                &entry,
-                Shape::Tree { depth, expanded },
+                entry,
+                Shape::Tree {
+                    depth: *depth,
+                    expanded: *expanded,
+                },
             ),
             TreeRow::Hit { entry, place } => {
-                entry_row(app, panel, colors, window, &entry, Shape::Hit(&place))
+                entry_row(app, panel, colors, window, entry, Shape::Hit(place))
             }
             TreeRow::Note { depth, text: said } => {
                 let line = row![
-                    guides(depth, colors),
-                    text(said).size(12).color(colors.muted).font(colors.font)
+                    guides(*depth, colors),
+                    text(said.clone())
+                        .size(12)
+                        .color(colors.muted)
+                        .font(colors.font)
                 ];
                 container(line.align_y(iced::Center))
                     .height(ROW_HEIGHT)
@@ -212,7 +243,24 @@ fn list<'a>(
             }
         });
     }
-    crate::chrome::quiet_scroll(rows).height(Fill).into()
+    rows = rows.push(Space::new().height((total - last) as f32 * ROW_HEIGHT));
+    crate::chrome::quiet_scroll(rows)
+        .id(LIST_ID)
+        .on_scroll(move |viewport| {
+            let offset = viewport.absolute_offset().y;
+            let height = viewport.bounds().height;
+            Message::Files(window, FilesMessage::Scrolled(offset, height))
+        })
+        .height(Fill)
+        .into()
+}
+
+/// The path a row stands for, if it is a file or folder.
+pub fn row_path(row: &TreeRow) -> Option<&std::path::Path> {
+    match row {
+        TreeRow::Entry { entry, .. } | TreeRow::Hit { entry, .. } => Some(&entry.path),
+        TreeRow::Note { .. } => None,
+    }
 }
 
 /// A thin line for each level of nesting, as VS Code draws them.
@@ -336,6 +384,7 @@ fn entry_row<'a>(
     let path = entry.path.clone();
     mouse_area(body)
         .on_press(on(FilesMessage::Press(path.clone())))
+        .on_release(on(FilesMessage::Released))
         .on_double_click(on(FilesMessage::DoubleClick(path.clone())))
         .on_right_press(on(FilesMessage::Context(path.clone())))
         .on_enter(on(FilesMessage::Enter(path.clone())))

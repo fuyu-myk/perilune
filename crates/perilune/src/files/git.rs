@@ -82,8 +82,13 @@ pub fn status(paths: &Paths, trust: &TrustConfig, root: &Path) -> Option<GitView
     if !trusted {
         return None;
     }
-    let changes = file_changes(&repo, TIMEOUT).ok()?;
-    Some(GitView::new(repo.root, changes))
+    match file_changes(&repo, TIMEOUT) {
+        Ok(changes) => Some(GitView::new(repo.root, changes)),
+        Err(err) => {
+            eprintln!("perilune: no git badges for {}: {err}", repo.root.display());
+            None
+        }
+    }
 }
 
 #[cfg(test)]

@@ -103,8 +103,10 @@ pub struct App {
     pub modifiers: keyboard::Modifiers,
     pub file_icons: crate::files::icons::Icons,
     pub file_names: crate::files::icons::Associations,
-    /// The window whose files sidebar opened the context menu now showing.
-    pub files_menu_window: Option<window::Id>,
+    /// The selection the files context menu now showing was opened for.
+    pub files_menu_for: Option<crate::files::actions::MenuFor>,
+    /// Each sidebar's revision when the watched folders were last worked out.
+    pub files_watch_key: Vec<(window::Id, u64)>,
     pub files_watcher: Option<crate::files::watch::Watcher>,
     _watcher: Option<ConfigWatcher>,
 }
@@ -166,7 +168,8 @@ pub fn boot() -> (App, Task<Message>) {
         modifiers: keyboard::Modifiers::default(),
         file_icons,
         file_names: crate::files::icons::Associations::load(),
-        files_menu_window: None,
+        files_menu_for: None,
+        files_watch_key: Vec::new(),
         files_watcher: None,
         _watcher: watcher
             .map_err(|err| eprintln!("perilune: config changes will need a restart: {err}"))

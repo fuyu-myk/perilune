@@ -45,7 +45,10 @@ pub fn window_view(app: &App, window: window::Id) -> Element<'_, Message> {
             let multiple = tab.grid.len() > 1;
             let focus = tab.focus;
             let grid = pane_grid(&tab.grid, |handle, pane, _| {
-                let focused = handle == focus && state.focused && state.floating.is_none();
+                // While the files sidebar has the keyboard, no pane looks as if it does.
+                let sidebar = state.files.as_ref().is_some_and(|files| files.focused);
+                let focused =
+                    handle == focus && state.focused && state.floating.is_none() && !sidebar;
                 pane_grid::Content::new(pane_body(app, state, *pane, focused)).style(
                     move |theme: &IcedTheme| {
                         let palette = theme.extended_palette();

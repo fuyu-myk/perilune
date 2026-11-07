@@ -1,6 +1,7 @@
 //! Icons for files and folders, from Catppuccin's VS Code theme (MIT, assets/icons): which
 //! icon a name gets, and each icon recoloured from Catppuccin's palette to the theme's.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 
 use iced::widget::svg::Handle;
@@ -74,31 +75,41 @@ const INTERFACE: [(&str, &str); 4] = [
     ("ui_refresh", "M13 8a5 5 0 1 1-1.5-3.6M13 2.5v3h-3"),
 ];
 
-/// Every icon drawn in the theme's colours, rebuilt when the theme changes.
+/// Icons in the theme's colours, each recoloured the first time it is drawn; a new
+/// theme starts afresh.
 pub struct Icons {
-    handles: HashMap<&'static str, Handle>,
+    colors: Vec<(&'static str, Srgb)>,
+    muted: Srgb,
+    drawn: RefCell<HashMap<&'static str, Handle>>,
 }
 
 impl Icons {
     pub fn new(palette: &RenderPalette) -> Self {
-        let colors = catppuccin_to(palette);
-        let muted = mix(palette.foreground, palette.background, 0.35);
-        let mut handles: HashMap<&'static str, Handle> = ICONS
-            .iter()
-            .map(|(name, svg)| (*name, Handle::from_memory(recolor(svg, &colors))))
-            .collect();
-        for (name, path) in INTERFACE {
-            let svg = format!(
-                r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><path fill="none" stroke="#{:02x}{:02x}{:02x}" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" d="{path}"/></svg>"##,
-                muted[0], muted[1], muted[2]
-            );
-            handles.insert(name, Handle::from_memory(svg.into_bytes()));
+        Self {
+            colors: catppuccin_to(palette),
+            muted: mix(palette.foreground, palette.background, 0.35),
+            drawn: RefCell::new(HashMap::new()),
         }
-        Self { handles }
     }
 
     pub fn get(&self, name: &str) -> Option<Handle> {
-        self.handles.get(name).cloned()
+        if let Some(handle) = self.drawn.borrow().get(name) {
+            return Some(handle.clone());
+        }
+        let (key, svg) = if let Ok(at) = ICONS.binary_search_by(|(icon, _)| (*icon).cmp(name)) {
+            let (key, svg) = ICONS[at];
+            (key, recolor(svg, &self.colors))
+        } else {
+            let (key, path) = INTERFACE.iter().find(|(icon, _)| *icon == name)?;
+            let [r, g, b] = self.muted;
+            let svg = format!(
+                r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><path fill="none" stroke="#{r:02x}{g:02x}{b:02x}" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" d="{path}"/></svg>"##
+            );
+            (*key, svg.into_bytes())
+        };
+        let handle = Handle::from_memory(svg);
+        self.drawn.borrow_mut().insert(key, handle.clone());
+        Some(handle)
     }
 
     /// A folder's icon, open or closed.
@@ -135,13 +146,28 @@ fn catppuccin_to(palette: &RenderPalette) -> Vec<(&'static str, Srgb)> {
     ]
 }
 
+/// Replaces each `var(--vscode-ctp-NAME)` with the theme's colour, in one pass.
 fn recolor(svg: &[u8], colors: &[(&str, Srgb)]) -> Vec<u8> {
-    let mut text = String::from_utf8_lossy(svg).into_owned();
-    for (name, rgb) in colors {
-        let hex = format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2]);
-        text = text.replace(&format!("var(--vscode-ctp-{name})"), &hex);
+    const OPEN: &str = "var(--vscode-ctp-";
+    let text = String::from_utf8_lossy(svg);
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text.as_ref();
+    while let Some(at) = rest.find(OPEN) {
+        out.push_str(&rest[..at]);
+        let after = &rest[at + OPEN.len()..];
+        let Some(end) = after.find(')') else {
+            out.push_str(&rest[at..]);
+            rest = "";
+            break;
+        };
+        match colors.iter().find(|(name, _)| *name == &after[..end]) {
+            Some((_, [r, g, b])) => out.push_str(&format!("#{r:02x}{g:02x}{b:02x}")),
+            None => out.push_str(&rest[at..at + OPEN.len() + end + 1]),
+        }
+        rest = &after[end + 1..];
     }
-    text.into_bytes()
+    out.push_str(rest);
+    out.into_bytes()
 }
 
 #[cfg(test)]
@@ -183,9 +209,19 @@ mod tests {
     fn catppuccin_colours_become_the_themes() {
         let palette = RenderPalette::from_theme(&perilune_config::Theme::default_dark());
         let colors = catppuccin_to(&palette);
-        let svg = br#"<path stroke="var(--vscode-ctp-peach)" fill="var(--vscode-ctp-text)"/>"#;
+        let svg = br#"<path stroke="var(--vscode-ctp-peach)" fill="var(--vscode-ctp-text)" d="var(--vscode-ctp-unknown)"/>"#;
         let out = String::from_utf8(recolor(svg, &colors)).expect("utf-8");
-        assert!(!out.contains("var("), "{out}");
+        assert!(
+            !out.contains("ctp-peach") && !out.contains("ctp-text"),
+            "{out}"
+        );
+        assert!(
+            out.contains("var(--vscode-ctp-unknown)"),
+            "unknown names stay: {out}"
+        );
+        let icons = Icons::new(&palette);
+        assert!(icons.get("rust").is_some() && icons.get("ui_refresh").is_some());
+        assert!(icons.get("no-such-icon").is_none());
         let fg = palette.foreground;
         assert!(
             out.contains(&format!("#{:02x}{:02x}{:02x}", fg[0], fg[1], fg[2])),

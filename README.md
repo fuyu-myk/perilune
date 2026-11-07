@@ -51,6 +51,7 @@ Tab completion for `peri` loads automatically inside Perilune; elsewhere, add `p
 | Cmd-Shift-S | Attach a detached session |
 | Cmd-F, Cmd-Up, Cmd-Down | Search scrollback, jump between prompts |
 | Cmd-Shift-A, Cmd-B | Agents panel, agents sidebar |
+| Cmd-Shift-F | Files sidebar |
 | Cmd-Shift-H | The repository's history |
 | Cmd-Shift-E | Hints: label every link, path and hash on screen |
 | Cmd-Shift-C | Copy the last command's output |
@@ -212,6 +213,12 @@ subagent_minutes = 30      # 0 lists none
 ## History
 
 `peri log` shows the repository's history as a graph: every branch, remote and tag, local branches blue with a target and pushed ones purple with a cloud. Enter expands a commit to its files, and a file opens its change side by side. `c` checks out, `b` makes a branch, `p` cherry-picks and `v` reverts, each asked first; `y` copies the hash and `e` opens a file in your editor. In the app, Cmd-Shift-H floats it over the window in the focused pane's folder. `peri log --print` prints the graph.
+
+## Files
+
+Cmd-Shift-F opens a sidebar down the left of the window with the focused pane's folder as a tree, in [Catppuccin's file icons](https://github.com/catppuccin/vscode-icons) recoloured to your theme. It follows whichever pane you focus and stays open across restarts. Typing searches every file and folder under it, leaving out what `.gitignore` excludes, which is also dimmed in the tree. In repositories you have trusted with `peri trust allow`, changed files carry git's letters and folders a dot.
+
+Click selects a row and opens or closes a folder; Shift-click extends the selection, Command-click adds to it, and dragging selects the rows passed over. Double-click a folder, or press Enter on it, to `cd` there: fish or zsh changes directory without touching what you have typed, and nothing happens while a command runs. Right-click to open, reveal in Finder, copy paths (Cmd-C copies them too), type them at the prompt, open a tab there or move them to the trash. Dragging rows onto a pane, or files from Finder onto the window, types their quoted paths.
 
 ## Hints
 
