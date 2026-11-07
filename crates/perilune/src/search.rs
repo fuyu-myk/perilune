@@ -15,6 +15,8 @@ use crate::overlay::{Overlay, OverlayMessage};
 use crate::pane::PaneId;
 
 const INPUT_ID: &str = "perilune-search-input";
+/// The bar's height, fixed at what its contents take, so drops below it can allow for it.
+pub const BAR_HEIGHT: f32 = 57.0;
 const REGEX_META: &str = "\\.+*?()|[]{}^$#&-~";
 
 pub struct SearchState {
@@ -162,6 +164,8 @@ pub fn bar<'a>(app: &'a App, window: window::Id, state: &'a SearchState) -> Elem
     container(container(controls).padding(8).style(card_style(app)))
         .padding([6, 10])
         .width(Fill)
+        .height(BAR_HEIGHT)
+        .align_y(iced::Center)
         .into()
 }
 
