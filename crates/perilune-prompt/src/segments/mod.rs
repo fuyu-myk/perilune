@@ -76,24 +76,30 @@ pub(crate) fn render(kind: SegmentKind, ctx: &Context<'_>) -> Vec<StyledText> {
 }
 
 /// The prompt character after the last command succeeded or failed, behind the design
-/// both share.
+/// both share and, when asked for, the status.
 pub(crate) fn character(
     input: &PromptInput,
     config: &PromptConfig,
     roles: &Roles,
 ) -> Vec<StyledText> {
-    let ending = if input.failed() {
+    let mut pieces = vec![StyledText::new(
+        &config.character_prefix,
+        roles.prompt_prefix,
+    )];
+    if config.character_status {
+        let shown = status::render(input, &config.status, roles);
+        if !shown.is_empty() {
+            pieces.extend(shown);
+            pieces.push(StyledText::plain(" "));
+        }
+    }
+    pieces.push(if input.failed() {
         StyledText::new(&config.error_character, roles.prompt_error)
     } else {
         StyledText::new(&config.character, roles.prompt_success)
-    };
-    [
-        StyledText::new(&config.character_prefix, roles.prompt_prefix),
-        ending,
-    ]
-    .into_iter()
-    .filter(|piece| !piece.text.is_empty())
-    .collect()
+    });
+    pieces.retain(|piece| !piece.text.is_empty());
+    pieces
 }
 
 fn user_style(input: &PromptInput, roles: &Roles) -> perilune_config::Style {

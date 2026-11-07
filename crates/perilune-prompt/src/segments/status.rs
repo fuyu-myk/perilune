@@ -6,6 +6,9 @@ use crate::input::PromptInput;
 /// Shells report a command killed by signal `n` as status `128 + n`.
 const SIGNAL_BASE: i32 = 128;
 
+/// The last command's status: nothing or the success mark when it worked, the error
+/// mark and code when it failed. A pipeline that failed part way shows every stage and
+/// then the result, as `[ ✓ | ✗ 1 ] => ✗ 1`.
 pub(super) fn render(
     input: &PromptInput,
     config: &StatusSegment,
@@ -14,29 +17,37 @@ pub(super) fn render(
     let pipeline_failed = config.pipestatus
         && input.pipestatus.len() > 1
         && input.pipestatus.iter().any(|code| *code != 0);
-    let codes = if pipeline_failed {
-        input
-            .pipestatus
-            .iter()
-            .map(|code| label(*code, config.signal_names))
-            .collect::<Vec<_>>()
-            .join("|")
-    } else if input.status != 0 {
-        label(input.status, config.signal_names)
-    } else if config.success_symbol.is_empty() {
-        return Vec::new();
-    } else {
-        return vec![StyledText::new(
-            &config.success_symbol,
-            roles.status_success,
-        )];
+    if !pipeline_failed {
+        return stage(input.status, config, roles).into_iter().collect();
+    }
+    let shown = |code: i32| {
+        stage(code, config, roles).unwrap_or_else(|| StyledText::new("0", roles.status_success))
     };
+    let mut pieces = vec![StyledText::new("[ ", roles.muted)];
+    for (index, code) in input.pipestatus.iter().enumerate() {
+        if index > 0 {
+            pieces.push(StyledText::new(" | ", roles.muted));
+        }
+        pieces.push(shown(*code));
+    }
+    pieces.push(StyledText::new(" ] => ", roles.muted));
+    pieces.push(shown(input.status));
+    pieces
+}
+
+/// One exit code as a mark: `None` for a success with no success symbol.
+fn stage(code: i32, config: &StatusSegment, roles: &Roles) -> Option<StyledText> {
+    if code == 0 {
+        return (!config.success_symbol.is_empty())
+            .then(|| StyledText::new(&config.success_symbol, roles.status_success));
+    }
+    let label = label(code, config.signal_names);
     let text = if config.symbol.is_empty() {
-        codes
+        label
     } else {
-        format!("{} {codes}", config.symbol)
+        format!("{} {label}", config.symbol)
     };
-    vec![StyledText::new(text, roles.status_error)]
+    Some(StyledText::new(text, roles.status_error))
 }
 
 fn label(code: i32, signal_names: bool) -> String {
@@ -162,11 +173,12 @@ mod tests {
     }
 
     #[test]
-    fn pipelines_that_fail_part_way_show_every_stage() {
+    fn pipelines_that_fail_part_way_show_every_stage_then_the_result() {
         let config = StatusSegment::default();
-        assert_eq!(status(0, &[0, 1, 0], &config), "✘ 0|1|0");
-        assert_eq!(status(0, &[141, 0], &config), "✘ SIGPIPE|0");
-        assert_eq!(status(2, &[0, 2], &config), "✘ 0|2");
+        assert_eq!(status(0, &[0, 1, 0], &config), "[ 0 | ✘ 1 | 0 ] => 0");
+        assert_eq!(status(0, &[141, 0], &config), "[ ✘ SIGPIPE | 0 ] => 0");
+        assert_eq!(status(2, &[0, 2], &config), "[ 0 | ✘ 2 ] => ✘ 2");
+        assert_eq!(status(0, &[0, 0], &config), "");
         let off = StatusSegment {
             pipestatus: false,
             ..StatusSegment::default()
@@ -178,15 +190,28 @@ mod tests {
     #[test]
     fn a_success_symbol_shows_when_the_last_command_succeeded() {
         let marked = StatusSegment {
+            symbol: "✗".into(),
             success_symbol: "✓".into(),
             ..StatusSegment::default()
         };
         assert_eq!(status(0, &[0], &marked), "✓");
-        assert_eq!(status(1, &[1], &marked), "✘ 1");
-        assert_eq!(status(0, &[0, 1], &marked), "✘ 0|1");
-        let input = PromptInput::default();
-        let pieces = render(&input, &marked, &Roles::default());
-        assert_eq!(pieces[0].style, Roles::default().status_success);
+        assert_eq!(status(0, &[0, 0], &marked), "✓");
+        assert_eq!(status(1, &[1], &marked), "✗ 1");
+        assert_eq!(status(1, &[0, 1], &marked), "[ ✓ | ✗ 1 ] => ✗ 1");
+        assert_eq!(status(0, &[1, 0], &marked), "[ ✗ 1 | ✓ ] => ✓");
+        let input = PromptInput {
+            status: 1,
+            pipestatus: vec![0, 1],
+            ..PromptInput::default()
+        };
+        let roles = Roles::default();
+        let styles: Vec<_> = render(&input, &marked, &roles)
+            .into_iter()
+            .map(|piece| (piece.text, piece.style))
+            .collect();
+        assert_eq!(styles[0], ("[ ".into(), roles.muted));
+        assert_eq!(styles[1], ("✓".into(), roles.status_success));
+        assert_eq!(styles[3], ("✗ 1".into(), roles.status_error));
     }
 
     #[test]

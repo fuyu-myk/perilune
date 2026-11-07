@@ -37,7 +37,7 @@ const COLOR_ROLES: &[(&str, &str)] = &[
     ("git_staged", "Staged changes"),
     ("git_modified", "Modified files"),
     ("git_untracked", "Untracked files"),
-    ("status_error", "Exit status"),
+    ("status_error", "Error mark"),
     ("status_success", "Success mark"),
     ("prompt_prefix", "Design before the prompt character"),
     ("prompt_success", "Prompt character after a success"),
@@ -104,18 +104,19 @@ pub fn page<'a>(
             "Prompt character",
             vec![
                 controls.entry("Design shown first", Field::PromptCharacterPrefix, "", 160.0),
+                controls.switch("Exit status after the design", Field::CharacterStatus),
+                controls.entry("Success mark", Field::StatusSuccessSymbol, "✓", 160.0),
+                controls.entry("Error mark", Field::StatusSymbol, "✘", 160.0),
                 controls.entry("After a success", Field::PromptCharacter, "❯", 160.0),
                 controls.entry("After a failure", Field::PromptErrorCharacter, "❯", 160.0),
                 controls.note(
-                    "The design comes before either one, as in ᓚ₍⑅^•⩊•^₎ ✓ ❯, and each takes its own colour below.",
+                    "In order: the design, the exit status, then the character, as in ᓚ₍⑅^•⩊•^₎ ✓ ❯ or ᓚ₍⑅^•⩊•^₎ ✗ 1 ❯. A pipeline that fails part way shows every stage: [ ✓ | ✗ 1 ] => ✗ 1. The marks also apply to $status wherever it is placed.",
                 ),
             ],
         ),
         controls.section(
             "Symbols",
             vec![
-                controls.entry("Success mark", Field::StatusSuccessSymbol, "✓", 90.0),
-                controls.entry("Error mark", Field::StatusSymbol, "✘", 90.0),
                 controls.entry("Home directory", Field::HomeSymbol, "~", 90.0),
                 controls.entry("Git branch", Field::GitSymbol, "", 90.0),
                 controls.number(

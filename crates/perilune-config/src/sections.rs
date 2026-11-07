@@ -167,6 +167,8 @@ pub struct PromptConfig {
     pub error_character: String,
     /// Shown before the prompt character either way, such as a mascot.
     pub character_prefix: String,
+    /// Show the last command's status between the design and the prompt character.
+    pub character_status: bool,
     /// Collapse finished prompts in scrollback to `transient_format`.
     pub transient: bool,
     pub transient_format: String,
@@ -245,6 +247,7 @@ impl Default for PromptConfig {
             character: "❯".into(),
             error_character: "❯".into(),
             character_prefix: String::new(),
+            character_status: false,
             transient: true,
             transient_format: "❯".into(),
             directory: DirectorySegment::default(),

@@ -138,16 +138,20 @@ Prompt formats name segments with `$`: `$user`, `$hostname`, `$host` (user@host,
 format = '''
 [╭ ](bright-black)$user[ @ ](bright-black)$directory $git
 [╰─ ](bright-black)$character'''
-right_format = "$status$time"
-character_prefix = "ᓚ₍⑅^•⩊•^₎ "   # shown before the character either way
-character = "✓ ❯"                  # after a success
-error_character = "✗ ❯"            # after a failure
+character_prefix = "ᓚ₍⑅^•⩊•^₎ "   # the design, shown first either way
+character_status = true            # then the exit status
+character = "❯"                    # after a success, in the prompt_success style
+error_character = "❯"              # after a failure, in the prompt_error style
+
+[prompt.status]
+success_symbol = "✓"
+symbol = "✗"
 
 [prompt.colors]
 prompt_prefix = "magenta"
 ```
 
-`$status` shows the exit code after a failure, and `status.success_symbol` adds a mark such as `✓` after a success.
+That prints `╰─ ᓚ₍⑅^•⩊•^₎ ✓ ❯` after a success and `╰─ ᓚ₍⑅^•⩊•^₎ ✗ 1 ❯` after a failure. A pipeline that fails part way shows every stage, then the result: `[ ✓ | ✗ 1 ] => ✗ 1`. The same status can go anywhere else as `$status`.
 
 Box-drawing and block characters are drawn to fill their cells, so frames join up whatever the font and line height, and characters from fallback fonts that are wider than a cell shrink to fit it.
 

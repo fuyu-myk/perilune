@@ -16,9 +16,11 @@ struct Preset {
     format: &'static str,
     right_format: &'static str,
     character_prefix: &'static str,
+    character_status: bool,
     character: &'static str,
     error_character: &'static str,
     success_symbol: &'static str,
+    error_symbol: &'static str,
 }
 
 const PRESETS: &[Preset] = &[
@@ -27,27 +29,33 @@ const PRESETS: &[Preset] = &[
         format: "$host$directory$git$trust$status",
         right_format: "$duration$time",
         character_prefix: "",
+        character_status: false,
         character: "❯",
         error_character: "❯",
         success_symbol: "",
+        error_symbol: "✘",
     },
     Preset {
         name: "Framed",
         format: "[╭ ](bright-black)$user[ @ ](bright-black)$directory $git$trust\n[╰─ ](bright-black)$character",
-        right_format: "$status$duration$time",
+        right_format: "$duration$time",
         character_prefix: "ᓚ₍⑅^•⩊•^₎ ",
-        character: "✓ ❯",
-        error_character: "✗ ❯",
-        success_symbol: "",
+        character_status: true,
+        character: "❯",
+        error_character: "❯",
+        success_symbol: "✓",
+        error_symbol: "✗",
     },
     Preset {
         name: "Minimal",
         format: "$directory $character",
         right_format: "$git$status",
         character_prefix: "",
+        character_status: false,
         character: "❯",
         error_character: "❯",
         success_symbol: "",
+        error_symbol: "✘",
     },
 ];
 
@@ -62,6 +70,11 @@ impl Preset {
                 Value::Text(text.to_owned())
             }
         };
+        let status_inside = if self.character_status == defaults.character_status {
+            Value::Remove
+        } else {
+            Value::Bool(self.character_status)
+        };
         vec![
             (Field::PromptFormat, value(self.format, &defaults.format)),
             (
@@ -72,6 +85,7 @@ impl Preset {
                 Field::PromptCharacterPrefix,
                 value(self.character_prefix, &defaults.character_prefix),
             ),
+            (Field::CharacterStatus, status_inside),
             (
                 Field::PromptCharacter,
                 value(self.character, &defaults.character),
@@ -83,6 +97,10 @@ impl Preset {
             (
                 Field::StatusSuccessSymbol,
                 value(self.success_symbol, &defaults.status.success_symbol),
+            ),
+            (
+                Field::StatusSymbol,
+                value(self.error_symbol, &defaults.status.symbol),
             ),
         ]
     }
@@ -222,7 +240,8 @@ mod tests {
         let classic = PRESETS[0].edits();
         assert!(classic.iter().all(|(_, value)| *value == Value::Remove));
         let framed = PRESETS[1].edits();
-        assert!(framed.contains(&(Field::PromptErrorCharacter, Value::Text("✗ ❯".into()))));
+        assert!(framed.contains(&(Field::CharacterStatus, Value::Bool(true))));
+        assert!(framed.contains(&(Field::StatusSymbol, Value::Text("✗".into()))));
         assert!(framed.contains(&(
             Field::PromptCharacterPrefix,
             Value::Text("ᓚ₍⑅^•⩊•^₎ ".into())

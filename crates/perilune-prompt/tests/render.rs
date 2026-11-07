@@ -423,3 +423,49 @@ fn a_design_comes_before_both_characters_in_its_own_style() {
         prompt.left
     );
 }
+
+#[test]
+fn the_status_can_sit_between_the_design_and_the_character() {
+    let config = PromptConfig {
+        format: "$directory\n[╰─ ](bright-black)$character".into(),
+        right_format: String::new(),
+        character_prefix: "ᓚ₍⑅^•⩊•^₎ ".into(),
+        character_status: true,
+        status: StatusSegment {
+            symbol: "✗".into(),
+            success_symbol: "✓".into(),
+            ..StatusSegment::default()
+        },
+        ..PromptConfig::default()
+    };
+    let line = |status: i32, pipestatus: &[i32], colors: ColorMode| {
+        let input = PromptInput {
+            status,
+            pipestatus: pipestatus.to_vec(),
+            ..input(80)
+        };
+        let left = draw(&input, &config, colors).left;
+        left.rsplit_once('\n').expect("two lines").1.to_owned()
+    };
+    assert_eq!(line(0, &[0], ColorMode::None), "╰─ ᓚ₍⑅^•⩊•^₎ ✓ ❯ ");
+    assert_eq!(line(1, &[1], ColorMode::None), "╰─ ᓚ₍⑅^•⩊•^₎ ✗ 1 ❯ ");
+    assert_eq!(
+        line(1, &[0, 1], ColorMode::None),
+        "╰─ ᓚ₍⑅^•⩊•^₎ [ ✓ | ✗ 1 ] => ✗ 1 ❯ "
+    );
+    let design = "\x1b[35mᓚ₍⑅^•⩊•^₎ \x1b[0m";
+    assert!(line(0, &[0], ColorMode::Ansi16).contains(design));
+    assert!(line(1, &[1], ColorMode::Ansi16).contains(design));
+    assert!(line(1, &[1], ColorMode::Ansi16).ends_with("\x1b[1;31m❯\x1b[0m "));
+    let apart = PromptConfig {
+        character_status: false,
+        ..config.clone()
+    };
+    let input = input(80);
+    let prompt = draw(&input, &apart, ColorMode::None);
+    assert!(
+        prompt.left.ends_with("\n╰─ ᓚ₍⑅^•⩊•^₎ ❯ "),
+        "{:?}",
+        prompt.left
+    );
+}
