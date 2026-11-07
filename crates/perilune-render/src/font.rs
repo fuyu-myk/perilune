@@ -1,6 +1,7 @@
 //! Font metrics and glyph rasterization on iced's shared font system.
 
 use std::collections::HashSet;
+use std::sync::{Mutex, PoisonError};
 
 use iced::advanced::graphics::text::cosmic_text::{
     Attrs, Buffer, Family, FontSystem, LayoutGlyph, Metrics, Shaping, Style, SwashCache,
@@ -43,6 +44,32 @@ pub fn cell_metrics(spec: &FontSpec, scale: f32) -> CellMetrics {
 fn pixel_size(spec: &FontSpec, scale: f32) -> (f32, f32) {
     let font_px = (spec.size * scale).max(1.0);
     (font_px, (font_px * spec.line_height).round().max(1.0))
+}
+
+/// The configured family for iced widgets drawn beside the terminal, or the default
+/// monospace when it is not installed. Iced wants font names that live forever, so each
+/// family ever configured is kept.
+pub fn widget_font(family: &str) -> iced::Font {
+    static NAMES: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+    let resolved = {
+        let mut system = font_system()
+            .write()
+            .expect("the font system lock is never poisoned");
+        resolve_family(system.raw(), family)
+    };
+    let Some(resolved) = resolved else {
+        return iced::Font::MONOSPACE;
+    };
+    let mut names = NAMES.lock().unwrap_or_else(PoisonError::into_inner);
+    let name = match names.iter().find(|name| **name == resolved) {
+        Some(name) => *name,
+        None => {
+            let name: &'static str = Box::leak(resolved.into_boxed_str());
+            names.push(name);
+            name
+        }
+    };
+    iced::Font::with_name(name)
 }
 
 /// The family's name as the font database spells it, since lookups by name are exact.
@@ -595,6 +622,22 @@ mod tests {
         assert!(image.color);
         assert!(image.width as f32 > metrics.width * 1.5, "{}", image.width);
         assert!(image.width as f32 <= metrics.width * 2.0, "{}", image.width);
+    }
+
+    #[test]
+    fn widget_fonts_use_the_installed_spelling_or_fall_back_to_monospace() {
+        assert_eq!(widget_font("No Such Family 1234"), iced::Font::MONOSPACE);
+        let installed = font_system()
+            .write()
+            .expect("the font system lock is never poisoned")
+            .raw()
+            .db()
+            .faces()
+            .find_map(|face| face.families.first().map(|(name, _)| name.clone()))
+            .expect("some font is installed");
+        let font = widget_font(&installed.to_ascii_uppercase());
+        assert_eq!(font, iced::Font::with_name(installed.clone().leak()));
+        assert_eq!(font, widget_font(&installed));
     }
 
     #[cfg(target_os = "macos")]

@@ -1,8 +1,8 @@
 //! The agents sidebar: every agent at a glance down the right of a window, grouped by
-//! what it needs. Clicking one shows its session.
+//! what it needs, in the terminal's font. Clicking one shows its session.
 
 use iced::widget::{Column, Space, button, column, container, row, text};
-use iced::{Background, Border, Color, Element, Fill, Length, window};
+use iced::{Background, Border, Color, Element, Fill, Font, Length, window};
 use perilune_proto::{AgentRun, AgentState};
 use perilune_safety::text::strip;
 
@@ -12,7 +12,9 @@ use crate::colors::{mix, to_iced};
 
 pub const WIDTH: f32 = 300.0;
 
+/// Colours and the font the sidebar draws with.
 struct Colors {
+    font: Font,
     text: Color,
     muted: Color,
     panel: Color,
@@ -29,6 +31,7 @@ impl Colors {
         let palette = &app.palette;
         let alpha = crate::glass::background_alpha(&app.config);
         Self {
+            font: app.widget_font,
             text: to_iced(palette.foreground),
             muted: to_iced(mix(palette.foreground, palette.background, 0.45)),
             panel: to_iced(mix(palette.background, palette.foreground, 0.04)).scale_alpha(alpha),
@@ -54,7 +57,8 @@ struct Card {
 
 pub fn view<'a>(app: &App, window: window::Id) -> Element<'a, Message> {
     let colors = Colors::of(app);
-    let close = button(text("×").size(15).color(colors.muted))
+    let font = colors.font;
+    let close = button(text("×").size(15).color(colors.muted).font(font))
         .padding([0, 8])
         .style(button::text)
         .on_press(Message::Action(
@@ -62,19 +66,27 @@ pub fn view<'a>(app: &App, window: window::Id) -> Element<'a, Message> {
             perilune_config::AppAction::AgentsSidebar,
         ));
     let header = row![
-        text("Agents").size(14).color(colors.text),
+        text("Agents").size(14).color(colors.text).font(font),
         Space::new().width(Fill),
         close
     ]
     .align_y(iced::Center);
     let mut list = Column::new().spacing(4);
     match &app.agents.shown {
-        None => list = list.push(text("Looking for agents…").size(12).color(colors.muted)),
+        None => {
+            list = list.push(
+                text("Looking for agents…")
+                    .size(12)
+                    .color(colors.muted)
+                    .font(font),
+            );
+        }
         Some(shown) if shown.board.is_empty() => {
             list = list.push(
                 text("No agents running, finished lately or found elsewhere.")
                     .size(12)
-                    .color(colors.muted),
+                    .color(colors.muted)
+                    .font(font),
             );
         }
         Some(shown) => {
@@ -82,8 +94,8 @@ pub fn view<'a>(app: &App, window: window::Id) -> Element<'a, Message> {
                 if cards.is_empty() {
                     continue;
                 }
-                list =
-                    list.push(container(text(title).size(11).color(colors.muted)).padding([8, 2]));
+                let title = text(title).size(11).color(colors.muted).font(font);
+                list = list.push(container(title).padding([8, 2]));
                 for card in cards {
                     list = list.push(card_view(card, &colors));
                 }
@@ -191,23 +203,27 @@ fn sections(window: window::Id, shown: &Shown, colors: &Colors) -> Vec<(&'static
 }
 
 fn card_view<'a>(card: Card, colors: &Colors) -> Element<'a, Message> {
-    let (text_color, muted, hover) = (colors.text, colors.muted, colors.hover);
+    let (font, text_color, muted, hover) = (colors.font, colors.text, colors.muted, colors.hover);
     let dimmed = card.open.is_none();
     let title_color = if dimmed { muted } else { text_color };
     let mut body = Column::new().spacing(2).push(
         row![
-            text("●").size(10).color(card.dot),
-            text(card.title).size(13).color(title_color).width(Fill),
-            text(card.age).size(11).color(muted),
+            text("●").size(10).color(card.dot).font(font),
+            text(card.title)
+                .size(13)
+                .color(title_color)
+                .font(font)
+                .width(Fill),
+            text(card.age).size(11).color(muted).font(font),
         ]
         .spacing(8)
         .align_y(iced::Center),
     );
     if let Some(detail) = card.detail {
-        body = body.push(text(detail).size(12).color(title_color));
+        body = body.push(text(detail).size(12).color(title_color).font(font));
     }
     if !card.place.is_empty() {
-        body = body.push(text(card.place).size(11).color(muted));
+        body = body.push(text(card.place).size(11).color(muted).font(font));
     }
     button(body)
         .padding([6, 8])

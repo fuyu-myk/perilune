@@ -8,7 +8,7 @@ mod images;
 mod pipeline;
 mod primitive;
 
-pub use font::{CellMetrics, FontSpec, cell_metrics};
+pub use font::{CellMetrics, FontSpec, cell_metrics, widget_font};
 pub use frame::{
     CellStyle, CursorFrame, CursorShape, FrameCell, FrameImage, GridFrame, ImageSpan, Srgb,
     Underline,

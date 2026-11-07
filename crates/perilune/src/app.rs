@@ -75,6 +75,8 @@ pub struct App {
     pub iced_theme: iced::Theme,
     pub system_variant: Variant,
     pub font: FontSpec,
+    /// The terminal's family, for widgets that should match it.
+    pub widget_font: iced::Font,
     pub font_delta: f32,
     pub bindings: BTreeMap<Chord, AppAction>,
     pub windows: BTreeMap<window::Id, WindowState>,
@@ -125,6 +127,7 @@ pub fn boot() -> (App, Task<Message>) {
     let palette = RenderPalette::from_theme(&theme);
     let mut app = App {
         font: font_spec(&config, 0.0),
+        widget_font: perilune_render::widget_font(&config.app.font_family),
         bindings: config.keys.app_bindings(),
         iced_theme: crate::chrome::iced_theme(&theme),
         shared_palette: Arc::new(RwLock::new(palette.clone())),
@@ -208,10 +211,12 @@ impl App {
         if self.is_settings_window(window) {
             return "Settings".to_owned();
         }
+        // The tab's pane, not the floating one over it.
         let label = self
             .windows
             .get(&window)
-            .and_then(WindowState::focused_pane)
+            .and_then(WindowState::active_tab)
+            .and_then(crate::workspace::Tab::focused_pane)
             .and_then(|pane| self.panes.get(&pane))
             .map(Pane::label);
         match label {
@@ -609,6 +614,7 @@ impl App {
         }
         self.bindings = self.config.keys.app_bindings();
         self.font = font_spec(&self.config, self.font_delta);
+        self.widget_font = perilune_render::widget_font(&self.config.app.font_family);
         self.refresh_cells();
         self.apply_theme();
         if let Some(menu) = &self.menu {

@@ -8,6 +8,7 @@ use perilune_client::{Connection, SpawnOptions, live_sessions, prune_stale, spaw
 use perilune_config::Paths;
 use perilune_proto::{SessionId, SessionInfo, WinSize};
 use perilune_safety::text::reveal_line;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::attach;
 
@@ -159,12 +160,24 @@ pub fn last_output(paths: &Paths, target: Option<&str>) -> Result<ExitCode> {
     }
 }
 
-fn truncate(text: &str, width: usize) -> String {
-    if text.chars().count() <= width {
+/// `text` in at most `width` columns, ending in an ellipsis when cut.
+pub(crate) fn truncate(text: &str, width: usize) -> String {
+    if text.width() <= width {
         return text.to_owned();
     }
-    let mut short: String = text.chars().take(width - 1).collect();
-    short.push('…');
+    let mut short = String::new();
+    let mut used = 0;
+    for c in text.chars() {
+        let columns = c.width().unwrap_or(0);
+        if used + columns >= width {
+            break;
+        }
+        used += columns;
+        short.push(c);
+    }
+    if width > 0 {
+        short.push('…');
+    }
     short
 }
 
@@ -198,6 +211,12 @@ mod tests {
     fn long_names_are_truncated_with_an_ellipsis() {
         assert_eq!(truncate("short", 8), "short");
         assert_eq!(truncate("a-very-long-name", 8), "a-very-…");
+        assert_eq!(
+            truncate("中文中文", 6),
+            "中文…",
+            "wide characters count twice"
+        );
+        assert_eq!(truncate("name", 0), "");
     }
 
     #[test]
