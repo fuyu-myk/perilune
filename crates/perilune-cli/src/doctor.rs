@@ -84,6 +84,9 @@ pub fn run(paths: &Paths, path_only: bool, quiet: bool, brief: bool) -> Result<E
 }
 
 fn check_directories(report: &mut Report, paths: &Paths) {
+    if let Err(err) = paths.check_socket_length() {
+        report.add(Level::Fail, err.to_string());
+    }
     for (label, dir) in [
         ("sessions", &paths.run_dir),
         ("data", &paths.data_dir),

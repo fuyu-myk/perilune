@@ -14,7 +14,20 @@ pub enum PathError {
     Insecure { path: String, reason: String },
     #[error("{path}: {source}")]
     Io { path: String, source: io::Error },
+    #[error(
+        "session sockets in {dir} would be {length} bytes long, over the {max}-byte limit for socket paths; set PERILUNE_RUNTIME_DIR to a shorter directory"
+    )]
+    SocketPathTooLong {
+        dir: String,
+        length: usize,
+        max: usize,
+    },
 }
+
+/// The longest path a Unix socket can be bound at.
+const SOCKET_PATH_MAX: usize = if cfg!(target_os = "macos") { 103 } else { 107 };
+/// A session id is eight characters.
+const SAMPLE_SESSION_ID: &str = "xxxxxxxx";
 
 /// Where Perilune keeps its files. Each location can be overridden for tests and sandboxes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -100,8 +113,26 @@ impl Paths {
 
     /// The sessions directory, created or verified as private before use.
     pub fn private_run_dir(&self) -> Result<&Path, PathError> {
+        self.check_socket_length()?;
         ensure_private_dir(&self.run_dir)?;
         Ok(&self.run_dir)
+    }
+
+    /// Whether session sockets fit the length the OS allows for a socket path.
+    pub fn check_socket_length(&self) -> Result<(), PathError> {
+        let length = self
+            .socket_path(SAMPLE_SESSION_ID)
+            .as_os_str()
+            .as_encoded_bytes()
+            .len();
+        if length > SOCKET_PATH_MAX {
+            return Err(PathError::SocketPathTooLong {
+                dir: self.run_dir.display().to_string(),
+                length,
+                max: SOCKET_PATH_MAX,
+            });
+        }
+        Ok(())
     }
 
     pub fn private_data_dir(&self) -> Result<&Path, PathError> {
@@ -209,6 +240,22 @@ mod tests {
 
     fn lookup_with(home: &Path) -> impl Fn(&str) -> Option<PathBuf> + '_ {
         move |key| (key == "HOME").then(|| home.to_path_buf())
+    }
+
+    #[test]
+    fn a_runtime_dir_too_long_for_a_socket_is_refused_before_it_is_made() {
+        let long = Path::new("/nonexistent").join("x".repeat(100));
+        let paths = Paths::from_lookup(|key| match key {
+            "HOME" => Some(PathBuf::from("/home/u")),
+            "PERILUNE_RUNTIME_DIR" => Some(long.clone()),
+            _ => None,
+        })
+        .unwrap();
+        let err = paths.private_run_dir().unwrap_err();
+        assert!(matches!(err, PathError::SocketPathTooLong { .. }), "{err}");
+        assert!(err.to_string().contains("PERILUNE_RUNTIME_DIR"), "{err}");
+        let short = Paths::from_lookup(lookup_with(Path::new("/home/u"))).unwrap();
+        assert!(short.check_socket_length().is_ok());
     }
 
     #[test]

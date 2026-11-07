@@ -8,6 +8,7 @@ mod files;
 mod notify;
 mod session;
 mod shell_env;
+mod socket;
 
 use std::ffi::OsString;
 use std::fs::OpenOptions;

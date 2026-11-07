@@ -1,13 +1,11 @@
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{self, Read, Write};
-use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
 use std::process::Child;
 use std::sync::{Arc, Mutex, mpsc as std_mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use perilune_proto::{
     AttachRequest, ClientMessage, CommandRecord, ExitStatus, HostMessage, PROTOCOL_VERSION,
     REFRESHABLE_ENV, SessionId, SessionInfo, SessionName, WinSize,
@@ -18,7 +16,6 @@ use perilune_term::alacritty_terminal::term::{Config as TermConfig, TermMode};
 use perilune_term::alacritty_terminal::vte::ansi::Rgb;
 use perilune_term::{Marker, OutputCapture, Screen, SnapshotOptions, TermSize, sanitize_title};
 use rustix::process::{Pid, Signal};
-use tokio::net::UnixListener;
 use tokio::sync::mpsc;
 
 use crate::HostConfig;
@@ -26,6 +23,7 @@ use crate::connection::{ClientHandle, ConnId, accept_loop};
 use crate::files::{RuntimeFiles, write_private};
 use crate::notify::Notifier;
 use crate::shell_env::shell_command;
+use crate::socket;
 
 const SNAPSHOT_CHUNK: usize = 256 * 1024;
 const SLOW_CLIENT_GRACE: Duration = Duration::from_secs(2);
@@ -56,9 +54,10 @@ pub enum Event {
 pub async fn run(config: HostConfig) -> Result<()> {
     let id = config.id.as_str();
     let socket_path = config.paths.socket_path(id);
-    let listener = bind(&socket_path)?;
+    let listener = socket::bind(&socket_path)?;
+    let bound = socket::bound(&socket_path);
     let _runtime_files = RuntimeFiles(vec![
-        socket_path,
+        socket_path.clone(),
         config.paths.env_path(id),
         config.paths.host_log_path(id),
     ]);
@@ -72,6 +71,12 @@ pub async fn run(config: HostConfig) -> Result<()> {
     spawn_child_waiter(spawned.child, events.clone());
     let pty_input = spawn_pty_writer(spawned.pty.writer()?);
     tokio::spawn(accept_loop(listener, events.clone()));
+    tokio::spawn(socket::keep(
+        config.paths.clone(),
+        socket_path,
+        bound,
+        events.clone(),
+    ));
 
     crate::report_startup("ready");
     silence_stdio()?;
@@ -85,19 +90,6 @@ pub async fn run(config: HostConfig) -> Result<()> {
     }
     session.flush_clients().await;
     Ok(())
-}
-
-fn bind(path: &Path) -> Result<UnixListener> {
-    if path.exists() {
-        if std::os::unix::net::UnixStream::connect(path).is_ok() {
-            bail!("a session is already listening on {}", path.display());
-        }
-        std::fs::remove_file(path).context("removing a stale socket")?;
-    }
-    let listener =
-        UnixListener::bind(path).with_context(|| format!("binding {}", path.display()))?;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
-    Ok(listener)
 }
 
 fn silence_stdio() -> Result<()> {
