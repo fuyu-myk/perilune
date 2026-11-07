@@ -220,13 +220,25 @@ actions!(
     }
 );
 
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, default)]
 pub struct KeysConfig {
+    /// Tab takes the shell's grey suggestion when one is showing, and completes otherwise.
+    pub tab_accepts_suggestion: bool,
     /// App shortcuts, merged over the defaults. Bind a chord to "none" to remove it.
     pub app: BTreeMap<Chord, AppAction>,
     /// Shell widgets, merged over the defaults.
     pub shell: BTreeMap<Chord, ShellAction>,
+}
+
+impl Default for KeysConfig {
+    fn default() -> Self {
+        Self {
+            tab_accepts_suggestion: true,
+            app: BTreeMap::new(),
+            shell: BTreeMap::new(),
+        }
+    }
 }
 
 impl KeysConfig {

@@ -87,6 +87,7 @@ pub fn shell<'a>(controls: &Controls<'a>) -> Vec<Element<'a, Message>> {
                     &["none", "left", "right", "both"],
                 ),
                 controls.switch("Copy on select", Field::CopyOnSelect),
+                controls.switch("Tab accepts the grey suggestion", Field::TabSuggestion),
             ],
         ),
         controls.section(

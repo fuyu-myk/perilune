@@ -73,6 +73,9 @@ pub fn fish_init(config: &Config) -> String {
     for (name, value) in settings {
         out.push_str(&format!("set -g {name} {value}\n"));
     }
+    if config.keys.tab_accepts_suggestion {
+        out.push_str("bind -M default tab __perilune_tab\nbind -M insert tab __perilune_tab\n");
+    }
     for (chord, action) in config.keys.shell_bindings() {
         let function = match action {
             ShellAction::History => "__perilune_history_widget",
@@ -126,6 +129,16 @@ mod tests {
         assert!(init.contains("bind -M default ctrl-r __perilune_history_widget"));
         assert!(init.contains("bind -M insert alt-c __perilune_dirs_widget"));
         assert!(init.contains("set -g __perilune_transient 1"));
+    }
+
+    #[test]
+    fn tab_takes_the_suggestion_unless_turned_off() {
+        let mut config = Config::default();
+        let init = fish_init(&config);
+        assert!(init.contains("bind -M default tab __perilune_tab\n"));
+        assert!(init.contains("bind -M insert tab __perilune_tab\n"));
+        config.keys.tab_accepts_suggestion = false;
+        assert!(!fish_init(&config).contains("__perilune_tab"));
     }
 
     #[test]

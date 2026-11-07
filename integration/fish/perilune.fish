@@ -179,6 +179,17 @@ for mode in default insert
     bind -M $mode ctrl-j __perilune_execute
 end
 
+# Tab takes the grey suggestion when one is showing and completes otherwise; Shift-Tab
+# still lists completions. Bound by `peri init fish` unless turned off.
+function __perilune_tab
+    if not commandline --paging-mode
+        and commandline --showing-suggestion 2>/dev/null
+        commandline -f accept-autosuggestion
+    else
+        commandline -f complete
+    end
+end
+
 # History: secret-looking commands never reach fish's history or Perilune's store.
 function fish_should_add_to_history
     string match -q -- ' *' $argv[1]; and return 1

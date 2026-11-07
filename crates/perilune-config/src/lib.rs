@@ -250,6 +250,9 @@ mod tests {
             [prompt.git]
             show_counts = false
 
+            [keys]
+            tab_accepts_suggestion = false
+
             [keys.app]
             "cmd-e" = "split-right"
 
@@ -268,6 +271,8 @@ mod tests {
         assert_eq!(config.app.close, CloseBehavior::End);
         assert_eq!(config.prompt.layout, PromptLayout::SingleLine);
         assert!(!config.prompt.git.show_counts);
+        assert!(!config.keys.tab_accepts_suggestion);
+        assert!(Config::default().keys.tab_accepts_suggestion);
         assert_eq!(config.safety.rules.rm, RuleLevel::Warn);
         assert_eq!(config.plugins.fuel, 1000);
         assert_eq!(

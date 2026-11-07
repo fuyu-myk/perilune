@@ -64,7 +64,7 @@ Images shown with the Kitty graphics protocol (including its Unicode placeholder
 
 ## Shell integration
 
-Fish and zsh sessions load Perilune's plugin automatically, without touching your shell config. It adds the prompt, Ctrl-R history, Ctrl-T files and Alt-C directories pickers, `z` for frecent directories, destructive-command previews on Enter, history with secret filtering, typo suggestions (fish) and these commands:
+Fish and zsh sessions load Perilune's plugin automatically, without touching your shell config. It adds the prompt, Ctrl-R history, Ctrl-T files and Alt-C directories pickers, `z` for frecent directories, destructive-command previews on Enter, history with secret filtering, typo suggestions and Tab to accept the grey suggestion (both fish; turn Tab off with `tab_accepts_suggestion = false` under `[keys]`) and these commands:
 
 | Command | What it does |
 | --- | --- |
