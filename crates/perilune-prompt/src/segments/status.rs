@@ -199,6 +199,11 @@ mod tests {
         assert_eq!(status(1, &[1], &marked), "✗ 1");
         assert_eq!(status(1, &[0, 1], &marked), "[ ✓ | ✗ 1 ] => ✗ 1");
         assert_eq!(status(0, &[1, 0], &marked), "[ ✗ 1 | ✓ ] => ✓");
+        assert_eq!(status(2, &[0, 1, 2], &marked), "[ ✓ | ✗ 1 | ✗ 2 ] => ✗ 2");
+        assert_eq!(
+            status(141, &[0, 130, 141], &marked),
+            "[ ✓ | ✗ SIGINT | ✗ SIGPIPE ] => ✗ SIGPIPE"
+        );
         let input = PromptInput {
             status: 1,
             pipestatus: vec![0, 1],
