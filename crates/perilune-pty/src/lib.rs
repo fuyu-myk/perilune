@@ -7,6 +7,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 mod process;
+mod table;
 
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
@@ -21,6 +22,7 @@ use rustix::pty::OpenptFlags;
 use rustix::termios::{self, InputModes, OptionalActions, Winsize};
 
 pub use process::{process_args, process_name};
+pub use table::{ProcessEntry, own_processes, process_cwd, process_path};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PtySize {

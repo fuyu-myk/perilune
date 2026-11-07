@@ -134,8 +134,40 @@ pub struct AgentsConfig {
     pub history_hours: u32,
 }
 
+/// Programs that run agents written as scripts, whose own name says nothing.
+const INTERPRETERS: &[&str] = &["node", "bun", "deno", "ruby"];
+
+fn base_name(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
 impl AgentsConfig {
     pub const MAX_HISTORY_HOURS: u32 = 7 * 24;
+
+    /// Whether a process is an interpreter, whose arguments tell which agent it runs.
+    pub fn needs_args(process: &str) -> bool {
+        // macOS runs python scripts in a process named Python.
+        let name = base_name(process).to_ascii_lowercase();
+        INTERPRETERS.contains(&name.as_str()) || name.starts_with("python")
+    }
+
+    /// The agent a process is, by the names it goes by: its process name, the program it
+    /// was started as and, for an interpreter, the script it runs.
+    pub fn program_of(&self, process: &str, args: &[String]) -> Option<&str> {
+        let mut names = vec![base_name(process)];
+        names.extend(args.first().map(|first| base_name(first)));
+        if names.iter().any(|name| Self::needs_args(name))
+            && let Some(script) = args.iter().skip(1).find(|arg| !arg.starts_with('-'))
+        {
+            names.push(base_name(script).split('.').next().unwrap_or_default());
+        }
+        // Exact, since desktop apps share their command's name in another case: the
+        // Claude app is not the claude command.
+        self.programs
+            .iter()
+            .find(|program| names.contains(&program.as_str()))
+            .map(String::as_str)
+    }
 }
 
 impl Default for AgentsConfig {

@@ -1,5 +1,6 @@
 //! Blocking session client used by the Perilune app and `peri`.
 
+mod agents;
 mod discovery;
 mod spawn;
 
@@ -14,6 +15,7 @@ use perilune_proto::{
     SessionId, SessionInfo, SessionName, WinSize, read_frame, write_frame,
 };
 
+pub use agents::{ExternalAgent, elsewhere};
 pub use discovery::{SessionEntry, list_sessions, live_sessions, prune_stale};
 pub use spawn::{SpawnOptions, default_shell, sibling_binary, spawn_host};
 

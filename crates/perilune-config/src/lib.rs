@@ -332,6 +332,42 @@ mod tests {
     }
 
     #[test]
+    fn agents_are_known_by_name_or_by_the_script_an_interpreter_runs() {
+        let agents = AgentsConfig {
+            programs: ["claude", "gemini", "aider"].map(str::to_owned).to_vec(),
+            ..AgentsConfig::default()
+        };
+        let args = |list: &[&str]| list.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
+        assert_eq!(
+            agents.program_of("claude", &args(&["claude"])),
+            Some("claude")
+        );
+        assert_eq!(
+            agents.program_of("node", &args(&["node", "/opt/homebrew/bin/gemini", "-p"])),
+            Some("gemini")
+        );
+        assert_eq!(
+            agents.program_of("python3.12", &args(&["python3.12", "-m", "/x/aider.py"])),
+            Some("aider")
+        );
+        assert_eq!(agents.program_of("vim", &args(&["vim", "claude"])), None);
+        assert_eq!(
+            agents.program_of("Claude", &args(&["/Applications/Claude.app"])),
+            None
+        );
+        assert_eq!(
+            agents.program_of("node", &args(&["node", "server.js"])),
+            None
+        );
+        assert!(AgentsConfig::needs_args("/usr/local/bin/node"));
+        assert_eq!(
+            agents.program_of("Python", &args(&["/usr/bin/python3", "/opt/bin/aider"])),
+            Some("aider")
+        );
+        assert!(!AgentsConfig::needs_args("claude"));
+    }
+
+    #[test]
     fn glass_starts_fully_frosted() {
         assert_eq!(Config::default().app.glass_transparency, 0.0);
         let clearer = parse("[app]\nglass = true\nglass_transparency = 0.4\n").unwrap();

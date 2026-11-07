@@ -9,7 +9,7 @@ use perilune_prompt::Head;
 use perilune_proto::AgentRun;
 
 use super::{Event, Session};
-use crate::agent::{self, At, Finished, Tracker};
+use crate::agent::{At, Finished, Tracker};
 use crate::agent_files::{record_run, write_status};
 
 /// How often a running agent is looked at, to notice it going quiet or exiting.
@@ -128,7 +128,7 @@ impl Session {
         let started = tracker.foreground(group, at, self.cwd.as_deref(), |group| {
             let name = perilune_pty::process_name(group)?;
             let args = perilune_pty::process_args(group).unwrap_or_default();
-            agent::agent_name(&name, &args, &config.programs)
+            config.program_of(&name, &args).map(str::to_owned)
         });
         // The agent may have set its title before it was recognised.
         if started {

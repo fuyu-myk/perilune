@@ -10,6 +10,7 @@ repository.workspace = true
 [dependencies]
 perilune-proto.workspace = true
 perilune-config.workspace = true
+perilune-pty.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]

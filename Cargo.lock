@@ -3523,6 +3523,7 @@ version = "0.1.0"
 dependencies = [
  "perilune-config",
  "perilune-proto",
+ "perilune-pty",
  "tempfile",
  "thiserror 2.0.21",
 ]

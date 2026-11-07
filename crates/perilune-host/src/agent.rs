@@ -13,34 +13,11 @@ const ECHO: Duration = Duration::from_millis(500);
 const EXIT_GRACE: Duration = Duration::from_secs(2);
 const LAST_LINES: usize = 5;
 const MAX_LINE_CHARS: usize = 200;
-/// Programs that run agents written as scripts, whose own name says nothing.
-const INTERPRETERS: &[&str] = &["node", "bun", "deno", "ruby"];
-
 /// A moment, both for measuring and for showing.
 #[derive(Debug, Clone, Copy)]
 pub struct At {
     pub instant: Instant,
     pub unix: u64,
-}
-
-/// The agent a process is, by the names it goes by: its process name, the program it was
-/// started as and, for an interpreter, the script it runs.
-pub fn agent_name(process: &str, args: &[String], programs: &[String]) -> Option<String> {
-    let base = |path: &str| path.rsplit('/').next().unwrap_or(path).to_owned();
-    let mut names = vec![base(process)];
-    names.extend(args.first().map(|first| base(first)));
-    let interpreted = names
-        .iter()
-        .any(|name| INTERPRETERS.contains(&name.as_str()) || name.starts_with("python"));
-    if interpreted && let Some(script) = args.iter().skip(1).find(|arg| !arg.starts_with('-')) {
-        let script = base(script);
-        let stem = script.split('.').next().unwrap_or_default().to_owned();
-        names.push(stem);
-    }
-    programs
-        .iter()
-        .find(|program| names.iter().any(|name| name.eq_ignore_ascii_case(program)))
-        .cloned()
 }
 
 /// An agent that has exited.
@@ -284,49 +261,6 @@ fn trimmed(lines: Vec<String>) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn programs() -> Vec<String> {
-        ["claude", "gemini", "aider"].map(str::to_owned).to_vec()
-    }
-
-    fn args(list: &[&str]) -> Vec<String> {
-        list.iter().map(|arg| (*arg).to_owned()).collect()
-    }
-
-    #[test]
-    fn agents_are_known_by_name_or_by_the_script_an_interpreter_runs() {
-        let programs = programs();
-        assert_eq!(
-            agent_name("claude", &args(&["claude"]), &programs).as_deref(),
-            Some("claude")
-        );
-        assert_eq!(
-            agent_name(
-                "node",
-                &args(&["node", "/opt/homebrew/bin/gemini", "-p"]),
-                &programs
-            )
-            .as_deref(),
-            Some("gemini")
-        );
-        assert_eq!(
-            agent_name(
-                "python3.12",
-                &args(&["python3.12", "-m", "/x/aider.py"]),
-                &programs
-            )
-            .as_deref(),
-            Some("aider")
-        );
-        assert_eq!(
-            agent_name("vim", &args(&["vim", "claude"]), &programs),
-            None
-        );
-        assert_eq!(
-            agent_name("node", &args(&["node", "server.js"]), &programs),
-            None
-        );
-    }
 
     struct Clock {
         start: Instant,
