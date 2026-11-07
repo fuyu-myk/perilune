@@ -11,10 +11,25 @@ const SUB: u8 = 0x1a;
 pub enum Marker {
     PromptStart,
     InputStart,
-    CommandStart { command: Option<String> },
-    CommandEnd { exit_code: Option<i32> },
-    WorkingDirectory { host: String, path: String },
+    CommandStart {
+        command: Option<String>,
+    },
+    CommandEnd {
+        exit_code: Option<i32>,
+    },
+    WorkingDirectory {
+        host: String,
+        path: String,
+    },
+    /// A program asking for a desktop notification, as agents do when they need input.
+    Notification {
+        title: Option<String>,
+        body: String,
+    },
 }
+
+/// Longer notification text is cut, since it only labels the alert.
+const MAX_NOTIFICATION_CHARS: usize = 200;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 enum State {
@@ -106,6 +121,9 @@ fn parse_osc(payload: &[u8]) -> Option<Marker> {
     if let Some(rest) = text.strip_prefix("133;") {
         return parse_semantic_prompt(rest);
     }
+    if let Some(note) = notification(text) {
+        return Some(note);
+    }
     let url = text.strip_prefix("7;")?;
     let after_scheme = url.strip_prefix("file://")?;
     let slash = after_scheme.find('/')?;
@@ -117,6 +135,47 @@ fn parse_osc(payload: &[u8]) -> Option<Marker> {
     Some(Marker::WorkingDirectory {
         host: host.to_owned(),
         path,
+    })
+}
+
+/// Notifications in the forms terminals accept: iTerm2's `9;body`, `777;notify;title;body`,
+/// and kitty's `99;metadata;text` when the text is plain.
+fn notification(text: &str) -> Option<Marker> {
+    let (title, body) = if let Some(body) = text.strip_prefix("9;") {
+        // ConEmu numbers its other OSC 9 commands, such as `9;4` for progress.
+        let first = body.split(';').next().unwrap_or_default();
+        if !first.is_empty() && first.len() <= 2 && first.bytes().all(|byte| byte.is_ascii_digit())
+        {
+            return None;
+        }
+        (None, body)
+    } else if let Some(rest) = text.strip_prefix("777;notify;") {
+        let (title, body) = rest.split_once(';').unwrap_or(("", rest));
+        (Some(title), body)
+    } else if let Some(rest) = text.strip_prefix("99;") {
+        let (metadata, body) = rest.split_once(';')?;
+        let plain = metadata.split(':').all(|key| {
+            key != "e=1" && !key.starts_with("p=") || key == "p=title" || key == "p=body"
+        });
+        if !plain {
+            return None;
+        }
+        (None, body)
+    } else {
+        return None;
+    };
+    let clean = |text: &str| -> String {
+        text.chars()
+            .filter(|c| !c.is_control())
+            .take(MAX_NOTIFICATION_CHARS)
+            .collect::<String>()
+            .trim()
+            .to_owned()
+    };
+    let body = clean(body);
+    (!body.is_empty()).then(|| Marker::Notification {
+        title: title.map(clean).filter(|title| !title.is_empty()),
+        body,
     })
 }
 
@@ -166,6 +225,27 @@ mod tests {
             .into_iter()
             .map(|(_, marker)| marker)
             .collect()
+    }
+
+    #[test]
+    fn desktop_notifications_are_markers_but_progress_is_not() {
+        let note = |body: &str, title: Option<&str>| Marker::Notification {
+            title: title.map(str::to_owned),
+            body: body.to_owned(),
+        };
+        assert_eq!(
+            scan_all(b"\x1b]9;Claude needs your permission\x07"),
+            [note("Claude needs your permission", None)]
+        );
+        assert_eq!(
+            scan_all(b"\x1b]777;notify;Codex;Approve the edit?\x1b\\"),
+            [note("Approve the edit?", Some("Codex"))]
+        );
+        assert_eq!(
+            scan_all(b"\x1b]99;i=1:d=0;Waiting for input\x1b\\"),
+            [note("Waiting for input", None)]
+        );
+        assert!(scan_all(b"\x1b]9;4;1;50\x07\x1b]99;e=1;V2FpdA==\x07").is_empty());
     }
 
     #[test]

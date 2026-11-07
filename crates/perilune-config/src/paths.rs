@@ -87,6 +87,16 @@ impl Paths {
         self.run_dir.join(format!("{id}.log"))
     }
 
+    /// What the agent in a session is doing, while one runs there.
+    pub fn agent_status_path(&self, id: &str) -> PathBuf {
+        self.run_dir.join(format!("{id}.agent"))
+    }
+
+    /// Agents that have finished, one JSON object per line.
+    pub fn agent_history_path(&self) -> PathBuf {
+        self.data_dir.join("agents.jsonl")
+    }
+
     pub fn themes_dir(&self) -> PathBuf {
         self.config_dir.join("themes")
     }

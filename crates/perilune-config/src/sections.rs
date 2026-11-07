@@ -119,6 +119,51 @@ impl Default for NotificationConfig {
     }
 }
 
+/// AI agents: coding assistants that run as terminal programs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct AgentsConfig {
+    /// Program names that count as agents, matched against the running program and, for
+    /// agents run by node or python, the script it runs.
+    pub programs: Vec<String>,
+    /// Notify when an agent asks for input while its session is detached.
+    pub notify_needs_input: bool,
+    /// Notify when an agent exits while its session is detached.
+    pub notify_finished: bool,
+    /// How long finished agents stay listed, at most a week.
+    pub history_hours: u32,
+}
+
+impl AgentsConfig {
+    pub const MAX_HISTORY_HOURS: u32 = 7 * 24;
+}
+
+impl Default for AgentsConfig {
+    fn default() -> Self {
+        Self {
+            programs: [
+                "claude",
+                "codex",
+                "gemini",
+                "aider",
+                "opencode",
+                "cursor-agent",
+                "amp",
+                "goose",
+                "qwen",
+                "crush",
+                "copilot",
+                "droid",
+            ]
+            .map(str::to_owned)
+            .to_vec(),
+            notify_needs_input: true,
+            notify_finished: true,
+            history_hours: 24,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum ThemeMode {

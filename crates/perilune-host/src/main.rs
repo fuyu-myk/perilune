@@ -3,6 +3,8 @@
 //! The host detaches from any terminal, owns the PTY, keeps a screen model for
 //! reattach and serves exactly one socket. It exits when the shell exits.
 
+mod agent;
+mod agent_files;
 mod connection;
 mod files;
 mod notify;
@@ -65,6 +67,7 @@ pub struct HostConfig {
     pub paths: Paths,
     pub notifications: (bool, u64),
     pub detached_timeout: Option<std::time::Duration>,
+    pub agents: perilune_config::AgentsConfig,
 }
 
 fn main() -> ExitCode {
@@ -100,6 +103,9 @@ fn start(args: Args) -> Result<()> {
         command: args.command,
         notifications: notification_settings(&paths),
         detached_timeout: detached_timeout(&paths),
+        agents: perilune_config::Config::load(&paths)
+            .unwrap_or_default()
+            .agents,
         paths,
     };
     tokio::runtime::Builder::new_current_thread()

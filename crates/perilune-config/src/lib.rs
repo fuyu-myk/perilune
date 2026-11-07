@@ -47,6 +47,7 @@ pub struct Config {
     pub trust: TrustConfig,
     pub plugins: PluginsConfig,
     pub fetch: FetchConfig,
+    pub agents: AgentsConfig,
 }
 
 impl Config {
@@ -99,6 +100,13 @@ impl Config {
         }
         if let Err(err) = self.session.detach_key.parse::<Chord>() {
             return problem(format!("session.detach_key: {err}"));
+        }
+        if self.agents.history_hours > AgentsConfig::MAX_HISTORY_HOURS {
+            return problem(format!(
+                "agents.history_hours must be at most {}, got {}",
+                AgentsConfig::MAX_HISTORY_HOURS,
+                self.agents.history_hours
+            ));
         }
         // The art itself is checked by perilune-fetch, which depends on this crate.
         if let Err(message) = self.fetch.check() {
@@ -304,6 +312,22 @@ mod tests {
             bad.message.contains("fetch.colors.hostname"),
             "{}",
             bad.message
+        );
+    }
+
+    #[test]
+    fn agents_have_a_starting_list_and_a_bounded_history() {
+        let agents = Config::default().agents;
+        assert!(agents.programs.iter().any(|program| program == "claude"));
+        assert!(agents.notify_needs_input && agents.notify_finished);
+        assert_eq!(agents.history_hours, 24);
+        let own = parse("[agents]\nprograms = [\"my-agent\"]\nhistory_hours = 6\n").unwrap();
+        assert_eq!(own.agents.programs, ["my-agent"]);
+        let long = parse("[agents]\nhistory_hours = 2000\n").unwrap_err();
+        assert!(
+            long.message.contains("agents.history_hours"),
+            "{}",
+            long.message
         );
     }
 

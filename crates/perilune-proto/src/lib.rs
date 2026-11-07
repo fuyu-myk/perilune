@@ -4,9 +4,11 @@
 //! A connection starts with [`ClientMessage::Hello`]; nothing a client sends
 //! grants more power than typing at the keyboard.
 
+mod agent;
 mod frame;
 mod id;
 
+pub use agent::{AgentRun, AgentState, AgentStatus};
 pub use frame::{FrameError, MAX_FRAME_LEN, decode, encode, read_frame, write_frame};
 #[cfg(feature = "tokio")]
 pub use frame::{read_frame_async, write_frame_async};

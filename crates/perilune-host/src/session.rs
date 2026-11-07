@@ -25,6 +25,10 @@ use crate::notify::Notifier;
 use crate::shell_env::shell_command;
 use crate::socket;
 
+mod agents;
+
+use agents::AgentWatch;
+
 const SNAPSHOT_CHUNK: usize = 256 * 1024;
 const SLOW_CLIENT_GRACE: Duration = Duration::from_secs(2);
 const KILL_GRACE: Duration = Duration::from_secs(3);
@@ -49,6 +53,7 @@ pub enum Event {
     ForceKill,
     DetachedCheck,
     FlushSync,
+    AgentTick,
 }
 
 pub async fn run(config: HostConfig) -> Result<()> {
@@ -60,6 +65,7 @@ pub async fn run(config: HostConfig) -> Result<()> {
         socket_path.clone(),
         config.paths.env_path(id),
         config.paths.host_log_path(id),
+        config.paths.agent_status_path(id),
     ]);
 
     let command = shell_command(&config)?;
@@ -201,6 +207,7 @@ struct Session {
     detached_at: Option<Instant>,
     sync_timer: bool,
     events: mpsc::Sender<Event>,
+    agents: AgentWatch,
 }
 
 impl Session {
@@ -218,7 +225,13 @@ impl Session {
             ..TermConfig::default()
         };
         let size = TermSize::new(config.size.cols.into(), config.size.rows.into());
+        let agents = AgentWatch::new(
+            config.agents.clone(),
+            config.paths.agent_status_path(config.id.as_str()),
+            config.paths.agent_history_path(),
+        );
         Self {
+            agents,
             env_path: config.paths.env_path(config.id.as_str()),
             id: config.id,
             name: config.name,
@@ -251,6 +264,7 @@ impl Session {
             Event::Output(bytes) => self.on_output(bytes).await,
             Event::ShellExited(status) => {
                 let status = exit_status(status);
+                self.agents_after_exit(status.code);
                 for handle in self.clients.values() {
                     handle.outbox.try_send(HostMessage::Exited(status)).ok();
                 }
@@ -280,6 +294,7 @@ impl Session {
                 }
                 self.schedule_sync_flush();
             }
+            Event::AgentTick => self.agents_tick(),
             Event::DetachedCheck => {
                 let expired =
                     self.detached_at
@@ -300,6 +315,8 @@ impl Session {
 
     async fn on_output(&mut self, bytes: Vec<u8>) {
         let mut finished = None;
+        let mut notes = Vec::new();
+        let mut agent_ended = None;
         let Self {
             screen,
             running,
@@ -320,6 +337,7 @@ impl Session {
                     });
                 }
                 Some(Marker::CommandEnd { exit_code }) => {
+                    agent_ended = Some(*exit_code);
                     if let Some(done) = running.take() {
                         *last_output = Some(done.capture.finish());
                         finished = Some(CommandRecord {
@@ -332,12 +350,17 @@ impl Session {
                 Some(Marker::WorkingDirectory { host, path }) if is_local_host(host) => {
                     *cwd = Some(path.clone());
                 }
+                Some(Marker::Notification { title, body }) => notes.push(match title {
+                    Some(title) => format!("{title}: {body}"),
+                    None => body.clone(),
+                }),
                 _ => {}
             }
         });
         self.screen.flush_expired_sync();
         self.schedule_sync_flush();
         self.handle_term_events();
+        self.agents_after_output(notes, agent_ended);
         self.send_attached(HostMessage::Output(bytes)).await;
         if let Some(record) = finished {
             if self.attached.is_none() {
@@ -357,8 +380,15 @@ impl Session {
         let detached = self.attached.is_none();
         for event in self.listener.drain() {
             match event {
-                TermEvent::Title(title) => self.title = Some(sanitize_title(&title)),
-                TermEvent::ResetTitle => self.title = None,
+                TermEvent::Title(title) => {
+                    self.title = Some(sanitize_title(&title));
+                    self.agents_after_title();
+                }
+                TermEvent::ResetTitle => {
+                    self.title = None;
+                    self.agents_after_title();
+                }
+                TermEvent::Bell => self.agents_after_bell(),
                 TermEvent::PtyWrite(text) if detached => self.write_pty(text.into_bytes()),
                 TermEvent::ColorRequest(index, format) if detached => {
                     let [r, g, b] = if index == 11 {
@@ -382,7 +412,10 @@ impl Session {
         match message {
             ClientMessage::Hello { .. } => {}
             ClientMessage::Attach(request) => self.attach(conn, request).await,
-            ClientMessage::Input(bytes) if is_attached => self.write_pty(bytes),
+            ClientMessage::Input(bytes) if is_attached => {
+                self.write_pty(bytes);
+                self.agents_after_input();
+            }
             ClientMessage::Resize(size) if is_attached => {
                 self.size = size.clamped();
                 self.apply_size(self.size);

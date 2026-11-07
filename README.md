@@ -183,6 +183,20 @@ os = "#89b4fa"              # also host, kernel, uptime, packages, terminal, cpu
 
 Write art in `'''` quotes so backslashes stay as they are. Tabs, control characters, escape sequences and invisible or direction-changing characters are rejected, and `peri config check` points at the line and column of the first one. Slow hardware probes are cached for 30 days, so the summary adds only a few milliseconds to a shell start.
 
+## AI agents
+
+Each session notices when its foreground program is a coding agent (Claude Code, Codex, Gemini CLI, Aider, OpenCode and others, matched by name or by the script node or python runs) and keeps track of what it is doing: working while output comes, needing input once it rings the bell or asks for a desktop notification, and waiting once it goes quiet without asking. Agents that can be set to notify by bell or OSC 9/777/99 report needing input most precisely. The task shown is the title the agent sets.
+
+Finished agents are kept for a day with their task, directory, branch, exit status and last lines on screen. A detached session notifies when its agent needs you or ends.
+
+```toml
+[agents]
+programs = ["claude", "codex", "gemini", "aider", "opencode", "my-agent"]
+notify_needs_input = true
+notify_finished = true
+history_hours = 24         # at most a week
+```
+
 ## Security
 
 See [SECURITY.md](SECURITY.md) for the threat model. `peri doctor` checks directory permissions, config validity, PATH hygiene and the terminal in one report.

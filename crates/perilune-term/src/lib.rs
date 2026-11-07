@@ -330,6 +330,23 @@ impl<L: EventListener + Clone> Screen<L> {
         &self.term
     }
 
+    /// The text of each row on screen, without trailing spaces.
+    pub fn visible_lines(&self) -> Vec<String> {
+        let grid = self.term.grid();
+        (0..grid.screen_lines() as i32)
+            .map(|line| {
+                let row = &grid[Line(line)];
+                (0..grid.columns())
+                    .map(|column| &row[Column(column)])
+                    .filter(|cell| !cell.flags.contains(Flags::WIDE_CHAR_SPACER))
+                    .map(|cell| cell.c)
+                    .collect::<String>()
+                    .trim_end()
+                    .to_owned()
+            })
+            .collect()
+    }
+
     pub fn term_mut(&mut self) -> &mut Term<L> {
         &mut self.term
     }

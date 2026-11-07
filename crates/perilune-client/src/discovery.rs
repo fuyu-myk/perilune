@@ -60,6 +60,7 @@ pub fn prune_stale(paths: &Paths) -> Result<Vec<SessionId>> {
                 paths.socket_path(id.as_str()),
                 paths.env_path(id.as_str()),
                 paths.host_log_path(id.as_str()),
+                paths.agent_status_path(id.as_str()),
             ] {
                 match fs::remove_file(&path) {
                     Ok(()) => {}

@@ -3589,11 +3589,13 @@ dependencies = [
  "clap",
  "perilune-client",
  "perilune-config",
+ "perilune-prompt",
  "perilune-proto",
  "perilune-pty",
  "perilune-safety",
  "perilune-term",
  "rustix 1.1.6",
+ "serde_json",
  "tempfile",
  "tokio",
 ]
