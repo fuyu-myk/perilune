@@ -10,7 +10,7 @@ use crossterm::event::{
     self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
 };
 use perilune_client::Connection;
-use perilune_config::{AgentsConfig, Paths};
+use perilune_config::{AgentsConfig, Config, Paths};
 use perilune_proto::{AgentState, SessionId};
 use ratatui::DefaultTerminal;
 use ratatui::text::Line;
@@ -58,8 +58,11 @@ pub fn interact(
     let _modes = Modes::start()?;
     let started = Instant::now();
     let home = perilune_client::claude::home();
-    let mut panel = Panel::new(
-        gather(paths, config, &Conversations::Find(HashMap::new())),
+    let mut config = config.clone();
+    let mut panel = Panel::new(Vec::new(), now_unix());
+    panel.subagent_window = window_secs(&config);
+    panel.replace(
+        gather(paths, &config, &Conversations::Find(HashMap::new())),
         now_unix(),
     );
     panel.live = live(paths, &panel);
@@ -67,8 +70,14 @@ pub fn interact(
     let mut followed: Option<(Option<Choice>, Instant)> = None;
     loop {
         if refreshed.elapsed() >= REFRESH {
+            // Settings changed while the panel is up apply at once; a config that does not
+            // read keeps the last one that did.
+            if let Ok(loaded) = Config::load(paths) {
+                config = loaded.agents;
+                panel.subagent_window = window_secs(&config);
+            }
             let known = Conversations::Find(panel.take_conversations());
-            panel.replace(gather(paths, config, &known), now_unix());
+            panel.replace(gather(paths, &config, &known), now_unix());
             panel.live = live(paths, &panel);
             refreshed = Instant::now();
         }
@@ -113,6 +122,10 @@ pub fn interact(
             refreshed = Instant::now().checked_sub(REFRESH).unwrap_or(refreshed);
         }
     }
+}
+
+fn window_secs(config: &AgentsConfig) -> u64 {
+    u64::from(config.subagent_minutes) * 60
 }
 
 /// Ids of the sessions still running, for finished runs that can still be opened.

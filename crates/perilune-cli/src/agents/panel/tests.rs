@@ -5,7 +5,7 @@ use ratatui::layout::Rect;
 use super::*;
 use crate::agents::fixtures::{conversation, elsewhere, in_session, subagent};
 
-const NOW: u64 = 1000;
+const NOW: u64 = 100_000;
 
 fn run(ended_unix: u64) -> Entry {
     Entry::Finished(AgentRun {
@@ -244,6 +244,106 @@ fn questions_are_answered_by_key_or_click() {
         (Rect::new(11, 11, 6, 1), false),
     ];
     assert_eq!(panel.on_event(&click(3, 11), now), Command::Run(Op::Open));
+}
+
+/// An agent with a finished reviewer that started a running explorer, and a finished
+/// tester, each active just now.
+fn family() -> Entry {
+    let mut entry = in_session(AgentState::Working);
+    let mut explorer = subagent("explore", true, false, NOW);
+    explorer.parent = Some("review".into());
+    let mut deeper = subagent("deeper", true, true, NOW);
+    deeper.parent = Some("explore".into());
+    if let Entry::Session(agent) = &mut entry {
+        agent.conversation = Some(conversation(vec![
+            subagent("review", false, true, NOW),
+            explorer,
+            deeper,
+            subagent("test", false, true, NOW),
+        ]));
+    }
+    entry
+}
+
+fn shown(panel: &Panel) -> Vec<(Option<&str>, Option<bool>)> {
+    panel
+        .rows
+        .iter()
+        .map(|pick| (pick.sub.as_ref().map(|(id, _)| id.as_str()), pick.fold))
+        .collect()
+}
+
+#[test]
+fn folding_hides_subagents_but_those_still_running() {
+    let now = Instant::now();
+    let mut panel = panel(vec![family()]);
+    assert_eq!(
+        shown(&panel),
+        [
+            (None, Some(false)),
+            (Some("review"), Some(false)),
+            (Some("explore"), Some(false)),
+            (Some("deeper"), None),
+            (Some("test"), None),
+        ]
+    );
+    panel.on_event(&char_key(' '), now);
+    assert_eq!(
+        shown(&panel),
+        [
+            (None, Some(true)),
+            (Some("review"), Some(false)),
+            (Some("explore"), Some(false)),
+        ],
+        "the running explorer stays, with the row that leads to it"
+    );
+    panel.on_event(&key(KeyCode::Right), now);
+    assert_eq!(panel.rows.len(), 5, "unfolded");
+    assert_eq!(panel.focus, Focus::List);
+    panel.on_event(&key(KeyCode::Down), now);
+    panel.on_event(&key(KeyCode::Down), now);
+    panel.on_event(&key(KeyCode::Left), now);
+    assert_eq!(
+        shown(&panel)[2],
+        (Some("explore"), Some(true)),
+        "a subagent folds its own"
+    );
+    assert_eq!(panel.rows.len(), 4);
+    panel.on_event(&key(KeyCode::Left), now);
+    assert_eq!(panel.selected, 1, "then left goes up to its parent");
+    panel.on_event(&key(KeyCode::Right), now);
+    panel.on_event(&key(KeyCode::Right), now);
+    assert_eq!(
+        panel.focus,
+        Focus::Detail,
+        "right on an open row opens the chat"
+    );
+}
+
+#[test]
+fn a_click_on_a_fold_marker_folds_its_row() {
+    let mut panel = panel(vec![family()]);
+    panel.hits.folds = vec![(Rect::new(4, 2, 2, 1), 0)];
+    panel.on_event(&click(4, 2), Instant::now());
+    assert_eq!(panel.rows[0].fold, Some(true));
+}
+
+#[test]
+fn subagents_active_long_ago_are_left_out() {
+    let mut panel = panel(vec![family()]);
+    panel.subagent_window = 60;
+    panel.replace(section(vec![family()]), NOW + 120);
+    assert_eq!(
+        panel.rows.len(),
+        1,
+        "quiet that long, even one not marked finished was stopped"
+    );
+    panel.subagent_window = 600;
+    panel.replace(section(vec![family()]), NOW + 120);
+    assert_eq!(panel.rows.len(), 5);
+    panel.subagent_window = 0;
+    panel.replace(section(vec![family()]), NOW);
+    assert_eq!(panel.rows.len(), 1);
 }
 
 #[test]

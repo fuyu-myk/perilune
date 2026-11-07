@@ -6,8 +6,6 @@ use perilune_client::ExternalAgent;
 use perilune_client::claude::{self, Subagent};
 use perilune_proto::{AgentRun, AgentStatus};
 
-/// Subagents still running are listed under their agent, and finished ones this recently.
-const RECENT_SECS: u64 = 10 * 60;
 /// A subagent whose transcript changed this recently counts as working.
 const BUSY_SECS: u64 = 30;
 /// The only harness whose conversations are read, and resumed by id.
@@ -47,10 +45,14 @@ impl Conversation {
         self.subagents.iter().find(|agent| agent.id == id)
     }
 
-    /// The subagents worth a row in the list, parents before their children, each with its
-    /// depth below the agent. A finished parent stays while a child is shown.
-    pub fn shown(&self, now_unix: u64) -> Vec<(usize, &Subagent)> {
-        self.subtree(None, 0, now_unix)
+    /// The subagents active within `window_secs`, parents before their children, each with
+    /// its depth below the agent. A parent stays while a child is shown. Unfinished ones
+    /// that went quiet long ago were stopped without saying so, and are left out.
+    pub fn shown(&self, now_unix: u64, window_secs: u64) -> Vec<(usize, &Subagent)> {
+        if window_secs == 0 {
+            return Vec::new();
+        }
+        self.subtree(None, 0, now_unix, window_secs)
     }
 
     fn subtree(
@@ -58,6 +60,7 @@ impl Conversation {
         parent: Option<&str>,
         depth: usize,
         now_unix: u64,
+        window_secs: u64,
     ) -> Vec<(usize, &Subagent)> {
         // Deeper than there are subagents means the parents form a loop.
         if depth > self.subagents.len() {
@@ -69,8 +72,10 @@ impl Conversation {
             .iter()
             .filter(|agent| agent.parent.as_deref() == parent)
         {
-            let below = self.subtree(Some(&agent.id), depth + 1, now_unix);
-            let recent = !agent.finished || agent.active_unix + RECENT_SECS >= now_unix;
+            let below = self.subtree(Some(&agent.id), depth + 1, now_unix, window_secs);
+            // One just started may have written nothing yet.
+            let starting = !agent.finished && agent.active_unix == 0;
+            let recent = starting || agent.active_unix + window_secs >= now_unix;
             if recent || !below.is_empty() {
                 rows.push((depth, agent));
                 rows.extend(below);
@@ -179,14 +184,27 @@ mod tests {
                 agent("b", Some("a"), true, 4900),
                 agent("c", None, true, 4950),
                 agent("d", Some("old"), false, 5000),
+                agent("stale", None, false, 100),
+                agent("new", None, false, 0),
             ],
         };
         let shown: Vec<(usize, &str)> = conversation
-            .shown(5000)
+            .shown(5000, 600)
             .into_iter()
             .map(|(depth, agent)| (depth, agent.id.as_str()))
             .collect();
-        assert_eq!(shown, [(0, "old"), (1, "d"), (0, "a"), (1, "b"), (0, "c")]);
+        assert_eq!(
+            shown,
+            [
+                (0, "old"),
+                (1, "d"),
+                (0, "a"),
+                (1, "b"),
+                (0, "c"),
+                (0, "new")
+            ]
+        );
+        assert!(conversation.shown(5000, 0).is_empty(), "0 lists none");
     }
 
     #[test]

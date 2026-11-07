@@ -132,6 +132,9 @@ pub struct AgentsConfig {
     pub notify_finished: bool,
     /// How long finished agents stay listed, at most a week.
     pub history_hours: u32,
+    /// Subagents are listed under their agent while they have been active this lately, in
+    /// minutes; 0 lists none. At most a week.
+    pub subagent_minutes: u32,
 }
 
 /// Programs that run agents written as scripts, whose own name says nothing.
@@ -143,6 +146,7 @@ fn base_name(path: &str) -> &str {
 
 impl AgentsConfig {
     pub const MAX_HISTORY_HOURS: u32 = 7 * 24;
+    pub const MAX_SUBAGENT_MINUTES: u32 = 7 * 24 * 60;
 
     /// Whether a process is an interpreter, whose arguments tell which agent it runs.
     pub fn needs_args(process: &str) -> bool {
@@ -192,6 +196,7 @@ impl Default for AgentsConfig {
             notify_needs_input: true,
             notify_finished: true,
             history_hours: 24,
+            subagent_minutes: 30,
         }
     }
 }

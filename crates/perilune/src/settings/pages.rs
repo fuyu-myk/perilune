@@ -97,6 +97,15 @@ pub fn shell<'a>(controls: &Controls<'a>) -> Vec<Element<'a, Message>> {
                 controls.switch("Keep secrets out of history", Field::HistorySecrets),
             ],
         ),
+        controls.section(
+            "Agents",
+            vec![controls.number(
+                "Subagents shown, minutes since active",
+                Field::SubagentMinutes,
+                0.0..=1440.0,
+                5.0,
+            )],
+        ),
     ]
 }
 

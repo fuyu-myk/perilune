@@ -9,6 +9,7 @@ use crossterm::event::{
     Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 use perilune_client::claude::Subagent;
+use perilune_config::AgentsConfig;
 use ratatui::widgets::TableState;
 
 use super::actions::{Action, Compose, Op, Target, available};
@@ -30,10 +31,12 @@ pub struct Pick {
     pub entry: usize,
     /// A subagent's id and how deep it sits below the agent.
     pub sub: Option<(String, usize)>,
+    /// `None` with nothing below it, else whether what is below is folded away.
+    pub fold: Option<bool>,
 }
 
 /// What a row stands for, so it stays selected while the list changes around it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Choice {
     key: Key,
     sub: Option<String>,
@@ -88,6 +91,10 @@ pub struct Panel {
     ended: HashMap<Key, Option<Conversation>>,
     /// Sessions still running, so finished runs in them can be opened.
     pub live: HashSet<String>,
+    /// Subagents are listed while active this lately.
+    pub subagent_window: u64,
+    /// Rows whose subagents are folded away.
+    folded: HashSet<Choice>,
 }
 
 impl Panel {
@@ -98,7 +105,7 @@ impl Panel {
             selected: 0,
             chosen: None,
             table: TableState::default(),
-            status: String::from("Agents that need you are listed first."),
+            status: String::new(),
             hits: Hits::default(),
             last_click: None,
             focus: Focus::List,
@@ -109,6 +116,8 @@ impl Panel {
             now_unix,
             ended: HashMap::new(),
             live: HashSet::new(),
+            subagent_window: u64::from(AgentsConfig::default().subagent_minutes) * 60,
+            folded: HashSet::new(),
         };
         panel.replace(sections, now_unix);
         panel
@@ -118,7 +127,7 @@ impl Panel {
     pub fn replace(&mut self, sections: Vec<Section>, now_unix: u64) {
         self.sections = sections;
         self.now_unix = now_unix;
-        self.rows = picks(&self.sections, now_unix);
+        self.rows = picks(&self.sections, now_unix, self.subagent_window, &self.folded);
         match self.chosen.clone().map(|chosen| self.find(&chosen)) {
             Some(Some(index)) => self.selected = index,
             Some(None) => {
@@ -339,6 +348,19 @@ impl Panel {
             (Focus::Detail, KeyCode::Esc | KeyCode::Left | KeyCode::Char('h')) => {
                 self.focus = Focus::List;
             }
+            (Focus::List, KeyCode::Char(' ')) => self.fold(None),
+            (Focus::List, KeyCode::Left | KeyCode::Char('h')) => {
+                if self.pick().and_then(|pick| pick.fold) == Some(false) {
+                    self.fold(Some(true));
+                } else {
+                    self.select_parent();
+                }
+            }
+            (Focus::List, KeyCode::Right | KeyCode::Char('l'))
+                if self.pick().and_then(|pick| pick.fold) == Some(true) =>
+            {
+                self.fold(Some(false));
+            }
             (Focus::List, KeyCode::Enter | KeyCode::Right | KeyCode::Char('l')) => {
                 self.focus = Focus::Detail;
             }
@@ -361,6 +383,46 @@ impl Panel {
         let tabs = self.tabs();
         if let Some(index) = tabs.iter().position(|tab| *tab == self.detail.tab) {
             self.detail.tab = tabs[(index + 1) % tabs.len()];
+        }
+    }
+
+    /// Folds or unfolds what is below the selected row: to `to`, or the other way.
+    fn fold(&mut self, to: Option<bool>) {
+        let Some(choice) = self.chosen.clone() else {
+            return;
+        };
+        if self.pick().and_then(|pick| pick.fold).is_none() {
+            return;
+        }
+        let folded = to.unwrap_or(!self.folded.contains(&choice));
+        if folded {
+            self.folded.insert(choice);
+        } else {
+            self.folded.remove(&choice);
+        }
+        let (sections, now) = (std::mem::take(&mut self.sections), self.now_unix);
+        self.replace(sections, now);
+    }
+
+    /// Moves to the row the selected subagent sits under.
+    fn select_parent(&mut self) {
+        let Some(Pick {
+            entry,
+            sub: Some((_, depth)),
+            ..
+        }) = self.pick().cloned()
+        else {
+            return;
+        };
+        let parent = self.rows[..self.selected].iter().rposition(|row| {
+            row.entry == entry
+                && match &row.sub {
+                    None => depth == 0,
+                    Some((_, up)) => *up + 1 == depth,
+                }
+        });
+        if let Some(parent) = parent {
+            self.select(parent);
         }
     }
 
@@ -440,6 +502,12 @@ impl Panel {
             self.focus = Focus::List;
             return Command::Nothing;
         }
+        if let Some(row) = at(&self.hits.folds, x, y) {
+            self.focus = Focus::List;
+            self.select(row);
+            self.fold(None);
+            return Command::Nothing;
+        }
         if let Some(item) = at(&self.hits.blocks, x, y) {
             self.focus = Focus::Detail;
             self.detail.toggle(item);
@@ -495,33 +563,79 @@ fn push_text(message: &mut String, text: &str) {
     }
 }
 
-/// Every selectable row in order: each agent, then the subagents shown under it.
-fn picks(sections: &[Section], now_unix: u64) -> Vec<Pick> {
+/// Every selectable row in order: each agent, then the subagents shown under it. Rows
+/// under a folded one are left out, except subagents still running and the rows that lead
+/// to them.
+fn picks(
+    sections: &[Section],
+    now_unix: u64,
+    window_secs: u64,
+    folded: &HashSet<Choice>,
+) -> Vec<Pick> {
     let mut rows = Vec::new();
     let mut index = 0;
     for (section, entries) in sections.iter().enumerate() {
         for entry in &entries.entries {
-            rows.push(Pick {
-                section,
-                entry: index,
-                sub: None,
-            });
             let conversation = match entry {
                 Entry::Session(agent) => agent.conversation.as_ref(),
                 Entry::Elsewhere(agent) => agent.conversation.as_ref(),
                 Entry::Finished(_) => None,
             };
-            for (depth, agent) in conversation.map(|c| c.shown(now_unix)).unwrap_or_default() {
-                rows.push(Pick {
-                    section,
-                    entry: index,
-                    sub: Some((agent.id.clone(), depth)),
-                });
+            let subs = conversation.map_or_else(Vec::new, |c| c.shown(now_unix, window_secs));
+            let key = entry.key();
+            let is_folded = |sub: Option<&str>| {
+                folded.contains(&Choice {
+                    key: key.clone(),
+                    sub: sub.map(str::to_owned),
+                })
+            };
+            let entry_folded = is_folded(None);
+            rows.push(Pick {
+                section,
+                entry: index,
+                sub: None,
+                fold: (!subs.is_empty()).then_some(entry_folded),
+            });
+            let keep = running_below(&subs);
+            // Depth and fold of the rows above the current one, nearest last.
+            let mut above: Vec<(usize, bool)> = Vec::new();
+            for (row, (depth, agent)) in subs.iter().enumerate() {
+                while above.last().is_some_and(|(up, _)| up >= depth) {
+                    above.pop();
+                }
+                let hidden = entry_folded || above.iter().any(|(_, fold)| *fold);
+                let own = is_folded(Some(&agent.id));
+                if !hidden || keep[row] {
+                    let has_below = subs.get(row + 1).is_some_and(|(next, _)| next > depth);
+                    rows.push(Pick {
+                        section,
+                        entry: index,
+                        sub: Some((agent.id.clone(), *depth)),
+                        fold: has_below.then_some(own),
+                    });
+                }
+                above.push((*depth, own));
             }
             index += 1;
         }
     }
     rows
+}
+
+/// For each subagent, whether it or one below it is still running, so folding leaves it
+/// in sight.
+fn running_below(subs: &[(usize, &Subagent)]) -> Vec<bool> {
+    let mut keep: Vec<bool> = subs.iter().map(|(_, agent)| !agent.finished).collect();
+    for row in (0..subs.len()).rev() {
+        let depth = subs[row].0;
+        let below = subs[row + 1..]
+            .iter()
+            .zip(&keep[row + 1..])
+            .take_while(|((next, _), _)| *next > depth)
+            .any(|(_, kept)| *kept);
+        keep[row] |= below;
+    }
+    keep
 }
 
 #[cfg(test)]

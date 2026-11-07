@@ -64,6 +64,7 @@ pub enum Field {
     HistoryEnabled,
     HistorySecrets,
     Notifications,
+    SubagentMinutes,
     FetchOnNewSession,
     FetchArt,
     FetchArtColors,
@@ -117,6 +118,7 @@ impl Field {
             Field::HistoryEnabled => vec!["history", "enabled"],
             Field::HistorySecrets => vec!["history", "filter_secrets"],
             Field::Notifications => vec!["app", "notifications", "enabled"],
+            Field::SubagentMinutes => vec!["agents", "subagent_minutes"],
             Field::FetchOnNewSession => vec!["fetch", "on_new_session"],
             Field::FetchArt => vec!["fetch", "art"],
             Field::FetchArtColors => vec!["fetch", "art_colors"],
@@ -284,6 +286,7 @@ fn current(config: &Config, field: Field) -> Value {
         Field::HistoryEnabled => Value::Bool(config.history.enabled),
         Field::HistorySecrets => Value::Bool(config.history.filter_secrets),
         Field::Notifications => Value::Bool(config.app.notifications.enabled),
+        Field::SubagentMinutes => Value::Number(f64::from(config.agents.subagent_minutes)),
         Field::FetchOnNewSession => Value::Bool(config.fetch.on_new_session),
         Field::FetchArt => Value::Text(config.fetch.art.clone()),
         Field::FetchArtColors => Value::List(config.fetch.art_colors.clone()),
@@ -318,7 +321,12 @@ mod erased {
     }
 }
 
-const INTEGER_FIELDS: &[Field] = &[Field::Padding, Field::DirectoryTruncate, Field::FetchGap];
+const INTEGER_FIELDS: &[Field] = &[
+    Field::Padding,
+    Field::DirectoryTruncate,
+    Field::FetchGap,
+    Field::SubagentMinutes,
+];
 /// A solid background would hide the glass entirely, so turning glass on lowers it.
 const GLASS_OPACITY: f64 = 0.75;
 const SIDEBAR_WIDTH: f32 = 180.0;

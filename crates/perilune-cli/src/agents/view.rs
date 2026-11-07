@@ -1,43 +1,30 @@
-//! Draws the panel: agents and their subagents in a table grouped by state, the selected
-//! one in full beside it (or over it on a narrow screen), and a footer for messages and
-//! questions. Every cell wraps inside its column.
+//! Draws the panel: the list of agents and their subagents, the selected one in full
+//! beside it (or over it on a narrow screen), and a footer for messages and questions.
 
 use std::path::Path;
 
 use perilune_proto::AgentState;
 use ratatui::Frame;
-use ratatui::layout::{Alignment, Constraint, Flex, Layout, Rect};
-use ratatui::style::{Color, Modifier, Style, Stylize};
-use ratatui::text::{Line, Span, Text};
-use ratatui::widgets::{Cell, Paragraph, Row, Table};
+use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::style::{Color, Style, Stylize};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::Paragraph;
 use unicode_width::UnicodeWidthStr;
 
+use perilune_client::ago;
 use perilune_client::claude::{Subagent, ToolCall};
-use perilune_client::{ago, folder_name};
 use perilune_safety::text::strip;
 
 use super::Entry;
 use super::actions::Action;
 use super::conversation::{SubState, sub_state};
 use super::detail::{self, DetailLook, Header, Tab};
+use super::list::{self, Tone};
 use super::panel::{Focus, Mode, Panel};
 use super::wrap::wrap_fit;
-use crate::sessions::truncate;
 
 /// Below this width the detail pane takes the whole screen when it is shown.
 const SIDE_BY_SIDE_FROM: u16 = 100;
-/// Glyph, program, task, session, folder, idle time.
-const COLUMNS: [Constraint; 6] = [
-    Constraint::Length(1),
-    Constraint::Length(9),
-    Constraint::Fill(3),
-    Constraint::Length(14),
-    Constraint::Fill(2),
-    Constraint::Length(8),
-];
-const COLUMN_SPACING: u16 = 1;
-/// A row grows to this many lines before its cells are cut.
-const MAX_ROW_LINES: usize = 3;
 /// A confirmation's question gets up to this many lines.
 const MAX_QUESTION_LINES: usize = 4;
 pub const ORANGE: Color = Color::Indexed(208);
@@ -58,6 +45,8 @@ pub struct Hits {
     pub list: Rect,
     /// Rows of the list, by index into the panel's rows.
     pub rows: Vec<(Rect, usize)>,
+    /// The fold markers of rows with others below them.
+    pub folds: Vec<(Rect, usize)>,
     pub detail: Rect,
     /// Lines of the conversation, by the item they belong to.
     pub blocks: Vec<(Rect, usize)>,
@@ -98,7 +87,7 @@ pub fn draw(frame: &mut Frame, panel: &mut Panel, pulse: bool) -> Hits {
         (Some(body), None)
     };
     if let Some(list) = list {
-        draw_table(frame, panel, list, pulse, &mut hits);
+        list::draw(frame, panel, list, pulse, &mut hits);
     }
     if let Some(area) = detail
         && panel.pick().is_some()
@@ -170,6 +159,8 @@ fn footer_lines(panel: &Panel, width: u16) -> Vec<Line<'static>> {
             ]));
             lines
         }
+        // Nothing to report takes no room.
+        Mode::Browse if panel.status.is_empty() => Vec::new(),
         Mode::Browse => vec![Line::from(format!(" {}", panel.status)).dim()],
     }
 }
@@ -189,121 +180,29 @@ fn draw_footer(
     frame.render_widget(Paragraph::new(lines), area);
 }
 
-fn draw_table(frame: &mut Frame, panel: &mut Panel, area: Rect, pulse: bool, hits: &mut Hits) {
-    hits.list = area;
-    let widths = column_widths(area);
-    let mut rows = Vec::new();
-    // Each table row's height and the panel row it shows, if any.
-    let mut shapes: Vec<(u16, Option<usize>)> = Vec::new();
-    let mut selected_row = None;
-    let mut section = None;
-    for (index, pick) in panel.rows.iter().enumerate() {
-        if section != Some(pick.section) {
-            section = Some(pick.section);
-            let title = panel
-                .sections
-                .get(pick.section)
-                .map_or("", |section| section.title);
-            rows.push(
-                Row::new([Cell::from(""), Cell::from(title)]).style(Style::new().dim().bold()),
-            );
-            shapes.push((1, None));
-        }
-        if index == panel.selected {
-            selected_row = Some(rows.len());
-        }
-        let shaped = match (
-            panel.entry_at(pick.entry),
-            panel.subagent_of(pick),
-            &pick.sub,
-        ) {
-            (_, Some(agent), Some((_, depth))) => {
-                sub_row(agent, *depth, panel.now_unix, &widths, pulse)
-            }
-            (Some(entry), _, _) => entry_row(entry, panel.now_unix, pulse, &widths),
-            _ => continue,
-        };
-        rows.push(shaped.0);
-        shapes.push((shaped.1, Some(index)));
-    }
-    if rows.is_empty() {
-        let note = " No agents running, finished lately or found elsewhere.";
-        frame.render_widget(Paragraph::new(note).dim(), area);
-        return;
-    }
-    panel.table.select(selected_row);
-    let highlight = if panel.focus == Focus::List {
-        Style::new().add_modifier(Modifier::REVERSED)
-    } else {
-        Style::new().bg(Color::DarkGray)
-    };
-    let table = Table::new(rows, COLUMNS)
-        .flex(Flex::Start)
-        .column_spacing(COLUMN_SPACING)
-        .row_highlight_style(highlight);
-    frame.render_stateful_widget(table, area, &mut panel.table);
-    let mut y = area.y;
-    for (height, row) in shapes.into_iter().skip(panel.table.offset()) {
-        if y >= area.bottom() {
-            break;
-        }
-        let shown = height.min(area.bottom() - y);
-        if let Some(row) = row {
-            hits.rows
-                .push((Rect::new(area.x, y, area.width, shown), row));
-        }
-        y += shown;
-    }
-}
-
-fn sub_row(
-    agent: &Subagent,
-    depth: usize,
-    now_unix: u64,
-    widths: &[usize; 6],
-    pulse: bool,
-) -> (Row<'static>, u16) {
-    let (glyph, style, time) = sub_look(agent, now_unix, pulse);
-    let kind = strip(agent.kind.as_deref().unwrap_or("subagent"));
-    let branch = format!("{}└ {kind}", " ".repeat(depth));
-    let description = strip(agent.description.as_deref().unwrap_or("·"));
-    let task = wrap_fit(&description, widths[2], MAX_ROW_LINES);
-    let height = u16::try_from(task.len().max(1)).unwrap_or(1);
-    let place = if agent.background {
-        "background"
-    } else {
-        "subagent"
-    };
-    let row = Row::new([
-        Cell::from(Span::styled(glyph, style)),
-        Cell::from(truncate(&branch, widths[1])),
-        Cell::from(Text::from_iter(task)),
-        Cell::from(Span::raw(place).dim()),
-        Cell::from(""),
-        Cell::from(Line::from(time).alignment(Alignment::Right)),
-    ])
-    .height(height);
-    (row, height)
-}
-
 /// A subagent's glyph, its style and its idle time.
-pub fn sub_look(agent: &Subagent, now_unix: u64, pulse: bool) -> (&'static str, Style, String) {
+pub fn sub_look(
+    agent: &Subagent,
+    now_unix: u64,
+    pulse: bool,
+    tone: Tone,
+) -> (&'static str, Style, String) {
     match sub_state(agent, now_unix) {
-        SubState::Working => ("●", working(pulse), "active".to_owned()),
+        SubState::Working => ("●", working(pulse, tone), "active".to_owned()),
         SubState::Quiet => (
             "●",
-            Style::new().fg(ORANGE),
+            Style::new().fg(tone.orange()),
             format!("idle {}", ago(now_unix, agent.active_unix)),
         ),
-        SubState::Done => ("✓", Style::new().fg(Color::Green).dim(), "done".to_owned()),
+        SubState::Done => ("✓", Style::new().fg(tone.green()).dim(), "done".to_owned()),
     }
 }
 
-fn working(pulse: bool) -> Style {
+fn working(pulse: bool, tone: Tone) -> Style {
     if pulse {
-        Style::new().fg(Color::Green).bold()
+        Style::new().fg(tone.green()).bold()
     } else {
-        Style::new().fg(Color::Green).dim()
+        Style::new().fg(tone.green()).dim()
     }
 }
 
@@ -328,7 +227,7 @@ fn draw_detail(
             call.agent.as_deref() == Some(agent.id.as_str())
                 || agent.tool_use.as_deref() == Some(call.id.as_str())
         })?;
-        let (_, _, time) = sub_look(agent, now, pulse);
+        let (_, _, time) = sub_look(agent, now, pulse, Tone::PLAIN);
         Some(format!("subagent {} · {time}", agent.id))
     };
     let empty = empty_note(panel);
@@ -381,7 +280,7 @@ fn header_of(panel: &Panel, pulse: bool, back: bool) -> Option<Header> {
         _ => fields.dir.clone(),
     };
     if let Some(agent) = panel.subagent_of(pick) {
-        let (glyph, style, time) = sub_look(agent, panel.now_unix, pulse);
+        let (glyph, style, time) = sub_look(agent, panel.now_unix, pulse, Tone::PLAIN);
         let kind = agent.kind.clone().unwrap_or_else(|| "subagent".into());
         let title = match &agent.description {
             Some(description) => format!("{kind} · {description}"),
@@ -410,7 +309,7 @@ fn header_of(panel: &Panel, pulse: bool, back: bool) -> Option<Header> {
         .map(|conversation| format!(" · Claude session {}", short(&conversation.id)))
         .unwrap_or_default();
     Some(Header {
-        dot: Span::styled(fields.glyph, dot_style(entry, pulse)),
+        dot: Span::styled(fields.glyph, dot_style(entry, pulse, Tone::PLAIN)),
         title: format!("{} · {}", fields.program, fields.place),
         time: fields.time.clone(),
         about: format!("{place}{conversation}"),
@@ -523,72 +422,6 @@ fn state_of(entry: &Entry) -> Option<AgentState> {
     }
 }
 
-/// Each column's width as the table lays them out, so cells can be wrapped to fit.
-fn column_widths(area: Rect) -> [usize; 6] {
-    let columns = Layout::horizontal(COLUMNS)
-        .flex(Flex::Start)
-        .spacing(COLUMN_SPACING)
-        .split(Rect::new(0, 0, area.width, 1));
-    std::array::from_fn(|index| usize::from(columns[index].width))
-}
-
-fn entry_row(
-    entry: &Entry,
-    now_unix: u64,
-    pulse: bool,
-    widths: &[usize; 6],
-) -> (Row<'static>, u16) {
-    let fields = fields(entry, now_unix);
-    let task = wrap_fit(&fields.task, widths[2], MAX_ROW_LINES);
-    let place = wrap_fit(&fields.place, widths[3], MAX_ROW_LINES);
-    let dir = dir_lines(
-        folder_name(&fields.dir),
-        fields.branch.as_deref(),
-        widths[4],
-    );
-    let height = [task.len(), place.len(), dir.len(), 1]
-        .into_iter()
-        .max()
-        .unwrap_or(1);
-    let time_style = match fields.state {
-        Some(AgentState::Working) => Style::new().fg(Color::Green),
-        _ => Style::new(),
-    };
-    let row = Row::new([
-        Cell::from(Span::styled(fields.glyph, dot_style(entry, pulse))),
-        Cell::from(truncate(&fields.program, widths[1])),
-        Cell::from(Text::from_iter(task)),
-        Cell::from(Text::from_iter(place)),
-        Cell::from(Text::from(dir)),
-        Cell::from(Line::styled(fields.time, time_style).alignment(Alignment::Right)),
-    ])
-    .height(u16::try_from(height).unwrap_or(1));
-    (row, u16::try_from(height).unwrap_or(1))
-}
-
-/// The folder wrapped to `width`, with the branch dimmed after it on the same line or the
-/// next, or left out when neither has room.
-fn dir_lines(folder: &str, branch: Option<&str>, width: usize) -> Vec<Line<'static>> {
-    let mut lines: Vec<Line> = wrap_fit(folder, width, MAX_ROW_LINES)
-        .into_iter()
-        .map(Line::from)
-        .collect();
-    let Some(branch) = branch else {
-        return lines;
-    };
-    let after = format!(" ({branch})");
-    let below = format!("({branch})");
-    let count = lines.len();
-    match lines.last_mut() {
-        Some(last) if last.width() + after.width() <= width => last.push_span(after.dim()),
-        _ if count < MAX_ROW_LINES && below.width() <= width => {
-            lines.push(Line::from(below.dim()));
-        }
-        _ => {}
-    }
-    lines
-}
-
 fn glyph(entry: &Entry) -> &'static str {
     match entry {
         Entry::Finished(run) if run.exit_code.unwrap_or(0) == 0 => "✓",
@@ -599,15 +432,15 @@ fn glyph(entry: &Entry) -> &'static str {
 }
 
 /// Working agents pulse green; those waiting for you are orange.
-pub fn dot_style(entry: &Entry, pulse: bool) -> Style {
+pub fn dot_style(entry: &Entry, pulse: bool, tone: Tone) -> Style {
     match (entry, state_of(entry)) {
-        (_, Some(AgentState::Working)) => working(pulse),
-        (_, Some(AgentState::NeedsInput)) => Style::new().fg(ORANGE).bold(),
-        (_, Some(AgentState::Waiting)) => Style::new().fg(ORANGE),
+        (_, Some(AgentState::Working)) => working(pulse, tone),
+        (_, Some(AgentState::NeedsInput)) => Style::new().fg(tone.orange()).bold(),
+        (_, Some(AgentState::Waiting)) => Style::new().fg(tone.orange()),
         (Entry::Finished(run), None) if run.exit_code.unwrap_or(0) == 0 => {
-            Style::new().fg(Color::Green)
+            Style::new().fg(tone.green())
         }
-        (Entry::Finished(_), None) => Style::new().fg(Color::Red),
+        (Entry::Finished(_), None) => Style::new().fg(tone.red()),
         _ => Style::new().fg(Color::DarkGray),
     }
 }

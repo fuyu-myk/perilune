@@ -8,7 +8,9 @@ mod conversation;
 mod detail;
 #[cfg(test)]
 mod fixtures;
+mod graph;
 mod interact;
+mod list;
 mod panel;
 mod preview;
 mod view;

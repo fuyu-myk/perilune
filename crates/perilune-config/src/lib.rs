@@ -108,6 +108,13 @@ impl Config {
                 self.agents.history_hours
             ));
         }
+        if self.agents.subagent_minutes > AgentsConfig::MAX_SUBAGENT_MINUTES {
+            return problem(format!(
+                "agents.subagent_minutes must be at most {}, got {}",
+                AgentsConfig::MAX_SUBAGENT_MINUTES,
+                self.agents.subagent_minutes
+            ));
+        }
         // The art itself is checked by perilune-fetch, which depends on this crate.
         if let Err(message) = self.fetch.check() {
             return problem(message);
@@ -321,6 +328,15 @@ mod tests {
         assert!(agents.programs.iter().any(|program| program == "claude"));
         assert!(agents.notify_needs_input && agents.notify_finished);
         assert_eq!(agents.history_hours, 24);
+        assert_eq!(agents.subagent_minutes, 30);
+        let few = parse("[agents]\nsubagent_minutes = 0\n").unwrap();
+        assert_eq!(few.agents.subagent_minutes, 0);
+        let many = parse("[agents]\nsubagent_minutes = 20000\n").unwrap_err();
+        assert!(
+            many.message.contains("agents.subagent_minutes"),
+            "{}",
+            many.message
+        );
         let own = parse("[agents]\nprograms = [\"my-agent\"]\nhistory_hours = 6\n").unwrap();
         assert_eq!(own.agents.programs, ["my-agent"]);
         let long = parse("[agents]\nhistory_hours = 2000\n").unwrap_err();

@@ -3,6 +3,8 @@ use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
 
+use ratatui::style::Modifier;
+
 use super::*;
 use crate::agents::Section;
 use crate::agents::actions::Op;
@@ -130,6 +132,15 @@ fn wide_screens_show_the_agent_beside_the_list_with_its_actions() {
         ]
     );
     assert!(drawn.hits.detail.x > drawn.hits.list.x);
+    assert_eq!(
+        drawn.hits.list.bottom(),
+        16,
+        "no footer while there is nothing to say"
+    );
+    panel.status = "Sent.".into();
+    let drawn = self::drawn(&mut panel, 140, 16);
+    assert_eq!(drawn.hits.list.bottom(), 15);
+    assert!(line(&drawn.buffer, 15).contains("Sent."));
 }
 
 #[test]
@@ -150,11 +161,40 @@ fn subagents_sit_under_their_agent() {
     }
     let drawn = drawn(&mut panel(vec![entry]), 90, 8);
     let row = line(&drawn.buffer, 3);
-    assert!(row.contains("└ Explore"), "{row:?}");
+    assert!(
+        row.starts_with("╰─●"),
+        "a branch from the agent's lane: {row:?}"
+    );
+    assert!(row.contains("Explore"), "{row:?}");
     assert!(row.contains("Find the parser"), "{row:?}");
+    assert_eq!(
+        drawn.buffer[(0, 3)].fg,
+        Color::Cyan,
+        "the first lane's colour"
+    );
     assert!(row.contains("background"), "{row:?}");
     assert!(row.contains("active"), "{row:?}");
     assert_eq!(at(&drawn.hits.rows, 5, 3), Some(1));
+}
+
+#[test]
+fn the_selected_row_keeps_its_colours_darker_on_the_bar() {
+    let mut panel = panel(vec![in_session(AgentState::Working)]);
+    let drawn = drawn(&mut panel, 90, 6);
+    let row = line(&drawn.buffer, 2);
+    let active = u16::try_from(row.find("active").expect("the idle time")).expect("narrow");
+    let cell = &drawn.buffer[(active, 2)];
+    assert_eq!(cell.fg, Color::Indexed(28), "green, darker");
+    assert_eq!(cell.bg, Color::Indexed(7));
+    assert!(!cell.modifier.contains(Modifier::REVERSED));
+    assert_eq!(drawn.buffer[(0, 2)].fg, Color::Indexed(28), "the dot too");
+    panel.focus = Focus::Detail;
+    let drawn = self::drawn(&mut panel, 140, 6);
+    assert_eq!(
+        drawn.buffer[(0, 2)].fg,
+        Color::Green,
+        "plain on the dark bar"
+    );
 }
 
 #[test]
@@ -174,11 +214,23 @@ fn questions_take_the_footer_with_buttons_for_the_answer() {
 #[test]
 fn working_agents_are_green_and_waiting_ones_orange() {
     let working = in_session(AgentState::Working);
-    assert_eq!(dot_style(&working, true).fg, Some(Color::Green));
-    assert_eq!(dot_style(&working, false).fg, Some(Color::Green));
-    assert_ne!(dot_style(&working, true), dot_style(&working, false));
+    assert_eq!(
+        dot_style(&working, true, Tone::PLAIN).fg,
+        Some(Color::Green)
+    );
+    assert_eq!(
+        dot_style(&working, false, Tone::PLAIN).fg,
+        Some(Color::Green)
+    );
+    assert_ne!(
+        dot_style(&working, true, Tone::PLAIN),
+        dot_style(&working, false, Tone::PLAIN)
+    );
     for state in [AgentState::Waiting, AgentState::NeedsInput] {
-        assert_eq!(dot_style(&in_session(state), true).fg, Some(ORANGE));
+        assert_eq!(
+            dot_style(&in_session(state), true, Tone::PLAIN).fg,
+            Some(ORANGE)
+        );
     }
 }
 
