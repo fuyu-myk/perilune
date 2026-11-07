@@ -15,7 +15,7 @@ pub use filter::ClipboardReadFilter;
 pub use graphics::placeholder;
 pub use graphics::{ImageData, ImageStore, StoredImage};
 pub use markers::{Marker, MarkerScanner};
-pub use snapshot::{SnapshotOptions, snapshot};
+pub use snapshot::{ScrollRegion, SnapshotOptions, snapshot};
 
 use alacritty_terminal::Term;
 use alacritty_terminal::event::{Event, EventListener};
@@ -72,6 +72,8 @@ pub struct Screen<L: EventListener> {
     extractor: graphics::Extractor,
     graphics: graphics::Graphics,
     listener: L,
+    /// The terminal keeps its scroll region to itself, so a snapshot repeats this copy.
+    scroll_region: Option<ScrollRegion>,
 }
 
 impl<L: EventListener + Clone> Screen<L> {
@@ -84,6 +86,7 @@ impl<L: EventListener + Clone> Screen<L> {
             extractor: graphics::Extractor::default(),
             graphics: graphics::Graphics::default(),
             listener,
+            scroll_region: None,
         }
     }
 
@@ -123,8 +126,26 @@ impl<L: EventListener + Clone> Screen<L> {
                         self.listener.send_event(Event::PtyWrite(reply));
                     }
                 }
+                graphics::Piece::ScrollRegion { top, bottom } => {
+                    self.track_scroll_region(top, bottom);
+                }
+                graphics::Piece::Reset => self.scroll_region = None,
             }
         }
+    }
+
+    /// Follows the region the parser just set, ignoring one it would ignore too.
+    fn track_scroll_region(&mut self, top: u16, bottom: Option<u16>) {
+        let lines = self.term.screen_lines();
+        let top = usize::from(top);
+        let bottom = bottom.map_or(lines, usize::from);
+        if top >= bottom {
+            return;
+        }
+        let bottom = bottom.min(lines);
+        self.scroll_region = (top > 1 || bottom < lines)
+            .then_some(ScrollRegion { top, bottom })
+            .filter(|region| region.top < region.bottom);
     }
 
     /// Where an image would start: a line that is full waits to wrap, so its image goes
@@ -275,6 +296,9 @@ impl<L: EventListener + Clone> Screen<L> {
                 grid[Line(line)].reset(&Cell::default());
             }
         }
+        if size.columns != self.term.columns() || size.lines != self.term.screen_lines() {
+            self.scroll_region = None;
+        }
         self.term.resize(size);
     }
 
@@ -313,7 +337,7 @@ impl<L: EventListener + Clone> Screen<L> {
     /// Images still on screen are sent ahead of the grid, so their placeholders draw.
     pub fn snapshot(&mut self, options: SnapshotOptions) -> Vec<u8> {
         let mut out = graphics::transmissions(&self.graphics.store, &mut self.term);
-        out.extend(snapshot(&mut self.term, options));
+        out.extend(snapshot(&mut self.term, options, self.scroll_region));
         out.extend(self.extractor.pending());
         out
     }
@@ -662,6 +686,55 @@ mod tests {
         let mut copy = Screen::new(size, Config::default(), VoidListener::default());
         copy.feed(&bytes, |_, _, _| {});
         copy
+    }
+
+    fn both(screens: [&mut Screen<VoidListener>; 2], bytes: &[u8]) {
+        for screen in screens {
+            screen.feed(bytes, |_, _, _| {});
+        }
+    }
+
+    #[test]
+    fn a_scroll_region_survives_a_snapshot() {
+        let mut original = screen(10, 6);
+        original.feed(
+            b"\x1b[6;1Hstatus\x1b[1;5r\x1b[1;1Hone\r\ntwo\r\nthree\r\nfour\r\nfive",
+            |_, _, _| {},
+        );
+        let mut copy = round_trip(&mut original, SnapshotOptions::default());
+        both([&mut original, &mut copy], b"\r\nsix");
+        assert_eq!(text_of(&copy), text_of(&original));
+        let text = text_of(&copy);
+        assert_eq!(text[text.len() - 2..], ["six", "status"], "{text:?}");
+    }
+
+    #[test]
+    fn the_cursor_returns_inside_the_region_in_origin_mode() {
+        let mut original = screen(10, 6);
+        original.feed(b"\x1b[2;5r\x1b[?6h\x1b[2;3Hab", |_, _, _| {});
+        let mut copy = round_trip(&mut original, SnapshotOptions::default());
+        assert_eq!(
+            copy.term().grid().cursor.point,
+            original.term().grid().cursor.point
+        );
+        both([&mut original, &mut copy], b"cd\x1b[1;1HX");
+        assert_eq!(text_of(&copy), text_of(&original));
+    }
+
+    #[test]
+    fn a_reset_or_resize_clears_the_region() {
+        for undo in [&b"\x1bc"[..], b""] {
+            let mut original = screen(10, 6);
+            original.feed(b"\x1b[1;3r", |_, _, _| {});
+            original.feed(undo, |_, _, _| {});
+            if undo.is_empty() {
+                original.resize(TermSize::new(10, 5));
+            }
+            original.feed(b"\x1b[5;1Hlast", |_, _, _| {});
+            let mut copy = round_trip(&mut original, SnapshotOptions::default());
+            both([&mut original, &mut copy], b"\r\nnext");
+            assert_eq!(text_of(&copy), text_of(&original));
+        }
     }
 
     #[test]

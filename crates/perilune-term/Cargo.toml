@@ -10,6 +10,7 @@ repository.workspace = true
 [dependencies]
 alacritty_terminal.workspace = true
 base64 = "0.22"
+memchr = "2.8"
 png = "0.18"
 
 [lints]

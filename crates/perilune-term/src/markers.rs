@@ -36,19 +36,29 @@ impl MarkerScanner {
     /// Returns each marker completed inside `bytes`, paired with the offset just past it.
     pub fn scan(&mut self, bytes: &[u8]) -> Vec<(usize, Marker)> {
         let mut found = Vec::new();
-        for (index, &byte) in bytes.iter().enumerate() {
+        let mut index = 0;
+        while index < bytes.len() {
+            // Outside a sequence, nothing happens before the next escape.
+            if self.state == State::Ground {
+                match memchr::memchr(ESC, &bytes[index..]) {
+                    Some(offset) => index += offset,
+                    None => break,
+                }
+            }
+            let byte = bytes[index];
+            index += 1;
             if self.state == State::OscEscape {
                 self.state = State::Escape;
                 let marker = self.finish();
                 if byte == b'\\' {
                     self.state = State::Ground;
-                    found.extend(marker.map(|marker| (index + 1, marker)));
+                    found.extend(marker.map(|marker| (index, marker)));
                     continue;
                 }
-                found.extend(marker.map(|marker| (index, marker)));
+                found.extend(marker.map(|marker| (index - 1, marker)));
             }
             if let Some(marker) = self.step(byte) {
-                found.push((index + 1, marker));
+                found.push((index, marker));
             }
         }
         found
