@@ -58,6 +58,8 @@ pub enum AppEvent {
     AgentsPanel(PaneId),
     ConfigChanged(Result<Box<Config>, String>),
     Menu(String),
+    /// Folders a files sidebar watches, or their entries, changed on disk.
+    FilesChanged(Vec<std::path::PathBuf>),
 }
 
 impl fmt::Debug for AppEvent {
@@ -77,6 +79,7 @@ impl fmt::Debug for AppEvent {
             Self::OpenSession { pane, session } => write!(f, "OpenSession({pane}, {session})"),
             Self::AgentsPanel(pane) => write!(f, "AgentsPanel({pane})"),
             Self::ConfigChanged(result) => write!(f, "ConfigChanged(ok: {})", result.is_ok()),
+            Self::FilesChanged(paths) => write!(f, "FilesChanged({})", paths.len()),
             Self::Menu(id) => write!(f, "Menu({id})"),
         }
     }

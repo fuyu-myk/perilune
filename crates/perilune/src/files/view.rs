@@ -10,6 +10,7 @@ use super::tree::{Kind, Row as TreeRow};
 use super::{FilesMessage, FilesPanel, Place, SEARCH_ID, WIDTH};
 use crate::app::{App, Message};
 use crate::colors::{mix, to_iced};
+use perilune_prompt::git::FileChange;
 
 const ROW_HEIGHT: f32 = 22.0;
 const INDENT: f32 = 12.0;
@@ -45,6 +46,10 @@ pub struct Colors {
     pub selected: Color,
     pub border: Color,
     pub guide: Color,
+    modified: Color,
+    added: Color,
+    deleted: Color,
+    conflicted: Color,
 }
 
 impl Colors {
@@ -65,6 +70,19 @@ impl Colors {
             },
             border: to_iced(mix(bg, fg, 0.14)),
             guide: to_iced(mix(bg, fg, 0.18)),
+            modified: to_iced(palette.indexed[3]),
+            added: to_iced(palette.indexed[2]),
+            deleted: to_iced(palette.indexed[1]),
+            conflicted: to_iced(palette.indexed[5]),
+        }
+    }
+
+    fn change(&self, change: FileChange) -> Color {
+        match change {
+            FileChange::Modified => self.modified,
+            FileChange::Untracked | FileChange::Added | FileChange::Renamed => self.added,
+            FileChange::Deleted => self.deleted,
+            FileChange::Conflicted => self.conflicted,
         }
     }
 }
@@ -80,6 +98,7 @@ pub fn view<'a>(app: &'a App, window: window::Id, panel: &'a FilesPanel) -> Elem
     let search = text_input("Search files", &panel.query)
         .id(SEARCH_ID)
         .on_input(move |query| on(FilesMessage::Query(query)))
+        .on_submit(on(FilesMessage::Submit))
         .size(12)
         .font(colors.font)
         .padding([4, 8])
@@ -170,7 +189,17 @@ fn list<'a>(
                 entry,
                 depth,
                 expanded,
-            } => entry_row(app, panel, colors, window, &entry, depth, expanded),
+            } => entry_row(
+                app,
+                panel,
+                colors,
+                window,
+                &entry,
+                Shape::Tree { depth, expanded },
+            ),
+            TreeRow::Hit { entry, place } => {
+                entry_row(app, panel, colors, window, &entry, Shape::Hit(&place))
+            }
             TreeRow::Note { depth, text: said } => {
                 let line = row![
                     guides(depth, colors),
@@ -203,18 +232,27 @@ fn guides<'a>(depth: usize, colors: &Colors) -> Row<'a, Message> {
     line.height(ROW_HEIGHT)
 }
 
+/// Where a row sits: in the tree, or as a search match with the folder it is in.
+enum Shape<'s> {
+    Tree { depth: usize, expanded: bool },
+    Hit(&'s str),
+}
+
 fn entry_row<'a>(
     app: &'a App,
     panel: &FilesPanel,
     colors: &Colors,
     window: window::Id,
     entry: &super::tree::Entry,
-    depth: usize,
-    expanded: bool,
+    shape: Shape<'_>,
 ) -> Element<'a, Message> {
     let on = move |message: FilesMessage| Message::Files(window, message);
-    let chevron: Element<'a, Message> = match entry.kind {
-        Kind::Dir => {
+    let (depth, expanded, place) = match shape {
+        Shape::Tree { depth, expanded } => (depth, expanded, None),
+        Shape::Hit(place) => (0, false, Some(perilune_safety::text::strip(place))),
+    };
+    let chevron: Element<'a, Message> = match (entry.kind, &place) {
+        (Kind::Dir, None) => {
             let name = if expanded {
                 "ui_chevron_down"
             } else {
@@ -222,7 +260,7 @@ fn entry_row<'a>(
             };
             icon(app, name)
         }
-        Kind::File => Space::new().width(ICON).into(),
+        _ => Space::new().width(ICON).into(),
     };
     let glyph = match entry.kind {
         Kind::Dir => app
@@ -235,10 +273,23 @@ fn entry_row<'a>(
         None => Space::new().width(ICON).into(),
     };
     let selected = panel.selection.contains(&entry.path);
-    let name_color = if entry.ignored && !selected {
-        colors.muted
-    } else {
-        colors.text
+    let change = panel.git.as_ref().and_then(|git| match entry.kind {
+        Kind::Dir => git.folder(&entry.path),
+        Kind::File => git.file(&entry.path),
+    });
+    let name_color = match change {
+        Some(change) => colors.change(change),
+        None if entry.ignored && !selected => colors.muted,
+        None => colors.text,
+    };
+    let badge: Element<'a, Message> = match (change, entry.kind) {
+        (Some(change), Kind::File) => text(change.letter().to_string())
+            .size(12)
+            .color(colors.change(change))
+            .font(colors.font)
+            .into(),
+        (Some(change), Kind::Dir) => text("●").size(8).color(colors.change(change)).into(),
+        (None, _) => Space::new().into(),
     };
     let mut name = perilune_safety::text::strip(&entry.name);
     if entry.link {
@@ -254,8 +305,16 @@ fn entry_row<'a>(
             .size(13)
             .color(name_color)
             .font(colors.font)
+            .wrapping(text::Wrapping::None),
+        Space::new().width(6),
+        text(place.unwrap_or_default())
+            .size(11)
+            .color(colors.muted)
+            .font(colors.font)
             .wrapping(text::Wrapping::None)
             .width(Fill),
+        badge,
+        Space::new().width(4),
     ]
     .align_y(iced::Center);
     let hovered = panel.hovered.as_deref() == Some(entry.path.as_path());

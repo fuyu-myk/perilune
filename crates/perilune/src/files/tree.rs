@@ -153,6 +153,8 @@ pub enum Row {
     /// Something said in place of a folder's contents: still reading, unreadable, or how
     /// many more there are.
     Note { depth: usize, text: String },
+    /// A search match, with the folder it is in relative to the root.
+    Hit { entry: Entry, place: String },
 }
 
 #[derive(Debug, Default)]
@@ -212,10 +214,35 @@ impl Tree {
         self.listings.keys().cloned().collect()
     }
 
-    pub fn toggle(&mut self, dir: &Path) {
-        if !self.expanded.remove(dir) {
-            self.expanded.insert(dir.to_path_buf());
+    /// Opens or closes a folder. One opened again is read again, since it was not
+    /// watched while closed.
+    pub fn toggle(&mut self, dir: &Path) -> Vec<PathBuf> {
+        if self.expanded.remove(dir) {
+            return Vec::new();
         }
+        self.expanded.insert(dir.to_path_buf());
+        let mut wanted = self.stale(&[dir.to_path_buf()]);
+        wanted.extend(self.take_wanted());
+        wanted
+    }
+
+    /// The folders on screen: the root and every open folder inside it.
+    pub fn shown_dirs(&self) -> Vec<PathBuf> {
+        let mut shown = Vec::new();
+        let mut stack = vec![self.root.clone()];
+        while let Some(dir) = stack.pop() {
+            if let Some(Ok(listing)) = self.listings.get(&dir) {
+                stack.extend(
+                    listing
+                        .entries
+                        .iter()
+                        .filter(|entry| self.expanded.contains(&entry.path))
+                        .map(|entry| entry.path.clone()),
+                );
+            }
+            shown.push(dir);
+        }
+        shown
     }
 
     pub fn collapse_all(&mut self) {

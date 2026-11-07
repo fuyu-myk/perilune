@@ -191,6 +191,7 @@ impl App {
                 self.notice = Some(format!("Kept the previous settings: {err}").into())
             }
             AppEvent::Menu(id) => return self.on_menu(&id),
+            AppEvent::FilesChanged(paths) => return self.files_changed(&paths),
         }
         Task::none()
     }
@@ -298,6 +299,16 @@ impl App {
                     state.size = size;
                 }
                 return crate::glass::measure_titlebar(window);
+            }
+            // Files dragged in from Finder are typed at the focused pane's prompt.
+            window::Event::FileDropped(path) => {
+                if let Some(pane) = self
+                    .windows
+                    .get(&window)
+                    .and_then(crate::workspace::WindowState::focused_pane)
+                {
+                    return self.insert_paths(pane, &[path]);
+                }
             }
             window::Event::Rescaled(scale) => {
                 if let Some(state) = self.windows.get_mut(&window) {

@@ -7,6 +7,7 @@ fn names(rows: &[Row]) -> Vec<String> {
         .map(|row| match row {
             Row::Entry { entry, depth, .. } => format!("{}{}", "  ".repeat(*depth), entry.name),
             Row::Note { depth, text } => format!("{}({text})", "  ".repeat(*depth)),
+            Row::Hit { entry, place } => format!("{place}/{}", entry.name),
         })
         .collect()
 }
@@ -44,18 +45,25 @@ fn folders_come_first_and_open_ones_show_their_contents() {
     assert_eq!(names(&tree.rows()), ["(Reading…)"]);
     read_all(&mut tree);
     assert_eq!(names(&tree.rows()), ["docs", "src", "a.txt"]);
-    tree.toggle(&root.path().join("src"));
+    let wanted = tree.toggle(&root.path().join("src"));
+    assert_eq!(wanted, [root.path().join("src")]);
     assert_eq!(
         names(&tree.rows()),
         ["docs", "src", "  (Reading…)", "a.txt"]
     );
-    read_all(&mut tree);
+    for dir in wanted {
+        let listing = list(&dir);
+        tree.listed(dir, listing);
+    }
     assert_eq!(
         names(&tree.rows()),
         ["docs", "src", "  inner", "  main.rs", "a.txt"]
     );
+    assert_eq!(tree.shown_dirs().len(), 2, "the root and src");
     tree.collapse_all();
     assert_eq!(names(&tree.rows()), ["docs", "src", "a.txt"]);
+    let again = tree.toggle(&root.path().join("src"));
+    assert_eq!(again, [root.path().join("src")], "read again on opening");
 }
 
 #[test]

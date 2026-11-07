@@ -105,6 +105,7 @@ pub struct App {
     pub file_names: crate::files::icons::Associations,
     /// The window whose files sidebar opened the context menu now showing.
     pub files_menu_window: Option<window::Id>,
+    pub files_watcher: Option<crate::files::watch::Watcher>,
     _watcher: Option<ConfigWatcher>,
 }
 
@@ -166,6 +167,7 @@ pub fn boot() -> (App, Task<Message>) {
         file_icons,
         file_names: crate::files::icons::Associations::load(),
         files_menu_window: None,
+        files_watcher: None,
         _watcher: watcher
             .map_err(|err| eprintln!("perilune: config changes will need a restart: {err}"))
             .ok(),
@@ -306,8 +308,11 @@ impl App {
     pub fn update(&mut self, message: Message) -> Task<Message> {
         let task = self.dispatch(message);
         // An open files sidebar follows its window's focused pane wherever that moved.
-        if self.windows.values().any(|state| state.files.is_some()) {
-            return Task::batch([task, self.follow_files()]);
+        if self.windows.values().any(|state| state.files.is_some()) || self.files_watcher.is_some()
+        {
+            let follow = self.follow_files();
+            self.watch_files();
+            return Task::batch([task, follow]);
         }
         task
     }

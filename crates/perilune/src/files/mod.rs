@@ -3,20 +3,24 @@
 //! a folder changes the shell's directory, and paths go to the prompt or the clipboard.
 
 pub mod actions;
+pub mod git;
 pub mod icons;
+pub mod search;
 pub mod select;
 pub mod tree;
 pub mod view;
+pub mod watch;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use iced::{Point, Task, window};
 
 use crate::app::{App, Message};
 use crate::workspace::WindowState;
 use select::{Click, Selection};
-use tree::{Listing, Row, Tree};
+use tree::{Entry, Listing, Row, Tree};
 
 pub const WIDTH: f32 = 260.0;
 pub const SEARCH_ID: &str = "perilune-files-search";
@@ -52,6 +56,14 @@ pub struct FilesPanel {
     /// The row under the pointer.
     pub hovered: Option<PathBuf>,
     press: Option<Press>,
+    /// Badges for the repository around the root, when it is one you trust.
+    pub git: Option<git::GitView>,
+    git_busy: bool,
+    git_again: bool,
+    /// Everything under the root, read for the search, and the matches for the query.
+    index: Option<(PathBuf, Arc<Vec<search::Candidate>>)>,
+    indexing: bool,
+    hits: Vec<usize>,
     /// Open folders of each root shown before, restored on coming back to it.
     remembered: HashMap<PathBuf, HashSet<PathBuf>>,
 }
@@ -59,6 +71,9 @@ pub struct FilesPanel {
 #[derive(Debug, Clone)]
 pub enum FilesMessage {
     Listed(PathBuf, Result<Listing, String>),
+    Git(PathBuf, Option<git::GitView>),
+    Indexed(PathBuf, Vec<search::Candidate>),
+    Submit,
     Press(PathBuf),
     Enter(PathBuf),
     Exit(PathBuf),
@@ -82,6 +97,12 @@ impl FilesPanel {
             query: String::new(),
             hovered: None,
             press: None,
+            git: None,
+            git_busy: false,
+            git_again: false,
+            index: None,
+            indexing: false,
+            hits: Vec::new(),
             remembered: HashMap::new(),
         }
     }
@@ -91,27 +112,82 @@ impl FilesPanel {
         self.rows()
             .into_iter()
             .filter_map(|row| match row {
-                Row::Entry { entry, .. } => Some(entry.path),
+                Row::Entry { entry, .. } | Row::Hit { entry, .. } => Some(entry.path),
                 Row::Note { .. } => None,
             })
             .collect()
     }
 
     pub fn rows(&self) -> Vec<Row> {
-        match self.place {
+        match &self.place {
+            Place::Folder(root) if self.searching() => self.search_rows(root),
             Place::Folder(_) => self.tree.rows(),
             _ => Vec::new(),
         }
+    }
+
+    pub fn searching(&self) -> bool {
+        !self.query.trim().is_empty()
+    }
+
+    fn search_rows(&self, root: &Path) -> Vec<Row> {
+        let note = |text: &str| {
+            vec![Row::Note {
+                depth: 0,
+                text: text.to_owned(),
+            }]
+        };
+        let Some((_, candidates)) = self.index.as_ref().filter(|(at, _)| at == root) else {
+            return note("Searching…");
+        };
+        if self.hits.is_empty() {
+            return note("No matches.");
+        }
+        self.hits
+            .iter()
+            .filter_map(|at| candidates.get(*at))
+            .map(|candidate| {
+                let relative = Path::new(&candidate.relative);
+                let name = relative
+                    .file_name()
+                    .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+                Row::Hit {
+                    entry: Entry {
+                        name,
+                        path: root.join(relative),
+                        kind: candidate.kind,
+                        link: false,
+                        ignored: false,
+                    },
+                    place: relative
+                        .parent()
+                        .map_or_else(String::new, |parent| parent.display().to_string()),
+                }
+            })
+            .collect()
+    }
+
+    /// Matches the query against the index, when it is of the root shown.
+    fn rematch(&mut self) {
+        self.hits = match (&self.index, self.root()) {
+            (Some((at, candidates)), Some(root)) if at == root && self.searching() => {
+                search::hits(candidates, self.query.trim())
+            }
+            _ => Vec::new(),
+        };
+        let order = self.order();
+        self.selection.retain(&order);
     }
 
     pub fn is_dragging(&self) -> bool {
         self.press.is_some()
     }
 
-    /// Shows `place`, keeping the open folders of the root it leaves for later.
-    fn show(&mut self, place: Place) {
+    /// Shows `place`, keeping the open folders of the root it leaves for later; true
+    /// when the place changed.
+    fn show(&mut self, place: Place) -> bool {
         if place == self.place {
-            return;
+            return false;
         }
         if let Place::Folder(old) = &self.place {
             self.remembered
@@ -126,7 +202,29 @@ impl FilesPanel {
         };
         self.selection.clear();
         self.press = None;
+        self.git = None;
+        self.git_again = false;
+        self.index = None;
+        self.hits.clear();
+        self.query.clear();
         self.place = place;
+        true
+    }
+
+    fn root(&self) -> Option<&Path> {
+        match &self.place {
+            Place::Folder(root) => Some(root),
+            _ => None,
+        }
+    }
+
+    /// Whether a change at `path` could alter what the sidebar shows or its badges.
+    fn concerns(&self, path: &Path) -> bool {
+        self.root().is_some_and(|root| path.starts_with(root))
+            || self
+                .git
+                .as_ref()
+                .is_some_and(|git| path.starts_with(&git.top))
     }
 }
 
@@ -137,7 +235,7 @@ fn off_thread<T: Send + 'static>(
     let (sender, receiver) = tokio::sync::oneshot::channel();
     std::thread::spawn(move || {
         // The receiver is gone only if the app stopped waiting, which needs no answer.
-        if sender.send(work()).is_err() {}
+        sender.send(work()).unwrap_or_default();
     });
     async move { receiver.await.ok() }
 }
@@ -208,10 +306,13 @@ impl App {
         let mut tasks = Vec::new();
         for (window, place) in windows {
             if let Some(panel) = self.files_panel_mut(window) {
-                panel.show(place);
+                let moved = panel.show(place);
                 let wanted = panel.tree.take_wanted();
                 if !wanted.is_empty() {
                     tasks.push(read(window, wanted));
+                }
+                if moved {
+                    tasks.push(self.request_git(window));
                 }
             }
         }
@@ -229,6 +330,15 @@ impl App {
                     panel.tree.listed(dir, listing);
                     let order = panel.order();
                     panel.selection.retain(&order);
+                }
+            }
+            FilesMessage::Git(root, view) => {
+                if panel.root() == Some(root.as_path()) {
+                    panel.git = view;
+                    panel.git_busy = false;
+                    if std::mem::take(&mut panel.git_again) {
+                        return self.request_git(window);
+                    }
                 }
             }
             FilesMessage::Press(path) => {
@@ -287,6 +397,34 @@ impl App {
             FilesMessage::Query(query) => {
                 panel.focused = true;
                 panel.query = query;
+                if !panel.searching() {
+                    // A new search reads the tree afresh.
+                    panel.index = None;
+                }
+                panel.rematch();
+                return self.request_index(window);
+            }
+            FilesMessage::Indexed(root, candidates) => {
+                panel.indexing = false;
+                if panel.root() == Some(root.as_path()) {
+                    panel.index = Some((root, Arc::new(candidates)));
+                    panel.rematch();
+                }
+            }
+            FilesMessage::Submit => {
+                let order = panel.order();
+                let Some(first) = panel
+                    .selection
+                    .cursor
+                    .clone()
+                    .or_else(|| order.first().cloned())
+                else {
+                    return Task::none();
+                };
+                panel.selection.click(&first, Click::Only, &order);
+                if first.is_dir() {
+                    return self.change_directory(window, &first);
+                }
             }
             FilesMessage::Focus => panel.focused = true,
             FilesMessage::CollapseAll => {
@@ -318,11 +456,10 @@ impl App {
             let paths = panel.selection.in_order(&order);
             return self.drop_paths(window, press.cursor, &paths);
         }
-        if !press.moved && press.click == Click::Only && press.path.is_dir() {
-            panel.tree.toggle(&press.path);
+        if !press.moved && press.click == Click::Only && !panel.searching() && press.path.is_dir() {
+            let wanted = panel.tree.toggle(&press.path);
             let order = panel.order();
             panel.selection.retain(&order);
-            let wanted = panel.tree.take_wanted();
             return read(window, wanted);
         }
         Task::none()
@@ -350,8 +487,7 @@ impl App {
                     return Task::none();
                 };
                 if cursor.is_dir() && panel.tree.expanded.contains(&cursor) != open {
-                    panel.tree.toggle(&cursor);
-                    let wanted = panel.tree.take_wanted();
+                    let wanted = panel.tree.toggle(&cursor);
                     return read(window, wanted);
                 }
                 if !open
@@ -396,16 +532,103 @@ impl App {
         }
     }
 
-    /// Reads again the folders under `dirs` that a sidebar shows.
+    /// Watches the folders every sidebar shows, and nothing once none is open.
+    pub fn watch_files(&mut self) {
+        let dirs: HashSet<PathBuf> = self
+            .windows
+            .values()
+            .filter_map(|state| state.files.as_ref())
+            .filter(|panel| matches!(panel.place, Place::Folder(_)))
+            .flat_map(|panel| {
+                let git = panel.git.as_ref().map(|git| git.top.join(".git"));
+                panel.tree.shown_dirs().into_iter().chain(git)
+            })
+            .collect();
+        if dirs.is_empty() {
+            self.files_watcher = None;
+            return;
+        }
+        if self.files_watcher.is_none() {
+            match watch::Watcher::spawn() {
+                Ok(watcher) => self.files_watcher = Some(watcher),
+                Err(err) => {
+                    eprintln!("perilune: the files sidebar will not see changes: {err}");
+                    return;
+                }
+            }
+        }
+        if let Some(watcher) = self.files_watcher.as_mut() {
+            watcher.watch_only(dirs);
+        }
+    }
+
+    /// Reads the tree for the search when one is under way and nothing has been read.
+    fn request_index(&mut self, window: window::Id) -> Task<Message> {
+        let Some(panel) = self.files_panel_mut(window) else {
+            return Task::none();
+        };
+        let Some(root) = panel.root().map(Path::to_path_buf) else {
+            return Task::none();
+        };
+        if !panel.searching()
+            || panel.indexing
+            || panel.index.as_ref().is_some_and(|(at, _)| *at == root)
+        {
+            return Task::none();
+        }
+        panel.indexing = true;
+        let walked = root.clone();
+        Task::perform(
+            off_thread(move || search::index(&walked)),
+            move |candidates| {
+                Message::Files(
+                    window,
+                    FilesMessage::Indexed(root.clone(), candidates.unwrap_or_default()),
+                )
+            },
+        )
+    }
+
+    /// Asks git for the badges of `window`'s sidebar, once at a time; a request while
+    /// one runs is answered by running again after it.
+    fn request_git(&mut self, window: window::Id) -> Task<Message> {
+        let (paths, trust) = (self.paths.clone(), self.config.trust.clone());
+        let Some(panel) = self.files_panel_mut(window) else {
+            return Task::none();
+        };
+        let Some(root) = panel.root().map(Path::to_path_buf) else {
+            return Task::none();
+        };
+        if panel.git_busy {
+            panel.git_again = true;
+            return Task::none();
+        }
+        panel.git_busy = true;
+        let asked = root.clone();
+        Task::perform(
+            off_thread(move || git::status(&paths, &trust, &asked)),
+            move |view| Message::Files(window, FilesMessage::Git(root.clone(), view.flatten())),
+        )
+    }
+
+    /// Reads again the folders under `dirs` that a sidebar shows, and its badges.
     pub fn files_changed(&mut self, dirs: &[PathBuf]) -> Task<Message> {
         let windows: Vec<window::Id> = self.windows.keys().copied().collect();
         let mut tasks = Vec::new();
         for window in windows {
-            if let Some(panel) = self.files_panel_mut(window) {
-                let stale = panel.tree.stale(dirs);
-                if !stale.is_empty() {
-                    tasks.push(read(window, stale));
+            let Some(panel) = self.files_panel_mut(window) else {
+                continue;
+            };
+            let stale = panel.tree.stale(dirs);
+            if !stale.is_empty() {
+                tasks.push(read(window, stale));
+            }
+            if dirs.iter().any(|dir| panel.concerns(dir)) {
+                if panel.searching() {
+                    panel.index = None;
+                    tasks.push(self.request_index(window));
                 }
+                tasks.push(self.request_git(window));
             }
         }
         Task::batch(tasks)
