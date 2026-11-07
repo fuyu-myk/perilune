@@ -29,6 +29,7 @@ use perilune_prompt::Head;
 use perilune_proto::{AgentRun, AgentStatus, SessionId, SessionInfo};
 
 use conversation::Conversation;
+pub(crate) use wrap::{wrap as wrap_text, wrap_fit};
 
 pub struct InSession {
     pub session: SessionInfo,

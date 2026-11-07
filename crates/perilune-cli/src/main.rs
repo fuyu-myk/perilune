@@ -9,6 +9,7 @@ mod doctor;
 mod fetch;
 mod history;
 mod import;
+mod log;
 mod pick;
 mod plugin_cmd;
 mod project_env;
@@ -84,6 +85,18 @@ enum Command {
         /// Print the list instead of opening it.
         #[arg(long)]
         list: bool,
+    },
+    /// The history of the repository here as a graph: expand a commit to its files, open a
+    /// file's change side by side, and check out, branch, cherry-pick or revert.
+    Log {
+        /// A folder in the repository; the current one by default.
+        path: Option<std::path::PathBuf>,
+        /// Print the history instead of opening it.
+        #[arg(long)]
+        print: bool,
+        /// How many commits to print.
+        #[arg(short = 'n', long, default_value_t = 40)]
+        count: usize,
     },
     /// Render the shell prompt (used by the shell plugin).
     #[command(hide = true)]
@@ -193,6 +206,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Prune => sessions::prune(&paths),
         Command::LastOutput { target } => sessions::last_output(&paths, target.as_deref()),
         Command::Agents { list } => agents::run(&paths, list),
+        Command::Log { path, print, count } => log::run(path, print, count),
         Command::Prompt(args) => prompt::run(&paths, args),
         Command::Pick(source) => pick::run(&paths, source),
         Command::Dir(command) => dirs::run(&paths, command),
