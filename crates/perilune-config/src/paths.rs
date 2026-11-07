@@ -121,6 +121,11 @@ impl Paths {
         self.data_dir.join("shell")
     }
 
+    /// Where the app leaves a folder for a shell to change into, by the shell's process id.
+    pub fn cd_requests_dir(&self) -> PathBuf {
+        self.run_dir.join("cd")
+    }
+
     /// The sessions directory, created or verified as private before use.
     pub fn private_run_dir(&self) -> Result<&Path, PathError> {
         self.check_socket_length()?;

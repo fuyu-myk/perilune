@@ -179,6 +179,19 @@ for mode in default insert
     bind -M $mode ctrl-j __perilune_execute
 end
 
+# The files sidebar asks for a cd with Ctrl-Alt-Shift-F12, which no keyboard sends by
+# accident. The folder waits in a private file; the typed line is left as it was.
+function __perilune_cd
+    set -l dir (command $__perilune_peri files take-cd $fish_pid 2>/dev/null)
+    and test -n "$dir"
+    and cd -- $dir
+    commandline -f repaint
+end
+
+for mode in default insert
+    bind -M $mode ctrl-alt-shift-f12 __perilune_cd
+end
+
 # Tab takes the grey suggestion when one is showing and completes otherwise; Shift-Tab
 # still lists completions. Bound by `peri init fish` unless turned off.
 function __perilune_tab

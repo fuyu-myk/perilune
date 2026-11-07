@@ -198,6 +198,23 @@ bindkey '^R' __perilune_history_widget
 bindkey '^T' __perilune_files_widget
 bindkey '\ec' __perilune_dirs_widget
 
+# The files sidebar asks for a cd with Ctrl-Alt-Shift-F12, which no keyboard sends by
+# accident. The folder waits in a private file; the typed line is left as it was.
+__perilune_cd_widget() {
+    local dir
+    dir="$("$__perilune_peri" files take-cd $$ 2>/dev/null)" || return 0
+    [[ -n "$dir" ]] || return 0
+    builtin cd -- "$dir" || return 0
+    print -n "\e]7;file://${HOST}$(__perilune_urlencode "$PWD")\e\\"
+    __perilune_render
+    zle reset-prompt
+}
+zle -N __perilune_cd_widget
+for __perilune_keymap in emacs viins vicmd; do
+    bindkey -M $__perilune_keymap '\e[24;8~' __perilune_cd_widget
+done
+unset __perilune_keymap
+
 # Completions need compdef, which exists only once .zshrc has run compinit.
 __perilune_completions() {
     add-zsh-hook -d precmd __perilune_completions

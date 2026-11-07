@@ -95,14 +95,15 @@ pub fn window_view(app: &App, window: window::Id) -> Element<'_, Message> {
         layout = layout.push(crate::search::bar(app, window, search));
     }
     let body = container(body).width(Fill).height(Fill);
-    layout = if state.agents_sidebar {
-        layout.push(iced::widget::row![
-            body,
-            crate::agents_sidebar::view(app, window)
-        ])
-    } else {
-        layout.push(body)
-    };
+    let mut middle = Row::new();
+    if let Some(files) = &state.files {
+        middle = middle.push(crate::files::view::view(app, window, files));
+    }
+    middle = middle.push(body);
+    if state.agents_sidebar {
+        middle = middle.push(crate::agents_sidebar::view(app, window));
+    }
+    layout = layout.push(middle);
     if tabs_below {
         layout = layout.push(bar_background(app, tab_bar(app, window, state)));
     }
@@ -463,6 +464,32 @@ fn overlay_view<'a>(
             cancel: "Keep it",
             hint: "Return ends it · Esc keeps it",
         },
+        Overlay::Trash { paths } => {
+            let mut names: Vec<String> = paths
+                .iter()
+                .take(PREVIEW_LINES)
+                .map(|path| reveal_line(&path.display().to_string()))
+                .collect();
+            if paths.len() > PREVIEW_LINES {
+                names.push("…".to_owned());
+            }
+            let title = match paths.as_slice() {
+                [one] => format!(
+                    "Move {} to the trash?",
+                    reveal_line(&one.file_name().unwrap_or_default().to_string_lossy())
+                ),
+                many => format!("Move {} items to the trash?", many.len()),
+            };
+            Dialog {
+                title,
+                detail: "You can put them back from the Trash in Finder.".to_owned(),
+                preview: Some(names.join("\n")),
+                confirm: "Move to Trash",
+                tone: Tone::Danger,
+                cancel: "Keep",
+                hint: "Return moves them · Esc keeps them",
+            }
+        }
         Overlay::Palette(state) => {
             return crate::dialog::scrim(window, crate::palette::view(app, window, state));
         }

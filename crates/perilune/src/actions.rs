@@ -156,6 +156,7 @@ impl App {
             History => return self.toggle_floating(window, "log"),
             Hints => return self.open_hints(window),
             AgentsSidebar => return self.toggle_agents_sidebar(window),
+            FilesSidebar => return self.toggle_files(window),
             Palette | Sessions => {
                 let mode = if action == Palette {
                     PaletteMode::Commands

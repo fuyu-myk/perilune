@@ -9,6 +9,7 @@ mod colors;
 mod dialog;
 mod dividers;
 mod events;
+mod files;
 mod glass;
 mod grid;
 mod hints;

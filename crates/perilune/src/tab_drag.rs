@@ -149,7 +149,36 @@ impl App {
         })
     }
 
-    fn body_bounds(&self, state: &WindowState) -> Rectangle {
+    /// The pane under `cursor` in the active tab of `window`.
+    pub fn pane_at(&self, window: window::Id, cursor: Point) -> Option<PaneId> {
+        let state = self.windows.get(&window)?;
+        let tab = state.active_tab()?;
+        let body = self.body_bounds(state);
+        if !body.contains(cursor) {
+            return None;
+        }
+        let regions = match tab.grid.maximized() {
+            Some(pane) => [(pane, Rectangle::with_size(body.size()))].into(),
+            None => tab.grid.layout().pane_regions(
+                crate::dividers::SPACING,
+                crate::dividers::MIN_PANE_SIZE,
+                body.size(),
+            ),
+        };
+        regions
+            .into_iter()
+            .find(|(_, region)| {
+                Rectangle {
+                    x: region.x + body.x,
+                    y: region.y + body.y,
+                    ..*region
+                }
+                .contains(cursor)
+            })
+            .and_then(|(handle, _)| tab.grid.get(handle).copied())
+    }
+
+    pub fn body_bounds(&self, state: &WindowState) -> Rectangle {
         let (top_bar, bottom_bar) = crate::chrome::tab_bars(self, state);
         let bar = |shown: bool| {
             if shown {
@@ -159,15 +188,11 @@ impl App {
             }
         };
         let top = state.titlebar + bar(top_bar);
-        let sidebar = if state.agents_sidebar {
-            crate::agents_sidebar::WIDTH
-        } else {
-            0.0
-        };
+        let (left, right) = state.sidebar_widths();
         Rectangle {
-            x: 0.0,
+            x: left,
             y: top,
-            width: (state.size.width - sidebar).max(0.0),
+            width: (state.size.width - left - right).max(0.0),
             height: (state.size.height - top - bar(bottom_bar)).max(0.0),
         }
     }

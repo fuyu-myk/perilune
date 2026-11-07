@@ -35,6 +35,16 @@ pub fn titlebar_height(window: &impl HasWindowHandle) -> Result<f64, WindowError
     platform::titlebar_height(window)
 }
 
+/// Pops `menu` up at the pointer over the window, returning once it closes. A choice
+/// arrives through muda's menu events like any other.
+#[cfg(target_os = "macos")]
+pub fn show_context_menu(
+    window: &impl HasWindowHandle,
+    menu: &dyn muda::ContextMenu,
+) -> Result<(), WindowError> {
+    platform::show_context_menu(window, menu)
+}
+
 #[cfg(target_os = "macos")]
 #[allow(unsafe_code)]
 mod platform {
@@ -146,6 +156,18 @@ mod platform {
             let window = window_of(view)?;
             Ok(window.frame().size.height - window.contentLayoutRect().size.height)
         })?
+    }
+
+    pub fn show_context_menu(
+        window: &impl HasWindowHandle,
+        menu: &dyn muda::ContextMenu,
+    ) -> Result<(), WindowError> {
+        with_view(window, |_, view| {
+            let view: *const NSView = view;
+            // SAFETY: `view` is the window's live content view, borrowed from its handle
+            // on the main thread for the length of this call, as muda requires.
+            unsafe { menu.show_context_menu_for_nsview(view.cast(), None) };
+        })
     }
 }
 

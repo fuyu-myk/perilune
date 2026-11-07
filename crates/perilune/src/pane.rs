@@ -90,12 +90,16 @@ pub struct Pane {
     pub state: PaneState,
     pub title: Option<String>,
     pub cwd: Option<String>,
+    /// The machine `cwd` is on, when the shell reported one other than this.
+    pub remote: Option<String>,
     pub size: WinSize,
     pub clipboard: ClipboardPermission,
     pub scroll_remainder: f32,
     pub selection_anchor: Option<SelectionAnchor>,
     pub new_session: bool,
     released: Arc<AtomicBool>,
+    /// A command is running: the shell marked one started and no prompt since.
+    running: Arc<AtomicBool>,
     reported_size: Arc<Mutex<WinSize>>,
 }
 
@@ -121,7 +125,9 @@ impl Pane {
         let released = Arc::new(AtomicBool::new(false));
         let new_session = matches!(origin, Origin::New(_));
         let reported_size = Arc::new(Mutex::new(size));
+        let running = Arc::new(AtomicBool::new(false));
         let reader = Reader {
+            running: Arc::clone(&running),
             id,
             screen: Arc::clone(&screen),
             marks: Arc::clone(&marks),
@@ -145,6 +151,8 @@ impl Pane {
             state: PaneState::Connecting,
             title: None,
             cwd: None,
+            remote: None,
+            running,
             size,
             clipboard: ClipboardPermission::Ask,
             scroll_remainder: 0.0,
@@ -168,6 +176,11 @@ impl Pane {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         marks.jump(screen.term_mut(), earlier);
+    }
+
+    /// Whether a command the shell started is still running.
+    pub fn is_running(&self) -> bool {
+        self.running.load(Ordering::Acquire)
     }
 
     pub fn send(&self, bytes: &[u8]) {
@@ -244,6 +257,7 @@ struct Reader {
     size: Arc<Mutex<WinSize>>,
     released: Arc<AtomicBool>,
     sync_timer: Arc<AtomicBool>,
+    running: Arc<AtomicBool>,
 }
 
 struct Attached {
@@ -369,8 +383,15 @@ impl Reader {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         screen.feed(bytes, |term, _, marker| match marker {
-            Some(Marker::WorkingDirectory { path, .. }) => cwd = Some(path.clone()),
-            Some(Marker::PromptStart) => marks.prompt_started(term),
+            Some(Marker::WorkingDirectory { host, path }) => {
+                cwd = Some((host.clone(), path.clone()))
+            }
+            Some(Marker::PromptStart) => {
+                self.running.store(false, Ordering::Release);
+                marks.prompt_started(term);
+            }
+            Some(Marker::CommandStart { .. }) => self.running.store(true, Ordering::Release),
+            Some(Marker::CommandEnd { .. }) => self.running.store(false, Ordering::Release),
             Some(Marker::InputStart) => marks.input_started(term),
             Some(Marker::OpenSession(id)) => opens.extend(id.parse::<SessionId>().ok()),
             Some(Marker::AgentsPanel) => agents_panel = true,
@@ -401,10 +422,11 @@ impl Reader {
                 }
             });
         }
-        if let Some(path) = cwd {
+        if let Some((host, path)) = cwd {
             events::send(AppEvent::WorkingDirectory {
                 pane: self.id,
                 path,
+                remote: (!perilune_pty::is_local_host(&host)).then_some(host),
             });
         }
     }

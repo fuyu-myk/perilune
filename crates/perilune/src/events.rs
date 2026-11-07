@@ -31,6 +31,8 @@ pub enum AppEvent {
     WorkingDirectory {
         pane: PaneId,
         path: String,
+        /// The machine the shell reported, when it is not this one.
+        remote: Option<String>,
     },
     ClipboardWrite {
         pane: PaneId,

@@ -64,6 +64,7 @@ pub enum Message {
     AgentStatuses(crate::agents::Statuses),
     OpenAgent(window::Id, SessionId),
     CloseFloating(window::Id),
+    Files(window::Id, crate::files::FilesMessage),
 }
 
 pub struct App {
@@ -98,6 +99,12 @@ pub struct App {
     pub agents: crate::agents::AgentsState,
     pub last_focused: Option<window::Id>,
     pub tab_drag: Option<crate::tab_drag::TabDrag>,
+    /// The modifier keys held, for clicks that select in the files sidebar.
+    pub modifiers: keyboard::Modifiers,
+    pub file_icons: crate::files::icons::Icons,
+    pub file_names: crate::files::icons::Associations,
+    /// The window whose files sidebar opened the context menu now showing.
+    pub files_menu_window: Option<window::Id>,
     _watcher: Option<ConfigWatcher>,
 }
 
@@ -125,6 +132,7 @@ pub fn boot() -> (App, Task<Message>) {
         .theme_for(Variant::Dark, &paths)
         .unwrap_or_else(|_| Theme::default_dark());
     let palette = RenderPalette::from_theme(&theme);
+    let file_icons = crate::files::icons::Icons::new(&palette);
     let mut app = App {
         font: font_spec(&config, 0.0),
         widget_font: perilune_render::widget_font(&config.app.font_family),
@@ -154,6 +162,10 @@ pub fn boot() -> (App, Task<Message>) {
         menu: None,
         last_focused: None,
         tab_drag: None,
+        modifiers: keyboard::Modifiers::default(),
+        file_icons,
+        file_names: crate::files::icons::Associations::load(),
+        files_menu_window: None,
         _watcher: watcher
             .map_err(|err| eprintln!("perilune: config changes will need a restart: {err}"))
             .ok(),
@@ -267,6 +279,15 @@ impl App {
         if self.tab_drag.is_some() {
             subscriptions.push(event::listen_with(crate::tab_drag::moves));
         }
+        let dragging_rows = self.windows.values().any(|state| {
+            state
+                .files
+                .as_ref()
+                .is_some_and(crate::files::FilesPanel::is_dragging)
+        });
+        if dragging_rows {
+            subscriptions.push(event::listen_with(crate::files::view::drag_events));
+        }
         if self.config.app.cursor.blink && self.windows.values().any(|window| window.focused) {
             subscriptions.push(time::every(BLINK_INTERVAL).map(|_| Message::Blink));
         }
@@ -283,6 +304,15 @@ impl App {
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        let task = self.dispatch(message);
+        // An open files sidebar follows its window's focused pane wherever that moved.
+        if self.windows.values().any(|state| state.files.is_some()) {
+            return Task::batch([task, self.follow_files()]);
+        }
+        task
+    }
+
+    fn dispatch(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::Event(event) => self.on_event(event),
             Message::Keyboard(window, event) => self.on_keyboard(window, event),
@@ -330,6 +360,7 @@ impl App {
                 {
                     tab.focus = handle;
                 }
+                self.unfocus_files(window);
                 Task::none()
             }
             Message::PaneResized(window, event) => {
@@ -439,6 +470,7 @@ impl App {
                 self.close_floating(window);
                 Task::none()
             }
+            Message::Files(window, message) => self.on_files(window, message),
         }
     }
 
@@ -561,12 +593,8 @@ impl App {
         let state = self.windows.get(&window)?;
         let cell = state.cell;
         let padding = f32::from(self.config.app.padding) * 2.0;
-        let sidebar = if state.agents_sidebar {
-            crate::agents_sidebar::WIDTH
-        } else {
-            0.0
-        };
-        let columns = ((state.size.width - padding - sidebar) / cell.width)
+        let (left, right) = state.sidebar_widths();
+        let columns = ((state.size.width - padding - left - right) / cell.width)
             .floor()
             .max(2.0) as u16;
         let chrome = crate::chrome::TAB_BAR_HEIGHT + state.titlebar;
@@ -596,6 +624,7 @@ impl App {
         match self.config.theme_for(self.system_variant, &self.paths) {
             Ok(theme) => {
                 self.palette = RenderPalette::from_theme(&theme);
+                self.file_icons = crate::files::icons::Icons::new(&self.palette);
                 if let Ok(mut shared) = self.shared_palette.write() {
                     *shared = self.palette.clone();
                 }

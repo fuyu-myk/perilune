@@ -31,8 +31,10 @@ impl App {
         let saved = self.pending_restore.pop_front();
         let mut tabs = Vec::new();
         let mut active = 0;
+        let mut files_sidebar = false;
         if let Some(saved) = saved {
             active = saved.active;
+            files_sidebar = saved.files_sidebar;
             for node in saved.tabs {
                 let mut start = |seed: PaneSeed| self.pane_from_seed(window, seed);
                 if let Some(tab) = node.into_tab(&mut start) {
@@ -47,6 +49,9 @@ impl App {
         if let Some(state) = self.windows.get_mut(&window) {
             state.tabs = tabs;
             state.active = active.min(state.tabs.len() - 1);
+            if files_sidebar {
+                state.files = Some(crate::files::FilesPanel::new(false));
+            }
         }
         if self.pending_restore.is_empty() {
             Task::none()
@@ -152,9 +157,10 @@ impl App {
                     pane.title = title;
                 }
             }
-            AppEvent::WorkingDirectory { pane, path } => {
+            AppEvent::WorkingDirectory { pane, path, remote } => {
                 if let Some(pane) = self.panes.get_mut(&pane) {
                     pane.cwd = Some(path);
+                    pane.remote = remote;
                 }
             }
             AppEvent::ClipboardWrite { pane, text } => return self.on_clipboard_write(pane, text),
@@ -230,6 +236,9 @@ impl App {
 
     /// Menu items act on the terminal window last in front, even while settings has focus.
     fn on_menu(&mut self, id: &str) -> Task<Message> {
+        if let Some(op) = crate::files::actions::MenuOp::from_id(id) {
+            return self.on_files_menu(op);
+        }
         let Some(action) = crate::menu::action_for(id) else {
             return Task::none();
         };

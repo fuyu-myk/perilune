@@ -34,6 +34,7 @@ impl App {
                 location,
                 ..
             } => {
+                self.modifiers = modifiers;
                 if key == Key::Named(Named::Alt) {
                     self.track_option(location, true);
                     return Task::none();
@@ -52,6 +53,9 @@ impl App {
                 if self.overlays.contains_key(&window) {
                     return self.overlay_key(window, &key, modifiers.shift());
                 }
+                if self.files_focused(window) {
+                    return self.files_key(window, &key, text.as_deref());
+                }
                 self.type_key(window, &key, text.as_deref(), modifiers, repeat);
             }
             keyboard::Event::KeyReleased {
@@ -59,8 +63,11 @@ impl App {
                 location,
                 ..
             } => self.track_option(location, false),
-            keyboard::Event::ModifiersChanged(modifiers) if !modifiers.alt() => {
-                self.option_held = (false, false)
+            keyboard::Event::ModifiersChanged(modifiers) => {
+                self.modifiers = modifiers;
+                if !modifiers.alt() {
+                    self.option_held = (false, false);
+                }
             }
             _ => {}
         }
@@ -332,6 +339,9 @@ impl App {
                 && let Some(handle) = tab.handle_of(pane)
             {
                 tab.focus = handle;
+                if let Some(files) = state.files.as_mut() {
+                    files.focused = false;
+                }
             }
         }
     }

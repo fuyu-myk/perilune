@@ -357,7 +357,9 @@ impl Session {
                         });
                     }
                 }
-                Some(Marker::WorkingDirectory { host, path }) if is_local_host(host) => {
+                Some(Marker::WorkingDirectory { host, path })
+                    if perilune_pty::is_local_host(host) =>
+                {
                     *cwd = Some(path.clone());
                 }
                 Some(Marker::Notification { title, body }) => notes.push(match title {
@@ -699,14 +701,4 @@ fn exit_status(status: io::Result<std::process::ExitStatus>) -> ExitStatus {
             signal: None,
         },
     }
-}
-
-fn is_local_host(host: &str) -> bool {
-    if host.is_empty() || host == "localhost" {
-        return true;
-    }
-    rustix::system::uname()
-        .nodename()
-        .to_str()
-        .is_ok_and(|name| name.eq_ignore_ascii_case(host) || name.split('.').next() == Some(host))
 }

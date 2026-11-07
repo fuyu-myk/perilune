@@ -17,7 +17,7 @@ perilune-macos.workspace = true
 perilune-prompt.workspace = true
 perilune-fetch.workspace = true
 perilune-render = { path = "../perilune-render" }
-iced = { version = "0.14", features = ["wgpu", "tokio", "advanced"] }
+iced = { version = "0.14", features = ["wgpu", "tokio", "advanced", "svg"] }
 iced_wgpu = "0.14"
 tokio = { workspace = true, features = ["sync"] }
 serde.workspace = true
@@ -25,6 +25,11 @@ serde_json = "1"
 anyhow.workspace = true
 toml_edit = "0.25"
 nucleo-matcher = "0.3"
+ignore = "0.4"
+notify = "8"
+perilune-trust.workspace = true
+perilune-pty.workspace = true
+trash = "5"
 percent-encoding = "2.3"
 
 [target.'cfg(target_os = "macos")'.dependencies]

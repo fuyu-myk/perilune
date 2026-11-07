@@ -129,6 +129,8 @@ pub struct WindowState {
     /// Content extends under the macOS title bar, so this much stays clear at the top.
     pub titlebar: f32,
     pub agents_sidebar: bool,
+    /// The files sidebar down the left, when open.
+    pub files: Option<crate::files::FilesPanel>,
     /// `peri agents` floating over the window, which takes the keyboard while open.
     pub floating: Option<PaneId>,
 }
@@ -147,8 +149,24 @@ impl WindowState {
             cell: Size::new(8.0, 16.0),
             titlebar: DEFAULT_TITLEBAR,
             agents_sidebar: false,
+            files: None,
             floating: None,
         }
+    }
+
+    /// Widths of the sidebars open on the left (files) and right (agents).
+    pub fn sidebar_widths(&self) -> (f32, f32) {
+        let left = if self.files.is_some() {
+            crate::files::WIDTH
+        } else {
+            0.0
+        };
+        let right = if self.agents_sidebar {
+            crate::agents_sidebar::WIDTH
+        } else {
+            0.0
+        };
+        (left, right)
     }
 
     pub fn active_tab(&self) -> Option<&Tab> {

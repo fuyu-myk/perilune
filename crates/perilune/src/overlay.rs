@@ -29,6 +29,10 @@ pub enum Overlay {
     Search(SearchState),
     /// Labels over the links, paths and hashes on a pane's screen.
     Hints(crate::hints::HintsState),
+    /// Files chosen in the sidebar, to move to the trash once confirmed.
+    Trash {
+        paths: Vec<std::path::PathBuf>,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -65,6 +69,7 @@ impl App {
                 iced::clipboard::write(text)
             }
             Some(Overlay::ConfirmEnd { pane, .. }) => self.close_pane(pane, Closing::End),
+            Some(Overlay::Trash { paths }) => self.trash_paths(&paths),
             Some(Overlay::Palette(state)) => self.run_palette_choice(window, state),
             Some(other @ (Overlay::Search(_) | Overlay::Hints(_))) => {
                 self.overlays.insert(window, other);
