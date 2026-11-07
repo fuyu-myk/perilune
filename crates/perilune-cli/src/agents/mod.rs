@@ -1,8 +1,10 @@
 //! `peri agents`: the AI agents in your sessions, those that finished lately and those
 //! running elsewhere on the machine, with a live look at the selected one's screen.
 
+mod panel;
 mod preview;
 mod view;
+mod wrap;
 
 use std::collections::HashMap;
 use std::io::{self, IsTerminal, Write};
@@ -11,22 +13,23 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
-use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+use crossterm::event::{self, DisableMouseCapture, EnableMouseCapture};
 use perilune_client::{Board, Connection, ExternalAgent, SessionAgent};
 use perilune_config::{AgentsConfig, Config, Paths};
 use perilune_prompt::Head;
-use perilune_proto::{AgentRun, AgentStatus, SessionId, SessionInfo};
+use perilune_proto::{AgentRun, AgentState, AgentStatus, SessionId, SessionInfo};
 use ratatui::DefaultTerminal;
 use ratatui::layout::Rect;
 use ratatui::text::Line;
-use ratatui::widgets::TableState;
 
 use crate::sessions::current_session;
-use view::{Model, Preview};
+use panel::{Command, Panel};
+use view::{Hits, Model, Preview};
 
 const REFRESH: Duration = Duration::from_secs(1);
 const PEEK_EVERY: Duration = Duration::from_millis(500);
-const PAGE: usize = 10;
+/// Half a working agent's pulse.
+const PULSE: Duration = Duration::from_millis(600);
 
 pub struct InSession {
     pub session: SessionInfo,
@@ -76,12 +79,28 @@ pub fn run(paths: &Paths, list: bool) -> Result<ExitCode> {
         print_list(paths, &config)?;
         return Ok(ExitCode::SUCCESS);
     }
+    announce();
     let mut terminal = ratatui::init();
     let outcome = interact(&mut terminal, paths, &config);
     ratatui::restore();
     match outcome? {
         None => Ok(ExitCode::SUCCESS),
         Some(id) => crate::attach::attach_id(paths, id, false),
+    }
+}
+
+fn in_perilune() -> bool {
+    std::env::var("TERM_PROGRAM").is_ok_and(|program| program == "Perilune")
+}
+
+/// Tells Perilune the panel is up, so its agents sidebar, which shows the same, closes.
+fn announce() {
+    if !in_perilune() {
+        return;
+    }
+    let mut out = io::stdout();
+    if let Err(err) = write!(out, "\x1b]5379;agents\x1b\\").and_then(|()| out.flush()) {
+        eprintln!("peri: could not tell Perilune the agents panel opened: {err}");
     }
 }
 
@@ -192,85 +211,80 @@ fn print_list(paths: &Paths, config: &AgentsConfig) -> Result<()> {
     Ok(())
 }
 
-/// Runs the list until it is closed, or until an agent is chosen to attach to here.
+/// Mouse reporting for as long as the panel is up, turned off however it ends.
+struct MouseCapture;
+
+impl MouseCapture {
+    fn start() -> io::Result<Self> {
+        crossterm::execute!(io::stdout(), EnableMouseCapture)?;
+        Ok(Self)
+    }
+}
+
+impl Drop for MouseCapture {
+    fn drop(&mut self) {
+        if let Err(err) = crossterm::execute!(io::stdout(), DisableMouseCapture) {
+            eprintln!("peri: could not turn off mouse reporting: {err}");
+        }
+    }
+}
+
+/// Runs the panel until it is closed, or until an agent is chosen to attach to here.
 fn interact(
     terminal: &mut DefaultTerminal,
     paths: &Paths,
     config: &AgentsConfig,
 ) -> Result<Option<SessionId>> {
-    let mut sections = gather(paths, config);
+    let _mouse = MouseCapture::start()?;
+    let started = Instant::now();
+    let mut panel = Panel::new(gather(paths, config));
     let mut refreshed = Instant::now();
-    let mut selected = 0;
-    let mut chosen: Option<Key> = None;
-    let mut table = TableState::default();
-    let mut preview: Option<Preview> = None;
     let mut previewed: Option<(Key, Instant)> = None;
-    let mut status = String::from("Agents that need you are listed first.");
     loop {
         if refreshed.elapsed() >= REFRESH {
-            sections = gather(paths, config);
+            panel.replace(gather(paths, config));
             refreshed = Instant::now();
-            if let Some(index) = chosen
-                .as_ref()
-                .and_then(|key| entries(&sections).position(|entry| entry.key() == *key))
-            {
-                selected = index;
-            }
         }
-        let count = entries(&sections).count();
-        selected = selected.min(count.saturating_sub(1));
-        let entry = entries(&sections).nth(selected);
-        chosen = entry.map(Entry::key);
         let size = terminal.size()?;
         let height = view::preview_height(Rect::new(0, 0, size.width, size.height));
-        let stale = match (&previewed, &chosen) {
+        let stale = match (&previewed, panel.chosen()) {
             (Some((key, at)), Some(now)) => {
-                key != now || matches!(entry, Some(Entry::Session(_))) && at.elapsed() >= PEEK_EVERY
+                key != now
+                    || matches!(panel.entry(), Some(Entry::Session(_)))
+                        && at.elapsed() >= PEEK_EVERY
             }
             _ => true,
         };
         if stale {
-            preview = entry
+            panel.preview = panel
+                .entry()
                 .zip(height)
                 .map(|(entry, height)| preview_of(paths, entry, height));
-            previewed = chosen.clone().map(|key| (key, Instant::now()));
+            previewed = panel.chosen().cloned().map(|key| (key, Instant::now()));
         }
         let model = Model {
-            sections: &sections,
-            selected,
-            preview: preview.as_ref(),
-            status: &status,
+            sections: &panel.sections,
+            selected: panel.selected,
+            preview: panel.preview.as_ref(),
+            status: &panel.status,
             now_unix: now_unix(),
+            pulse: (started.elapsed().as_millis() / PULSE.as_millis()).is_multiple_of(2),
         };
-        terminal.draw(|frame| view::draw(frame, &model, &mut table))?;
+        let mut hits = Hits::default();
+        terminal.draw(|frame| hits = view::draw(frame, &model, &mut panel.table))?;
+        panel.hits = hits;
         if !event::poll(Duration::from_millis(150))? {
             continue;
         }
-        let Event::Key(key) = event::read()? else {
-            continue;
-        };
-        if key.kind != KeyEventKind::Press {
-            continue;
-        }
-        let last = count.saturating_sub(1);
-        match key.code {
-            KeyCode::Char('q') | KeyCode::Esc => return Ok(None),
-            KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                return Ok(None);
-            }
-            KeyCode::Up | KeyCode::Char('k') => selected = selected.saturating_sub(1),
-            KeyCode::Down | KeyCode::Char('j') => selected = (selected + 1).min(last),
-            KeyCode::PageUp => selected = selected.saturating_sub(PAGE),
-            KeyCode::PageDown => selected = (selected + PAGE).min(last),
-            KeyCode::Home => selected = 0,
-            KeyCode::End => selected = last,
-            KeyCode::Char('r') => refreshed = Instant::now() - REFRESH,
-            KeyCode::Enter => match entry.map(|entry| open(paths, entry)) {
+        match panel.on_event(&event::read()?, Instant::now()) {
+            Command::Nothing => {}
+            Command::Quit => return Ok(None),
+            Command::Refresh => refreshed = Instant::now() - REFRESH,
+            Command::Open => match panel.entry().map(|entry| open(paths, entry)) {
                 Some(Opened::Attach(id)) => return Ok(Some(id)),
-                Some(Opened::Note(note)) => status = note,
+                Some(Opened::Note(note)) => panel.status = note,
                 None => {}
             },
-            _ => {}
         }
     }
 }
@@ -285,7 +299,11 @@ fn preview_of(paths: &Paths, entry: &Entry, height: usize) -> Preview {
                 Ok((size, snapshot)) => preview::render(&snapshot, size, height),
                 Err(err) => note(vec![format!("No preview: {err}")]),
             };
-            Preview { title, lines }
+            Preview {
+                title,
+                lines,
+                screen: true,
+            }
         }
         Entry::Finished(run) => {
             let mut lines = run.last_lines.clone();
@@ -300,6 +318,7 @@ fn preview_of(paths: &Paths, entry: &Entry, height: usize) -> Preview {
             Preview {
                 title: format!("{} · finished", run.program),
                 lines: note(lines),
+                screen: false,
             }
         }
         Entry::Elsewhere(agent) => {
@@ -308,13 +327,20 @@ fn preview_of(paths: &Paths, entry: &Entry, height: usize) -> Preview {
                 title: format!("{} · in {app}", agent.agent.program),
                 lines: note(vec![
                     format!("Running in {app}, process {}.", agent.agent.pid),
-                    format!(
-                        "Started {} ago.",
-                        perilune_client::ago(now, agent.agent.started_unix)
-                    ),
+                    match agent.agent.activity {
+                        Some(activity) if activity.state == AgentState::Working => {
+                            "Busy now.".to_owned()
+                        }
+                        Some(activity) => format!(
+                            "Idle for {}.",
+                            perilune_client::ago(now, activity.since_unix)
+                        ),
+                        None => "It does not say whether it is busy.".to_owned(),
+                    },
                     String::new(),
                     format!("Perilune can only show its own sessions; switch to {app} to see it."),
                 ]),
+                screen: false,
             }
         }
     }
@@ -347,7 +373,7 @@ fn show(id: SessionId, label: &str) -> Opened {
     if current_session() == Some(id) {
         return Opened::Note("That agent runs in this session.".to_owned());
     }
-    if std::env::var("TERM_PROGRAM").is_ok_and(|program| program == "Perilune") {
+    if in_perilune() {
         let mut out = io::stdout();
         let asked = write!(out, "\x1b]5379;open;{id}\x1b\\").and_then(|()| out.flush());
         return Opened::Note(match asked {

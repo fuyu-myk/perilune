@@ -1,5 +1,5 @@
 //! Draws the agents: a table grouped by state on the left and, when the terminal is wide
-//! enough, a preview of the selected one on the right.
+//! enough, a preview of the selected one on the right. Every cell wraps inside its column.
 
 use std::path::Path;
 
@@ -7,20 +7,20 @@ use perilune_proto::AgentState;
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Flex, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style, Stylize};
-use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Cell, Paragraph, Row, Table, TableState};
+use ratatui::text::{Line, Span, Text};
+use ratatui::widgets::{Block, Borders, Cell, Paragraph, Row, Table, TableState, Wrap};
 use unicode_width::UnicodeWidthStr;
 
 use perilune_client::{ago, folder_name};
 
-use crate::sessions::truncate;
-
+use super::wrap::{split_styled, wrap_fit};
 use super::{Entry, Section};
+use crate::sessions::truncate;
 
 /// Below this width the preview is left out.
 const PREVIEW_FROM: u16 = 100;
 const HINTS: &str = "↑↓ choose · ↵ open · r refresh · q quit ";
-/// Glyph, program, task, session, folder, time.
+/// Glyph, program, task, session, folder, idle time.
 const COLUMNS: [Constraint; 6] = [
     Constraint::Length(1),
     Constraint::Length(9),
@@ -30,11 +30,17 @@ const COLUMNS: [Constraint; 6] = [
     Constraint::Length(8),
 ];
 const COLUMN_SPACING: u16 = 1;
+/// A row grows to this many lines before its cells are cut.
+const MAX_ROW_LINES: usize = 3;
+pub const ORANGE: Color = Color::Indexed(208);
 
 /// What the preview pane shows.
 pub struct Preview {
     pub title: String,
     pub lines: Vec<Line<'static>>,
+    /// A terminal's screen, wrapped as a terminal would and kept to its bottom, rather than
+    /// prose wrapped at spaces.
+    pub screen: bool,
 }
 
 pub struct Model<'a> {
@@ -44,6 +50,24 @@ pub struct Model<'a> {
     pub preview: Option<&'a Preview>,
     pub status: &'a str,
     pub now_unix: u64,
+    /// Which half of a working agent's pulse to draw.
+    pub pulse: bool,
+}
+
+/// Where things were drawn, so a click or scroll can find what it landed on.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Hits {
+    pub list: Rect,
+    pub entries: Vec<(Rect, usize)>,
+}
+
+impl Hits {
+    pub fn entry_at(&self, x: u16, y: u16) -> Option<usize> {
+        self.entries
+            .iter()
+            .find(|(rect, _)| rect.contains((x, y).into()))
+            .map(|(_, index)| *index)
+    }
 }
 
 /// How many lines the preview has room for in a terminal of this size, if any.
@@ -51,7 +75,7 @@ pub fn preview_height(area: Rect) -> Option<usize> {
     (area.width >= PREVIEW_FROM).then(|| usize::from(area.height.saturating_sub(4)))
 }
 
-pub fn draw(frame: &mut Frame, model: &Model, table: &mut TableState) {
+pub fn draw(frame: &mut Frame, model: &Model, table: &mut TableState) -> Hits {
     let [header, body, footer] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Fill(1),
@@ -76,18 +100,39 @@ pub fn draw(frame: &mut Frame, model: &Model, table: &mut TableState) {
     } else {
         (body, None)
     };
-    draw_table(frame, model, table, list);
+    let hits = draw_table(frame, model, table, list);
     if let (Some(area), Some(preview)) = (preview, model.preview) {
-        let block = Block::bordered()
-            .border_style(Style::new().dim())
-            .title(format!(" {} ", preview.title));
-        frame.render_widget(Paragraph::new(preview.lines.clone()).block(block), area);
+        draw_preview(frame, area, preview);
     }
+    hits
 }
 
-fn draw_table(frame: &mut Frame, model: &Model, state: &mut TableState, area: Rect) {
+fn draw_preview(frame: &mut Frame, area: Rect, preview: &Preview) {
+    let block = Block::new()
+        .borders(Borders::ALL)
+        .border_style(Style::new().dim())
+        .title(format!(" {} ", preview.title));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    if !preview.screen {
+        let text = Paragraph::new(preview.lines.clone()).wrap(Wrap { trim: false });
+        frame.render_widget(text, inner);
+        return;
+    }
+    let lines: Vec<Line> = preview
+        .lines
+        .iter()
+        .flat_map(|line| split_styled(line, usize::from(inner.width)))
+        .collect();
+    let shown = lines.len().saturating_sub(usize::from(inner.height));
+    frame.render_widget(Paragraph::new(lines[shown..].to_vec()), inner);
+}
+
+fn draw_table(frame: &mut Frame, model: &Model, state: &mut TableState, area: Rect) -> Hits {
     let widths = column_widths(area);
     let mut rows = Vec::new();
+    // Each row's height and the entry it shows, if any.
+    let mut shapes: Vec<(u16, Option<usize>)> = Vec::new();
     let mut selected_row = None;
     let mut index = 0;
     for section in model
@@ -98,18 +143,25 @@ fn draw_table(frame: &mut Frame, model: &Model, state: &mut TableState, area: Re
         rows.push(
             Row::new([Cell::from(""), Cell::from(section.title)]).style(Style::new().dim().bold()),
         );
+        shapes.push((1, None));
         for entry in &section.entries {
             if index == model.selected {
                 selected_row = Some(rows.len());
             }
-            rows.push(row(entry, model.now_unix, &widths));
+            let (row, height) = row(entry, model, &widths);
+            rows.push(row);
+            shapes.push((height, Some(index)));
             index += 1;
         }
     }
+    let mut hits = Hits {
+        list: area,
+        entries: Vec::new(),
+    };
     if rows.is_empty() {
         let note = " No agents running, finished lately or found elsewhere.";
         frame.render_widget(Paragraph::new(note).dim(), area);
-        return;
+        return hits;
     }
     state.select(selected_row);
     let table = Table::new(rows, COLUMNS)
@@ -117,23 +169,46 @@ fn draw_table(frame: &mut Frame, model: &Model, state: &mut TableState, area: Re
         .column_spacing(COLUMN_SPACING)
         .row_highlight_style(Style::new().add_modifier(Modifier::REVERSED));
     frame.render_stateful_widget(table, area, state);
+    let mut y = area.y;
+    for (height, entry) in shapes.into_iter().skip(state.offset()) {
+        if y >= area.bottom() {
+            break;
+        }
+        let shown = height.min(area.bottom() - y);
+        if let Some(entry) = entry {
+            hits.entries
+                .push((Rect::new(area.x, y, area.width, shown), entry));
+        }
+        y += shown;
+    }
+    hits
 }
 
 /// One entry's columns as text, for the table and for `--list`.
 pub struct Fields {
     pub glyph: &'static str,
-    pub colour: Color,
+    pub state: Option<AgentState>,
     pub program: String,
     pub task: String,
     pub place: String,
     pub dir: String,
     pub branch: Option<String>,
+    /// How long it has been idle, or when it ended.
     pub time: String,
 }
 
+/// How long an agent has idled, or that it is busy.
+fn idle(state: AgentState, since_unix: u64, now_unix: u64) -> String {
+    match state {
+        AgentState::Working => "active".to_owned(),
+        AgentState::NeedsInput | AgentState::Waiting => {
+            format!("idle {}", ago(now_unix, since_unix))
+        }
+    }
+}
+
 pub fn fields(entry: &Entry, now_unix: u64) -> Fields {
-    let (glyph, colour) = glyph(entry);
-    let (program, task, place, dir, branch, time) = match entry {
+    let (program, task, place, dir, branch) = match entry {
         Entry::Session(agent) => (
             agent.status.program.clone(),
             agent
@@ -144,7 +219,6 @@ pub fn fields(entry: &Entry, now_unix: u64) -> Fields {
             agent.session.label(),
             agent.status.cwd.clone(),
             agent.branch.clone(),
-            ago(now_unix, agent.status.since_unix),
         ),
         Entry::Finished(run) => (
             run.program.clone(),
@@ -158,7 +232,6 @@ pub fn fields(entry: &Entry, now_unix: u64) -> Fields {
                 .unwrap_or_else(|| run.session.clone()),
             run.cwd.clone(),
             run.branch.clone(),
-            format!("{} ago", ago(now_unix, run.ended_unix)),
         ),
         Entry::Elsewhere(agent) => (
             agent.agent.program.clone(),
@@ -174,12 +247,20 @@ pub fn fields(entry: &Entry, now_unix: u64) -> Fields {
                 .as_deref()
                 .map(|cwd| cwd.display().to_string()),
             agent.branch.clone(),
-            ago(now_unix, agent.agent.started_unix),
+        ),
+    };
+    let state = state_of(entry);
+    let time = match entry {
+        Entry::Session(agent) => idle(agent.status.state, agent.status.since_unix, now_unix),
+        Entry::Finished(run) => format!("{} ago", ago(now_unix, run.ended_unix)),
+        Entry::Elsewhere(agent) => agent.agent.activity.map_or_else(
+            || "·".to_owned(),
+            |activity| idle(activity.state, activity.since_unix, now_unix),
         ),
     };
     Fields {
-        glyph,
-        colour,
+        glyph: glyph(entry),
+        state,
         program,
         task: task.unwrap_or_else(|| "·".to_owned()),
         place,
@@ -191,7 +272,16 @@ pub fn fields(entry: &Entry, now_unix: u64) -> Fields {
     }
 }
 
-/// Each column's width as the table lays them out, so cells can be cut to fit.
+/// What a live agent is doing, when that is known.
+fn state_of(entry: &Entry) -> Option<AgentState> {
+    match entry {
+        Entry::Session(agent) => Some(agent.status.state),
+        Entry::Finished(_) => None,
+        Entry::Elsewhere(agent) => agent.agent.activity.map(|activity| activity.state),
+    }
+}
+
+/// Each column's width as the table lays them out, so cells can be wrapped to fit.
 fn column_widths(area: Rect) -> [usize; 6] {
     let columns = Layout::horizontal(COLUMNS)
         .flex(Flex::Start)
@@ -200,102 +290,81 @@ fn column_widths(area: Rect) -> [usize; 6] {
     std::array::from_fn(|index| usize::from(columns[index].width))
 }
 
-fn row(entry: &Entry, now_unix: u64, widths: &[usize; 6]) -> Row<'static> {
-    let fields = fields(entry, now_unix);
-    let folder = truncate(folder_name(&fields.dir), widths[4]);
-    let mut dir = vec![Span::raw(folder.clone())];
-    if let Some(branch) = fields.branch.map(|branch| format!(" ({branch})"))
-        && folder.width() + branch.width() <= widths[4]
-    {
-        dir.push(branch.dim());
-    }
-    Row::new([
-        Cell::from(Span::styled(fields.glyph, Style::new().fg(fields.colour))),
+fn row(entry: &Entry, model: &Model, widths: &[usize; 6]) -> (Row<'static>, u16) {
+    let fields = fields(entry, model.now_unix);
+    let task = wrap_fit(&fields.task, widths[2], MAX_ROW_LINES);
+    let place = wrap_fit(&fields.place, widths[3], MAX_ROW_LINES);
+    let dir = dir_lines(
+        folder_name(&fields.dir),
+        fields.branch.as_deref(),
+        widths[4],
+    );
+    let height = [task.len(), place.len(), dir.len(), 1]
+        .into_iter()
+        .max()
+        .unwrap_or(1);
+    let time_style = match fields.state {
+        Some(AgentState::Working) => Style::new().fg(Color::Green),
+        _ => Style::new(),
+    };
+    let row = Row::new([
+        Cell::from(Span::styled(fields.glyph, dot_style(entry, model.pulse))),
         Cell::from(truncate(&fields.program, widths[1])),
-        Cell::from(truncate(&fields.task, widths[2])),
-        Cell::from(truncate(&fields.place, widths[3])),
-        Cell::from(Line::from(dir)),
-        Cell::from(Line::from(fields.time).alignment(Alignment::Right)),
+        Cell::from(Text::from_iter(task)),
+        Cell::from(Text::from_iter(place)),
+        Cell::from(Text::from(dir)),
+        Cell::from(Line::styled(fields.time, time_style).alignment(Alignment::Right)),
     ])
+    .height(u16::try_from(height).unwrap_or(1));
+    (row, u16::try_from(height).unwrap_or(1))
 }
 
-fn glyph(entry: &Entry) -> (&'static str, Color) {
+/// The folder wrapped to `width`, with the branch dimmed after it on the same line or the
+/// next, or left out when neither has room.
+fn dir_lines(folder: &str, branch: Option<&str>, width: usize) -> Vec<Line<'static>> {
+    let mut lines: Vec<Line> = wrap_fit(folder, width, MAX_ROW_LINES)
+        .into_iter()
+        .map(Line::from)
+        .collect();
+    let Some(branch) = branch else {
+        return lines;
+    };
+    let after = format!(" ({branch})");
+    let below = format!("({branch})");
+    let count = lines.len();
+    match lines.last_mut() {
+        Some(last) if last.width() + after.width() <= width => last.push_span(after.dim()),
+        _ if count < MAX_ROW_LINES && below.width() <= width => {
+            lines.push(Line::from(below.dim()));
+        }
+        _ => {}
+    }
+    lines
+}
+
+fn glyph(entry: &Entry) -> &'static str {
     match entry {
-        Entry::Session(agent) => match agent.status.state {
-            AgentState::NeedsInput => ("●", Color::Yellow),
-            AgentState::Working => ("◐", Color::Cyan),
-            AgentState::Waiting => ("○", Color::Reset),
-        },
-        Entry::Finished(run) if run.exit_code.unwrap_or(0) == 0 => ("✓", Color::Green),
-        Entry::Finished(_) => ("✗", Color::Red),
-        Entry::Elsewhere(_) => ("·", Color::DarkGray),
+        Entry::Finished(run) if run.exit_code.unwrap_or(0) == 0 => "✓",
+        Entry::Finished(_) => "✗",
+        _ if state_of(entry).is_some() => "●",
+        _ => "·",
+    }
+}
+
+/// Working agents pulse green; those waiting for you are orange.
+pub fn dot_style(entry: &Entry, pulse: bool) -> Style {
+    match (entry, state_of(entry)) {
+        (_, Some(AgentState::Working)) if pulse => Style::new().fg(Color::Green).bold(),
+        (_, Some(AgentState::Working)) => Style::new().fg(Color::Green).dim(),
+        (_, Some(AgentState::NeedsInput)) => Style::new().fg(ORANGE).bold(),
+        (_, Some(AgentState::Waiting)) => Style::new().fg(ORANGE),
+        (Entry::Finished(run), None) if run.exit_code.unwrap_or(0) == 0 => {
+            Style::new().fg(Color::Green)
+        }
+        (Entry::Finished(_), None) => Style::new().fg(Color::Red),
+        _ => Style::new().fg(Color::DarkGray),
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use perilune_proto::AgentRun;
-    use ratatui::Terminal;
-    use ratatui::backend::TestBackend;
-
-    use super::*;
-
-    const TASK: &str = "Refactor the parser and its tests";
-
-    fn finished() -> Section {
-        Section {
-            title: "FINISHED",
-            entries: vec![Entry::Finished(AgentRun {
-                program: "claude".into(),
-                session: "abcdefgh".into(),
-                session_name: Some("parser".into()),
-                task: Some(TASK.into()),
-                cwd: Some("/work/perilune".into()),
-                branch: Some("main".into()),
-                started_unix: 0,
-                ended_unix: 60,
-                exit_code: Some(0),
-                last_lines: Vec::new(),
-            })],
-        }
-    }
-
-    /// The first entry's row in a terminal this wide, too narrow for the preview.
-    fn entry_row(width: u16) -> String {
-        let sections = [finished()];
-        let model = Model {
-            sections: &sections,
-            selected: 0,
-            preview: None,
-            status: "",
-            now_unix: 120,
-        };
-        let mut terminal = Terminal::new(TestBackend::new(width, 4)).expect("a test terminal");
-        terminal
-            .draw(|frame| draw(frame, &model, &mut TableState::default()))
-            .expect("drawing into memory");
-        let buffer = terminal.backend().buffer();
-        (0..width).map(|x| buffer[(x, 2)].symbol()).collect()
-    }
-
-    #[test]
-    fn cells_too_long_for_their_column_end_in_an_ellipsis() {
-        let row = entry_row(60);
-        assert!(row.contains("Refactor"), "{row:?}");
-        assert!(!row.contains(TASK), "{row:?}");
-        assert!(row.contains("…"), "{row:?}");
-        assert!(row.contains("perilune"), "{row:?}");
-        assert!(
-            !row.contains("(main"),
-            "a branch is shown whole or not at all: {row:?}"
-        );
-    }
-
-    #[test]
-    fn cells_that_fit_are_left_whole() {
-        let row = entry_row(99);
-        assert!(row.contains(TASK), "{row:?}");
-        assert!(row.contains("perilune (main)"), "{row:?}");
-        assert!(!row.contains("…"), "{row:?}");
-    }
-}
+mod tests;

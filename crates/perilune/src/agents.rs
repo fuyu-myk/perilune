@@ -286,6 +286,17 @@ impl App {
         Task::none()
     }
 
+    /// `peri agents` opened in `pane`, so the sidebar in its window, which shows the same
+    /// agents, closes.
+    pub fn hide_agents_sidebar(&mut self, pane: PaneId) {
+        let window = self.floating_window(pane).or_else(|| {
+            crate::workspace::find_window(self.windows.iter(), pane).map(|(window, _)| window)
+        });
+        if let Some(state) = window.and_then(|window| self.windows.get_mut(&window)) {
+            state.agents_sidebar = false;
+        }
+    }
+
     /// `peri agents` over the window, in a session of its own that ends when it closes.
     pub fn toggle_floating_agents(&mut self, window: window::Id) -> Task<Message> {
         let Some(state) = self.windows.get(&window) else {

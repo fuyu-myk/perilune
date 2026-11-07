@@ -359,6 +359,7 @@ impl Reader {
     fn feed(&self, bytes: &[u8]) {
         let mut cwd = None;
         let mut opens = Vec::new();
+        let mut agents_panel = false;
         let mut screen = self
             .screen
             .lock()
@@ -372,9 +373,13 @@ impl Reader {
             Some(Marker::PromptStart) => marks.prompt_started(term),
             Some(Marker::InputStart) => marks.input_started(term),
             Some(Marker::OpenSession(id)) => opens.extend(id.parse::<SessionId>().ok()),
+            Some(Marker::AgentsPanel) => agents_panel = true,
             _ => {}
         });
         drop(marks);
+        if agents_panel {
+            events::send(AppEvent::AgentsPanel(self.id));
+        }
         for session in opens {
             events::send(AppEvent::OpenSession {
                 pane: self.id,

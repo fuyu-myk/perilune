@@ -1,6 +1,7 @@
 //! Blocking session client used by the Perilune app and `peri`.
 
 mod agents;
+pub mod claude;
 mod discovery;
 mod spawn;
 

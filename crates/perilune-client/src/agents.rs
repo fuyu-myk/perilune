@@ -12,6 +12,7 @@ use perilune_proto::{AgentRun, AgentState, AgentStatus, SessionId, SessionInfo};
 use perilune_pty::ProcessEntry;
 
 use crate::Result;
+use crate::claude::Activity;
 
 /// An agent in one of this user's sessions.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -131,11 +132,14 @@ pub struct ExternalAgent {
     pub started_unix: u64,
     /// The app or terminal it runs in, such as "Claude", "Visual Studio Code" or "tmux".
     pub app: Option<String>,
+    /// What it is doing, for agents that say so.
+    pub activity: Option<Activity>,
 }
 
 /// Agents running anywhere on the machine outside Perilune's sessions, newest first.
 pub fn elsewhere(config: &AgentsConfig) -> Vec<ExternalAgent> {
     let processes = perilune_pty::own_processes();
+    let claude = crate::claude::home();
     find(
         &processes,
         config,
@@ -145,6 +149,10 @@ pub fn elsewhere(config: &AgentsConfig) -> Vec<ExternalAgent> {
     .into_iter()
     .map(|agent| ExternalAgent {
         cwd: perilune_pty::process_cwd(agent.pid),
+        activity: claude
+            .as_deref()
+            .and_then(|home| crate::claude::session_of(home, agent.pid, agent.started_unix))
+            .and_then(|session| session.activity),
         ..agent
     })
     .collect()
@@ -191,6 +199,7 @@ fn find(
                 cwd: None,
                 started_unix: process.started_unix,
                 app: app_of(ancestors(*pid), &path_of),
+                activity: None,
             })
         })
         .collect();

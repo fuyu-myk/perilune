@@ -11,6 +11,8 @@ use crate::app::{App, Message};
 use crate::colors::{mix, to_iced};
 
 pub const WIDTH: f32 = 300.0;
+/// Agents waiting for you are orange, as in `peri agents`.
+const ORANGE: usize = 208;
 
 /// Colours and the font the sidebar draws with.
 struct Colors {
@@ -20,8 +22,8 @@ struct Colors {
     panel: Color,
     hover: Color,
     border: Color,
-    needs: Color,
     working: Color,
+    waiting: Color,
     good: Color,
     bad: Color,
 }
@@ -37,8 +39,8 @@ impl Colors {
             panel: to_iced(mix(palette.background, palette.foreground, 0.04)).scale_alpha(alpha),
             hover: to_iced(mix(palette.background, palette.foreground, 0.1)),
             border: to_iced(mix(palette.background, palette.foreground, 0.14)),
-            needs: to_iced(palette.indexed[3]),
-            working: to_iced(palette.indexed[6]),
+            working: to_iced(palette.indexed[2]),
+            waiting: to_iced(palette.indexed[ORANGE]),
             good: to_iced(palette.indexed[2]),
             bad: to_iced(palette.indexed[1]),
         }
@@ -126,6 +128,13 @@ pub fn view<'a>(app: &App, window: window::Id) -> Element<'a, Message> {
 fn sections(window: window::Id, shown: &Shown, colors: &Colors) -> Vec<(&'static str, Vec<Card>)> {
     let now = shown.at_unix;
     let ago = |then: u64| perilune_client::ago(now, then);
+    // Working agents are green, the rest orange; the time is how long one has idled.
+    let live = |state: AgentState, since: u64| match state {
+        AgentState::Working => (colors.working, "active".to_owned()),
+        AgentState::NeedsInput | AgentState::Waiting => {
+            (colors.waiting, format!("idle {}", ago(since)))
+        }
+    };
     let folder = |cwd: Option<&str>| {
         let Some(cwd) = cwd else {
             return String::new();
@@ -137,11 +146,7 @@ fn sections(window: window::Id, shown: &Shown, colors: &Colors) -> Vec<(&'static
         }
     };
     let session = |agent: &perilune_client::SessionAgent| {
-        let dot = match agent.status.state {
-            AgentState::NeedsInput => colors.needs,
-            AgentState::Working => colors.working,
-            AgentState::Waiting => colors.muted,
-        };
+        let (dot, age) = live(agent.status.state, agent.status.since_unix);
         Card {
             dot,
             title: strip(&format!(
@@ -149,7 +154,7 @@ fn sections(window: window::Id, shown: &Shown, colors: &Colors) -> Vec<(&'static
                 agent.status.program,
                 agent.session.label()
             )),
-            age: ago(agent.status.since_unix),
+            age,
             detail: agent
                 .status
                 .message
@@ -180,17 +185,24 @@ fn sections(window: window::Id, shown: &Shown, colors: &Colors) -> Vec<(&'static
             open: live.map(|id| Message::OpenAgent(window, id)),
         }
     };
-    let elsewhere = |agent: &perilune_client::ExternalAgent| Card {
-        dot: colors.muted,
-        title: strip(&format!(
-            "{} · in {}",
-            agent.program,
-            agent.app.as_deref().unwrap_or("another app")
-        )),
-        age: ago(agent.started_unix),
-        detail: None,
-        place: folder(agent.cwd.as_deref().and_then(|cwd| cwd.to_str())),
-        open: None,
+    let elsewhere = |agent: &perilune_client::ExternalAgent| {
+        let (dot, age) = agent
+            .activity
+            .map_or((colors.muted, String::new()), |activity| {
+                live(activity.state, activity.since_unix)
+            });
+        Card {
+            dot,
+            title: strip(&format!(
+                "{} · in {}",
+                agent.program,
+                agent.app.as_deref().unwrap_or("another app")
+            )),
+            age,
+            detail: None,
+            place: folder(agent.cwd.as_deref().and_then(|cwd| cwd.to_str())),
+            open: None,
+        }
     };
     let board = &shown.board;
     vec![

@@ -28,6 +28,8 @@ pub enum Marker {
     },
     /// `peri agents` asking Perilune to show a session.
     OpenSession(String),
+    /// `peri agents` has opened, so the agents sidebar beside it can make room.
+    AgentsPanel,
 }
 
 /// Session ids are eight characters of a-z and 2-7.
@@ -133,6 +135,9 @@ fn parse_osc(payload: &[u8]) -> Option<Marker> {
     }
     if let Some(note) = notification(text) {
         return Some(note);
+    }
+    if text == "5379;agents" {
+        return Some(Marker::AgentsPanel);
     }
     if let Some(id) = text.strip_prefix("5379;open;") {
         return is_session_id(id).then(|| Marker::OpenSession(id.to_owned()));
@@ -253,6 +258,12 @@ mod tests {
         ] {
             assert!(scan_all(bad).is_empty());
         }
+    }
+
+    #[test]
+    fn the_agents_panel_announces_itself() {
+        assert_eq!(scan_all(b"\x1b]5379;agents\x1b\\"), [Marker::AgentsPanel]);
+        assert!(scan_all(b"\x1b]5379;agents;extra\x07").is_empty());
     }
 
     #[test]
