@@ -132,7 +132,7 @@ pub fn window_view(app: &App, window: window::Id) -> Element<'_, Message> {
         base = stack![base, dragging].into();
     }
     match app.overlays.get(&window) {
-        Some(Overlay::Search(_)) | None => base,
+        Some(Overlay::Search(_) | Overlay::Hints(_)) | None => base,
         Some(overlay) => stack![base, overlay_view(app, window, overlay)].into(),
     }
 }
@@ -211,6 +211,15 @@ fn pane_body<'a>(
     let Some(pane) = app.panes.get(&id) else {
         return Space::new().into();
     };
+    let hints = app
+        .windows
+        .iter()
+        .find_map(|(window, _)| match app.overlays.get(window) {
+            Some(Overlay::Hints(state)) if state.pane == id => {
+                Some((state.ranges(), state.labels()))
+            }
+            _ => None,
+        });
     let view = TerminalView {
         pane,
         font: &app.font,
@@ -224,7 +233,11 @@ fn pane_body<'a>(
         } else {
             1.0
         },
-        search_matches: &[],
+        search_matches: hints
+            .as_ref()
+            .map(|(ranges, _)| ranges.clone())
+            .unwrap_or_default(),
+        hint_labels: hints.map(|(_, labels)| labels).unwrap_or_default(),
     };
     let banner = match &pane.state {
         PaneState::Running | PaneState::Connecting => None,
@@ -453,7 +466,7 @@ fn overlay_view<'a>(
         Overlay::Palette(state) => {
             return crate::dialog::scrim(window, crate::palette::view(app, window, state));
         }
-        Overlay::Search(_) => return Space::new().into(),
+        Overlay::Search(_) | Overlay::Hints(_) => return Space::new().into(),
     };
     crate::dialog::scrim(window, crate::dialog::confirm(app, window, dialog))
 }

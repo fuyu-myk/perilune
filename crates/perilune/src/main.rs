@@ -11,6 +11,7 @@ mod dividers;
 mod events;
 mod glass;
 mod grid;
+mod hints;
 mod input;
 mod keys;
 mod layout;

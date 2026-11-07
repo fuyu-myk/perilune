@@ -54,7 +54,9 @@ pub struct TerminalView<'a> {
     pub focused: bool,
     pub cursor_visible: bool,
     pub opacity: f32,
-    pub search_matches: &'a [(GridPoint, GridPoint)],
+    pub search_matches: Vec<(GridPoint, GridPoint)>,
+    /// Hint labels still to type, by the cell they start on.
+    pub hint_labels: Vec<(GridPoint, String)>,
 }
 
 #[derive(Default)]
@@ -369,7 +371,8 @@ impl Widget<Message, iced::Theme, iced::Renderer> for TerminalView<'_> {
             cursor_visible: self.cursor_visible,
             padding: self.padding,
             opacity: self.opacity,
-            search_matches: self.search_matches,
+            search_matches: &self.search_matches,
+            hint_labels: &self.hint_labels,
         };
         let screen = self.pane.screen();
         let frame = build_frame(screen.term(), screen.images(), &options);

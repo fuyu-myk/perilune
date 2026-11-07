@@ -65,6 +65,7 @@ mod native {
         Some(("Copy Last Output", AppAction::CopyLastOutput)),
         None,
         Some(("Find…", AppAction::Find)),
+        Some(("Hints…", AppAction::Hints)),
         Some(("Clear Scrollback", AppAction::ClearScrollback)),
     ];
 

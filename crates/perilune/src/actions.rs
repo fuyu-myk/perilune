@@ -25,7 +25,7 @@ enum Floating {
 fn floating_rule(action: AppAction) -> Floating {
     use AppAction::*;
     match action {
-        Agents | AgentsSidebar | History | Copy | Paste | ClearScrollback | FontBigger
+        Agents | AgentsSidebar | History | Hints | Copy | Paste | ClearScrollback | FontBigger
         | FontSmaller | FontReset | Settings | ReloadConfig | Quit | Unbound => Floating::Keep,
         ClosePane | CloseTab | EndSession | MovePaneToTab | MovePaneToWindow | ZoomPane
         | FocusLeft | FocusRight | FocusUp | FocusDown | ResizeLeft | ResizeRight | ResizeUp
@@ -154,6 +154,7 @@ impl App {
             }
             Agents => return self.toggle_floating(window, "agents"),
             History => return self.toggle_floating(window, "log"),
+            Hints => return self.open_hints(window),
             AgentsSidebar => return self.toggle_agents_sidebar(window),
             Palette | Sessions => {
                 let mode = if action == Palette {

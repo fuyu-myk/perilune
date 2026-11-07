@@ -26,6 +26,8 @@ pub struct FrameOptions<'a> {
     pub padding: f32,
     pub opacity: f32,
     pub search_matches: &'a [(Point, Point)],
+    /// Labels drawn over the cells they start on, for hints.
+    pub hint_labels: &'a [(Point, String)],
 }
 
 pub fn build_frame<L: EventListener>(
@@ -81,6 +83,7 @@ pub fn build_frame<L: EventListener>(
         });
     }
 
+    label(&mut cells, options, offset, term.columns());
     GridFrame {
         columns: term.columns() as u16,
         rows: term.screen_lines() as u16,
@@ -90,6 +93,44 @@ pub fn build_frame<L: EventListener>(
         cursor: cursor_frame(term, &content.cursor, offset, options, content.colors),
         cells,
         images: spans.into_images(images),
+    }
+}
+
+/// Hint labels over the cells they start on, in colours that stand out from any text.
+fn label(cells: &mut Vec<FrameCell>, options: &FrameOptions<'_>, offset: i32, columns: usize) {
+    let palette = options.palette;
+    let style = CellStyle {
+        fg: palette.background,
+        bg: Some(palette.indexed[1]),
+        bold: true,
+        italic: false,
+        underline: Underline::None,
+        underline_color: None,
+        strikethrough: false,
+        wide: false,
+    };
+    for (start, text) in options.hint_labels {
+        let row = start.line.0 + offset;
+        let Ok(row) = u16::try_from(row) else {
+            continue;
+        };
+        for (index, ch) in text.chars().enumerate() {
+            let column = start.column.0 + index;
+            let Ok(column) = u16::try_from(column) else {
+                continue;
+            };
+            if usize::from(column) >= columns {
+                break;
+            }
+            cells.retain(|cell| !(cell.row == row && cell.column == column));
+            cells.push(FrameCell {
+                row,
+                column,
+                ch,
+                combining: None,
+                style,
+            });
+        }
     }
 }
 
@@ -274,6 +315,7 @@ mod tests {
             padding: 0.0,
             opacity: 1.0,
             search_matches: &[],
+            hint_labels: &[],
         };
         build_frame(screen.term(), screen.images(), &options)
     }
@@ -297,5 +339,40 @@ mod tests {
     #[test]
     fn hidden_cursor_is_not_drawn() {
         assert!(frame_for(b"\x1b[?25l").cursor.is_none());
+    }
+
+    #[test]
+    fn hint_labels_cover_the_text_they_start_on() {
+        let mut screen = Screen::new(
+            TermSize::new(10, 3),
+            Config::default(),
+            PaneListener::default(),
+        );
+        screen.feed(b"see a/b", |_, _, _| {});
+        let palette = RenderPalette::from_theme(&Theme::default_dark());
+        use perilune_term::alacritty_terminal::index::{Column, Line};
+        let labels = [(Point::new(Line(0), Column(4)), "as".to_owned())];
+        let options = FrameOptions {
+            palette: &palette,
+            focused: true,
+            cursor_visible: true,
+            padding: 0.0,
+            opacity: 1.0,
+            search_matches: &[],
+            hint_labels: &labels,
+        };
+        let frame = build_frame(screen.term(), screen.images(), &options);
+        let at = |column: u16| {
+            frame
+                .cells
+                .iter()
+                .filter(|cell| cell.row == 0 && cell.column == column)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(at(4).len(), 1, "one cell per place");
+        assert_eq!(at(4)[0].ch, 'a');
+        assert_eq!(at(5)[0].ch, 's');
+        assert_eq!(at(4)[0].style.bg, Some(palette.indexed[1]));
+        assert_eq!(at(6)[0].ch, 'b', "the rest of the text stays");
     }
 }

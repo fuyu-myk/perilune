@@ -27,6 +27,8 @@ pub enum Overlay {
     },
     Palette(PaletteState),
     Search(SearchState),
+    /// Labels over the links, paths and hashes on a pane's screen.
+    Hints(crate::hints::HintsState),
 }
 
 #[derive(Debug, Clone)]
@@ -64,7 +66,7 @@ impl App {
             }
             Some(Overlay::ConfirmEnd { pane, .. }) => self.close_pane(pane, Closing::End),
             Some(Overlay::Palette(state)) => self.run_palette_choice(window, state),
-            Some(other @ Overlay::Search(_)) => {
+            Some(other @ (Overlay::Search(_) | Overlay::Hints(_))) => {
                 self.overlays.insert(window, other);
                 Task::none()
             }
@@ -72,9 +74,15 @@ impl App {
         }
     }
 
-    pub fn overlay_key(&mut self, window: window::Id, key: &Key) -> Task<Message> {
+    pub fn overlay_key(&mut self, window: window::Id, key: &Key, shift: bool) -> Task<Message> {
         let is_palette = matches!(self.overlays.get(&window), Some(Overlay::Palette(_)));
+        let is_hints = matches!(self.overlays.get(&window), Some(Overlay::Hints(_)));
         match key {
+            Key::Named(Named::Escape) if is_hints => {
+                self.overlays.remove(&window);
+                Task::none()
+            }
+            _ if is_hints => self.hint_key(window, key, shift),
             Key::Named(Named::Escape) => {
                 self.dismiss_overlay(window);
                 Task::none()

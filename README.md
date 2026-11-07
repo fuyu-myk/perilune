@@ -50,7 +50,9 @@ Tab completion for `peri` loads automatically inside Perilune; elsewhere, add `p
 | Cmd-Shift-P | Command palette: actions, tabs, sessions and directories |
 | Cmd-Shift-S | Attach a detached session |
 | Cmd-F, Cmd-Up, Cmd-Down | Search scrollback, jump between prompts |
-| Cmd-Shift-A, Cmd-B | Agents list, agents sidebar |
+| Cmd-Shift-A, Cmd-B | Agents panel, agents sidebar |
+| Cmd-Shift-H | The repository's history |
+| Cmd-Shift-E | Hints: label every link, path and hash on screen |
 | Cmd-Shift-C | Copy the last command's output |
 | Cmd-, | Settings |
 
@@ -81,7 +83,7 @@ RUST_LOG = "debug"
 
 ## Plugins
 
-Plugins are WASM components that add prompt segments and commands. Each one declares the capabilities it needs and runs with nothing else: no network, no ambient environment, read-only access to approved directories, and strict time and memory limits.
+Plugins are WASM components that add prompt segments and commands, and can hear what the shell does: a command about to run, one that finished, a change of directory, a new prompt. Each one declares the capabilities it needs and runs with nothing else: no network, no ambient environment, read-only access to approved directories, and strict time and memory limits.
 
 ```bash
 peri plugin install plugins/project-info    # shows the capabilities and asks first
@@ -96,6 +98,8 @@ format = "$host$directory$git$project-info.project$trust$status"
 ```
 
 `plugins/project-info` is a small reference plugin that shows the project name and version from `Cargo.toml` or `package.json`.
+
+The shells report events to plugins in the background, and only the events an installed plugin asked for, so a shell without such plugins starts no extra process. Only plugins allowed to read history see the command line.
 
 ## Configuration
 
@@ -190,9 +194,11 @@ Each session notices when its foreground program is a coding agent (Claude Code,
 
 Finished agents are kept for a day with their task, directory, branch, exit status and last lines on screen. A detached session notifies when its agent needs you or ends.
 
-`peri agents` lists them all: the ones that need you first, then those working and waiting, those that finished lately, and agents running elsewhere on the machine, such as in another terminal, an editor or the Claude app, which can be listed but not opened. The selected agent's screen shows live beside the list. Enter opens it in a Perilune tab, or attaches to it in place when run from another terminal. `peri agents --list` prints the list instead.
+`peri agents` is a panel to manage them: the ones that need you first, then those working (a green dot) and waiting (orange), those that finished lately, and agents running elsewhere on the machine, such as in another terminal, an editor or the Claude app. Each shows how long it has been idle. Choosing one shows its Claude Code conversation beside the list: prompts, replies, thinking, and each command or edit with its output, cut short until expanded; or its screen. From there, `i` interrupts it, `m` sends it a message, `x` stops it, `r` resumes a finished conversation in a new session and `o` opens its tab. Everything works with the mouse too. `peri agents --list` prints the list instead.
 
-In the app, Cmd-Shift-A floats `peri agents` over the window, and choosing an agent opens its tab and puts the list away. Cmd-B toggles a sidebar with the same agents, where clicking one shows its session. Agents in tabs you are not looking at notify when they need you or finish.
+Subagents hang under their agent on the lanes of a graph, and fold away with space or a click; running ones stay in sight. Only those active within `subagent_minutes` are listed. Claude Code gives no handle on a subagent, so stopping, messaging or resuming one asks its parent to, with the exact words shown first.
+
+In the app, Cmd-Shift-A floats `peri agents` over the window and closes the agents sidebar, which Cmd-B toggles and where clicking an agent shows its session. Agents in tabs you are not looking at notify when they need you or finish.
 
 ```toml
 [agents]
@@ -200,7 +206,16 @@ programs = ["claude", "codex", "gemini", "aider", "opencode", "my-agent"]
 notify_needs_input = true
 notify_finished = true
 history_hours = 24         # at most a week
+subagent_minutes = 30      # 0 lists none
 ```
+
+## History
+
+`peri log` shows the repository's history as a graph: every branch, remote and tag, local branches blue with a target and pushed ones purple with a cloud. Enter expands a commit to its files, and a file opens its change side by side. `c` checks out, `b` makes a branch, `p` cherry-picks and `v` reverts, each asked first; `y` copies the hash and `e` opens a file in your editor. In the app, Cmd-Shift-H floats it over the window in the focused pane's folder. `peri log --print` prints the graph.
+
+## Hints
+
+Cmd-Shift-E labels every link, path and commit hash on the focused pane's screen. Typing a label opens the link, types the path at the prompt or copies the hash; Shift with the last letter copies whichever it is. Escape puts the labels away.
 
 ## Security
 

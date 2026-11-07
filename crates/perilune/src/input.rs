@@ -50,7 +50,7 @@ impl App {
                     return self.perform(window, action);
                 }
                 if self.overlays.contains_key(&window) {
-                    return self.overlay_key(window, &key);
+                    return self.overlay_key(window, &key, modifiers.shift());
                 }
                 self.type_key(window, &key, text.as_deref(), modifiers, repeat);
             }
@@ -428,7 +428,7 @@ fn link_at<T>(term: &Term<T>, point: Point) -> Option<String> {
 }
 
 /// Web links open in the browser. Local files are only revealed, so a link can never launch one.
-fn open_link(uri: &str) -> Result<(), String> {
+pub(crate) fn open_link(uri: &str) -> Result<(), String> {
     let opener = if cfg!(target_os = "macos") {
         "/usr/bin/open"
     } else {
