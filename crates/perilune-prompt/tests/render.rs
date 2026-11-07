@@ -386,3 +386,40 @@ fn indentation_at_the_start_of_a_line_is_kept() {
     let prompt = draw(&input(80), &hidden_first, ColorMode::None);
     assert!(prompt.left.starts_with("on ~/"), "{:?}", prompt.left);
 }
+
+#[test]
+fn a_design_comes_before_both_characters_in_its_own_style() {
+    let config = PromptConfig {
+        format: "$directory\n$character".into(),
+        right_format: String::new(),
+        character_prefix: "ᓚ₍⑅^•⩊•^₎ ".into(),
+        character: "✓ ❯".into(),
+        error_character: "✗ ❯".into(),
+        ..PromptConfig::default()
+    };
+    let ok = draw(&input(80), &config, ColorMode::None);
+    assert!(ok.left.ends_with("\nᓚ₍⑅^•⩊•^₎ ✓ ❯ "), "{:?}", ok.left);
+    let failed = PromptInput {
+        status: 1,
+        pipestatus: vec![1],
+        ..input(80)
+    };
+    let painted = draw(&failed, &config, ColorMode::Ansi16);
+    assert!(
+        painted
+            .left
+            .ends_with("\n\x1b[35mᓚ₍⑅^•⩊•^₎ \x1b[0m\x1b[1;31m✗ ❯\x1b[0m "),
+        "{:?}",
+        painted.left
+    );
+    let own_line = PromptConfig {
+        format: "$directory".into(),
+        ..config
+    };
+    let prompt = draw(&input(80), &own_line, ColorMode::None);
+    assert!(
+        prompt.left.ends_with("\nᓚ₍⑅^•⩊•^₎ ✓ ❯ "),
+        "{:?}",
+        prompt.left
+    );
+}

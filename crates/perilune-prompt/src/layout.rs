@@ -63,11 +63,14 @@ pub fn lay_out(
         directory_keep: None,
     };
     let character = segments::character(input, config, roles);
+    let character_style = character
+        .last()
+        .map_or_else(Style::plain, |piece| piece.style);
     if input.final_rendering && config.transient {
         let transient = Format::parse_lenient(&config.transient_format);
         let lines = split_lines(resolve(&transient, &ctx))
             .iter()
-            .map(|line| join(line, character.style))
+            .map(|line| join(line, character_style))
             .filter(|line| !line.is_empty())
             .collect();
         return StyledPrompt {
@@ -105,7 +108,7 @@ pub fn lay_out(
         let spacer = spacers && items.is_empty();
         let ends_with_character = single_line && !placed && index == last;
         let reserved = if ends_with_character {
-            character.width() + 2
+            width(&character) + 2
         } else if items.iter().any(Resolved::is_character) {
             2
         } else {
@@ -120,14 +123,14 @@ pub fn lay_out(
             if !line.is_empty() {
                 line.push(StyledText::plain(" "));
             }
-            line.push(character.clone());
+            line.extend(character.iter().cloned());
         }
         if spacer || !line.is_empty() {
             lines.push(line);
         }
     }
     if !single_line && !placed {
-        lines.push(vec![character]);
+        lines.push(character);
     }
     StyledPrompt {
         lines,

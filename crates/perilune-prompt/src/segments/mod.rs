@@ -71,20 +71,29 @@ pub(crate) fn render(kind: SegmentKind, ctx: &Context<'_>) -> Vec<StyledText> {
         ),
         SegmentKind::User => single(true, &strip(&input.user), user_style(input, roles)),
         SegmentKind::Hostname => single(true, &strip(&input.hostname), roles.host),
-        SegmentKind::Character => {
-            let character = character(input, config, roles);
-            single(true, &character.text, character.style)
-        }
+        SegmentKind::Character => character(input, config, roles),
     }
 }
 
-/// The prompt character, switching after a failed command.
-pub(crate) fn character(input: &PromptInput, config: &PromptConfig, roles: &Roles) -> StyledText {
-    if input.failed() {
+/// The prompt character after the last command succeeded or failed, behind the design
+/// both share.
+pub(crate) fn character(
+    input: &PromptInput,
+    config: &PromptConfig,
+    roles: &Roles,
+) -> Vec<StyledText> {
+    let ending = if input.failed() {
         StyledText::new(&config.error_character, roles.prompt_error)
     } else {
         StyledText::new(&config.character, roles.prompt_success)
-    }
+    };
+    [
+        StyledText::new(&config.character_prefix, roles.prompt_prefix),
+        ending,
+    ]
+    .into_iter()
+    .filter(|piece| !piece.text.is_empty())
+    .collect()
 }
 
 fn user_style(input: &PromptInput, roles: &Roles) -> perilune_config::Style {

@@ -10,11 +10,14 @@ use super::{Field, SettingsMessage, SettingsState, Value};
 use crate::app::{App, Message};
 use crate::colors::{mix, to_iced};
 
-/// A complete look: the formats and the success mark that go with it.
+/// A complete look: the formats, and the prompt character and marks that go with it.
 struct Preset {
     name: &'static str,
     format: &'static str,
     right_format: &'static str,
+    character_prefix: &'static str,
+    character: &'static str,
+    error_character: &'static str,
     success_symbol: &'static str,
 }
 
@@ -23,18 +26,27 @@ const PRESETS: &[Preset] = &[
         name: "Classic",
         format: "$host$directory$git$trust$status",
         right_format: "$duration$time",
+        character_prefix: "",
+        character: "❯",
+        error_character: "❯",
         success_symbol: "",
     },
     Preset {
         name: "Framed",
-        format: "[╭ ](bright-black)$user[ @ ](bright-black)$directory $git$trust\n[╰─ ](bright-black)[ᓚ₍⑅^•⩊•^₎](magenta) $status $character",
-        right_format: "$duration$time",
-        success_symbol: "✓",
+        format: "[╭ ](bright-black)$user[ @ ](bright-black)$directory $git$trust\n[╰─ ](bright-black)$character",
+        right_format: "$status$duration$time",
+        character_prefix: "ᓚ₍⑅^•⩊•^₎ ",
+        character: "✓ ❯",
+        error_character: "✗ ❯",
+        success_symbol: "",
     },
     Preset {
         name: "Minimal",
         format: "$directory $character",
         right_format: "$git$status",
+        character_prefix: "",
+        character: "❯",
+        error_character: "❯",
         success_symbol: "",
     },
 ];
@@ -55,6 +67,18 @@ impl Preset {
             (
                 Field::PromptRightFormat,
                 value(self.right_format, &defaults.right_format),
+            ),
+            (
+                Field::PromptCharacterPrefix,
+                value(self.character_prefix, &defaults.character_prefix),
+            ),
+            (
+                Field::PromptCharacter,
+                value(self.character, &defaults.character),
+            ),
+            (
+                Field::PromptErrorCharacter,
+                value(self.error_character, &defaults.error_character),
             ),
             (
                 Field::StatusSuccessSymbol,
@@ -198,10 +222,11 @@ mod tests {
         let classic = PRESETS[0].edits();
         assert!(classic.iter().all(|(_, value)| *value == Value::Remove));
         let framed = PRESETS[1].edits();
-        assert_eq!(
-            framed[2],
-            (Field::StatusSuccessSymbol, Value::Text("✓".into()))
-        );
+        assert!(framed.contains(&(Field::PromptErrorCharacter, Value::Text("✗ ❯".into()))));
+        assert!(framed.contains(&(
+            Field::PromptCharacterPrefix,
+            Value::Text("ᓚ₍⑅^•⩊•^₎ ".into())
+        )));
         for preset in PRESETS {
             Format::parse(preset.format).unwrap();
             Format::parse(preset.right_format).unwrap();

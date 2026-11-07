@@ -39,8 +39,9 @@ const COLOR_ROLES: &[(&str, &str)] = &[
     ("git_untracked", "Untracked files"),
     ("status_error", "Exit status"),
     ("status_success", "Success mark"),
-    ("prompt_success", "Prompt character"),
-    ("prompt_error", "Prompt after an error"),
+    ("prompt_prefix", "Design before the prompt character"),
+    ("prompt_success", "Prompt character after a success"),
+    ("prompt_error", "Prompt character after a failure"),
     ("duration", "Duration"),
     ("time", "Clock"),
     ("host", "User and host"),
@@ -100,10 +101,19 @@ pub fn page<'a>(
         }),
         controls.section("Segments", segments),
         controls.section(
+            "Prompt character",
+            vec![
+                controls.entry("Design shown first", Field::PromptCharacterPrefix, "", 160.0),
+                controls.entry("After a success", Field::PromptCharacter, "❯", 160.0),
+                controls.entry("After a failure", Field::PromptErrorCharacter, "❯", 160.0),
+                controls.note(
+                    "The design comes before either one, as in ᓚ₍⑅^•⩊•^₎ ✓ ❯, and each takes its own colour below.",
+                ),
+            ],
+        ),
+        controls.section(
             "Symbols",
             vec![
-                controls.entry("Prompt character", Field::PromptCharacter, "❯", 90.0),
-                controls.entry("After an error", Field::PromptErrorCharacter, "❯", 90.0),
                 controls.entry("Success mark", Field::StatusSuccessSymbol, "✓", 90.0),
                 controls.entry("Error mark", Field::StatusSymbol, "✘", 90.0),
                 controls.entry("Home directory", Field::HomeSymbol, "~", 90.0),

@@ -137,12 +137,17 @@ Prompt formats name segments with `$`: `$user`, `$hostname`, `$host` (user@host,
 [prompt]
 format = '''
 [╭ ](bright-black)$user[ @ ](bright-black)$directory $git
-[╰─ ](bright-black)[ᓚ₍⑅^•⩊•^₎](magenta) $status $character'''
-right_format = "$time"
+[╰─ ](bright-black)$character'''
+right_format = "$status$time"
+character_prefix = "ᓚ₍⑅^•⩊•^₎ "   # shown before the character either way
+character = "✓ ❯"                  # after a success
+error_character = "✗ ❯"            # after a failure
 
-[prompt.status]
-success_symbol = "✓"        # shown after a command succeeds; empty shows nothing
+[prompt.colors]
+prompt_prefix = "magenta"
 ```
+
+`$status` shows the exit code after a failure, and `status.success_symbol` adds a mark such as `✓` after a success.
 
 Box-drawing and block characters are drawn to fill their cells, so frames join up whatever the font and line height, and characters from fallback fonts that are wider than a cell shrink to fit it.
 

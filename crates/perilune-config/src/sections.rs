@@ -161,8 +161,12 @@ pub struct PromptConfig {
     pub format: String,
     /// Segments aligned to the right edge of the info line.
     pub right_format: String,
+    /// The prompt character after a command succeeds.
     pub character: String,
+    /// The prompt character after a command fails.
     pub error_character: String,
+    /// Shown before the prompt character either way, such as a mascot.
+    pub character_prefix: String,
     /// Collapse finished prompts in scrollback to `transient_format`.
     pub transient: bool,
     pub transient_format: String,
@@ -223,6 +227,7 @@ prompt_colors!(
     status_success,
     prompt_success,
     prompt_error,
+    prompt_prefix,
     duration,
     time,
     host,
@@ -239,6 +244,7 @@ impl Default for PromptConfig {
             right_format: "$duration$time".into(),
             character: "❯".into(),
             error_character: "❯".into(),
+            character_prefix: String::new(),
             transient: true,
             transient_format: "❯".into(),
             directory: DirectorySegment::default(),
