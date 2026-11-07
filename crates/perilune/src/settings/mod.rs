@@ -7,6 +7,7 @@ mod fetch_labels;
 mod pages;
 mod prompt;
 mod prompt_format;
+mod themes;
 
 use std::fs;
 use std::path::Path;
@@ -215,6 +216,8 @@ pub struct SettingsState {
     prompt_input: perilune_prompt::PromptInput,
     fetch: fetch::FetchPage,
     format: prompt_format::FormatEditor,
+    /// Every theme to choose from: the built-in ones and those in the themes directory.
+    themes: Vec<String>,
 }
 
 impl SettingsState {
@@ -234,7 +237,21 @@ impl SettingsState {
             prompt_input: prompt::sample_input(),
             fetch: fetch::FetchPage::new(&config.fetch),
             format: prompt_format::FormatEditor::new(&config.prompt.format),
+            themes: perilune_config::BUILTIN_THEMES
+                .iter()
+                .map(|name| (*name).to_owned())
+                .collect(),
         }
+    }
+
+    /// Offers the user's own themes too, from `themes_dir`.
+    pub fn with_themes(mut self, themes_dir: &std::path::Path) -> Self {
+        self.themes = themes::names(themes_dir);
+        self
+    }
+
+    pub fn themes(&self) -> &[String] {
+        &self.themes
     }
 }
 
@@ -504,7 +521,7 @@ impl App {
         });
         self.settings = Some(SettingsWindow {
             id,
-            state: SettingsState::from_config(&self.config),
+            state: SettingsState::from_config(&self.config).with_themes(&self.paths.themes_dir()),
             focused: true,
         });
         opened.discard()

@@ -19,6 +19,7 @@ mod secrets;
 mod sessions;
 mod shell_init;
 mod suggest;
+mod theme_import;
 mod trust;
 
 use std::ffi::OsString;
@@ -99,6 +100,9 @@ enum Command {
         #[arg(short = 'n', long, default_value_t = 40)]
         count: usize,
     },
+    /// Themes: import one from iTerm2 or kitty.
+    #[command(subcommand)]
+    Theme(theme_import::ThemeCommand),
     /// Render the shell prompt (used by the shell plugin).
     #[command(hide = true)]
     Prompt(prompt::PromptArgs),
@@ -212,6 +216,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Agents { list } => agents::run(&paths, list),
         Command::Log { path, print, count } => log::run(path, print, count),
         Command::Prompt(args) => prompt::run(&paths, args),
+        Command::Theme(command) => theme_import::run(&paths, command),
         Command::Hook(args) => hook_cmd::run(&paths, args),
         Command::Pick(source) => pick::run(&paths, source),
         Command::Dir(command) => dirs::run(&paths, command),

@@ -1,7 +1,6 @@
 //! Pages made only of plain rows.
 
 use iced::Element;
-use perilune_config::BUILTIN_THEMES;
 
 use super::{Controls, Field, Value};
 use crate::app::Message;
@@ -12,8 +11,8 @@ pub fn appearance<'a>(controls: &Controls<'a>) -> Vec<Element<'a, Message>> {
             "Theme",
             vec![
                 controls.choice("Follows", Field::ThemeMode, &["system", "dark", "light"]),
-                controls.choice("Dark theme", Field::ThemeDark, BUILTIN_THEMES),
-                controls.choice("Light theme", Field::ThemeLight, BUILTIN_THEMES),
+                controls.choice_of("Dark theme", Field::ThemeDark, controls.themes()),
+                controls.choice_of("Light theme", Field::ThemeLight, controls.themes()),
             ],
         ),
         controls.section(

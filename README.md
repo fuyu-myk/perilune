@@ -160,7 +160,7 @@ That prints `╰─ ᓚ₍⑅^•⩊•^₎ ✓ ❯` after a success and `╰─
 
 Box-drawing and block characters are drawn to fill their cells, so frames join up whatever the font and line height, and characters from fallback fonts that are wider than a cell shrink to fit it.
 
-Built-in themes are `perilune-dark`, `perilune-light`, `catppuccin-mocha`, `catppuccin-latte`, `tokyo-night`, `gruvbox-dark`, `solarized-dark` and `solarized-light`. A file in `~/.config/perilune/themes/NAME.toml` adds or overrides one; `peri config theme-schema` describes the format.
+Built-in themes are `perilune-dark`, `perilune-light`, `catppuccin-mocha`, `catppuccin-latte`, `tokyo-night`, `gruvbox-dark`, `solarized-dark` and `solarized-light`. A file in `~/.config/perilune/themes/NAME.toml` adds or overrides one; `peri config theme-schema` describes the format. `peri theme import FILE` turns an iTerm2 `.itermcolors` file or a kitty theme into one, light or dark by its background, and Settings then offers it.
 
 `peri fetch` prints a summary of the machine (OS, model, kernel, uptime, packages, terminal, CPU, GPU, memory and battery) beside a moon or your own art, in the theme's colors. Set `on_new_session` to show it whenever a session's shell starts, ahead of any other output; fish's built-in welcome is then left out unless you set a greeting of your own:
 
