@@ -159,6 +159,7 @@ impl App {
             }
             AppEvent::ClipboardWrite { pane, text } => return self.on_clipboard_write(pane, text),
             AppEvent::Bell(pane) => return self.attention_for(pane),
+            AppEvent::OpenSession { pane, session } => return self.open_session(pane, session),
             AppEvent::CommandFinished { pane, record } => self.maybe_notify(pane, &record),
             AppEvent::Exited { pane, .. } => return self.close_pane(pane, Closing::Detach),
             AppEvent::AttachedElsewhere(pane) => {

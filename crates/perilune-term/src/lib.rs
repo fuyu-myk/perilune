@@ -351,6 +351,15 @@ impl<L: EventListener + Clone> Screen<L> {
         &mut self.term
     }
 
+    /// The grid alone, without images or scrollback, as a preview needs.
+    pub fn grid_snapshot(&mut self) -> Vec<u8> {
+        snapshot(
+            &mut self.term,
+            SnapshotOptions::default(),
+            self.scroll_region,
+        )
+    }
+
     /// Images still on screen are sent ahead of the grid, so their placeholders draw.
     pub fn snapshot(&mut self, options: SnapshotOptions) -> Vec<u8> {
         let mut out = graphics::transmissions(&self.graphics.store, &mut self.term);

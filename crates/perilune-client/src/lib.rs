@@ -15,7 +15,7 @@ use perilune_proto::{
     SessionId, SessionInfo, SessionName, WinSize, read_frame, write_frame,
 };
 
-pub use agents::{ExternalAgent, elsewhere};
+pub use agents::{ExternalAgent, SessionAgent, elsewhere, history, in_sessions};
 pub use discovery::{SessionEntry, list_sessions, live_sessions, prune_stale};
 pub use spawn::{SpawnOptions, default_shell, sibling_binary, spawn_host};
 
@@ -37,6 +37,8 @@ pub enum ClientError {
     Closed,
     #[error("could not start a session: {0}")]
     Spawn(String),
+    #[error("the session host declined: {0}")]
+    Refused(String),
     #[error(transparent)]
     Frame(#[from] FrameError),
     #[error(transparent)]
@@ -85,6 +87,15 @@ impl Connection {
     pub fn rename(&mut self, name: Option<SessionName>) -> Result<SessionInfo> {
         match self.request(&ClientMessage::Rename(name))? {
             HostMessage::Info(info) => Ok(info),
+            _ => Err(ClientError::UnexpectedReply),
+        }
+    }
+
+    /// The screen as it stands, without attaching: its size and a snapshot to replay.
+    pub fn peek(&mut self) -> Result<(WinSize, Vec<u8>)> {
+        match self.request(&ClientMessage::Peek)? {
+            HostMessage::Screen { size, snapshot } => Ok((size, snapshot)),
+            HostMessage::Error(reason) => Err(ClientError::Refused(reason)),
             _ => Err(ClientError::UnexpectedReply),
         }
     }

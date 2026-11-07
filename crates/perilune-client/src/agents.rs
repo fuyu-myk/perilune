@@ -1,11 +1,51 @@
-//! Agents running outside Perilune, found among this user's processes so they can be
-//! listed beside the ones in sessions, though only sessions can be opened.
+//! Agents to list: those in sessions, from the status files their hosts keep; recently
+//! finished ones, from the shared history; and those running outside Perilune, found
+//! among this user's processes, which can be listed but not opened.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use perilune_config::AgentsConfig;
+use perilune_config::{AgentsConfig, Paths};
+use perilune_proto::{AgentRun, AgentStatus, SessionInfo};
 use perilune_pty::ProcessEntry;
+
+use crate::Result;
+
+/// An agent in one of this user's sessions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionAgent {
+    pub session: SessionInfo,
+    pub status: AgentStatus,
+}
+
+/// Agents in running sessions. Hosts that predate agent tracking keep no status file, so
+/// their sessions are left out.
+pub fn in_sessions(paths: &Paths) -> Result<Vec<SessionAgent>> {
+    Ok(crate::live_sessions(paths)?
+        .into_iter()
+        .filter_map(|session| {
+            let text = std::fs::read(paths.agent_status_path(session.id.as_str())).ok()?;
+            let status = serde_json::from_slice(&text).ok()?;
+            Some(SessionAgent { session, status })
+        })
+        .collect())
+}
+
+/// Agents that ended within `hours` of `now_unix`, newest first. Lines that do not read
+/// as a run are skipped.
+pub fn history(paths: &Paths, hours: u32, now_unix: u64) -> Vec<AgentRun> {
+    let Ok(text) = std::fs::read_to_string(paths.agent_history_path()) else {
+        return Vec::new();
+    };
+    let cutoff = now_unix.saturating_sub(u64::from(hours) * 3600);
+    let mut runs: Vec<AgentRun> = text
+        .lines()
+        .filter_map(|line| serde_json::from_str::<AgentRun>(line).ok())
+        .filter(|run| run.ended_unix >= cutoff)
+        .collect();
+    runs.sort_by_key(|run| std::cmp::Reverse(run.ended_unix));
+    runs
+}
 
 /// Perilune's session host, whose descendants the sessions already track.
 const HOST: &str = "perilune-host";
@@ -193,5 +233,45 @@ mod tests {
         let helper = Path::new("/A/Visual Studio Code.app/Contents/Frameworks/Helper.app/x");
         assert_eq!(bundle_name(helper).as_deref(), Some("Visual Studio Code"));
         assert_eq!(bundle_name(Path::new("/usr/bin/zsh")), None);
+    }
+}
+
+#[cfg(test)]
+mod history_tests {
+    use super::*;
+
+    #[test]
+    fn the_history_lists_recent_runs_newest_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().to_path_buf();
+        let paths = Paths::from_lookup(|key| (key == "HOME").then(|| home.clone())).unwrap();
+        let run = |ended_unix: u64, task: &str| AgentRun {
+            program: "claude".into(),
+            session: "abcdefgh".into(),
+            session_name: None,
+            task: Some(task.into()),
+            cwd: None,
+            branch: None,
+            started_unix: ended_unix - 10,
+            ended_unix,
+            exit_code: Some(0),
+            last_lines: Vec::new(),
+        };
+        let lines: Vec<String> = [
+            run(100, "old"),
+            run(90_000, "earlier"),
+            run(95_000, "latest"),
+        ]
+        .iter()
+        .map(|run| serde_json::to_string(run).unwrap())
+        .chain(["not json".to_owned()])
+        .collect();
+        std::fs::create_dir_all(&paths.data_dir).unwrap();
+        std::fs::write(paths.agent_history_path(), lines.join("\n")).unwrap();
+        let tasks: Vec<String> = history(&paths, 24, 96_000)
+            .into_iter()
+            .filter_map(|run| run.task)
+            .collect();
+        assert_eq!(tasks, ["latest", "earlier"]);
     }
 }

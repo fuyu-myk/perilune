@@ -189,6 +189,8 @@ Each session notices when its foreground program is a coding agent (Claude Code,
 
 Finished agents are kept for a day with their task, directory, branch, exit status and last lines on screen. A detached session notifies when its agent needs you or ends.
 
+`peri agents` lists them all: the ones that need you first, then those working and waiting, those that finished lately, and agents running elsewhere on the machine, such as in another terminal, an editor or the Claude app, which can be listed but not opened. The selected agent's screen shows live beside the list. Enter opens it in a Perilune tab, or attaches to it in place when run from another terminal. `peri agents --list` prints the list instead.
+
 ```toml
 [agents]
 programs = ["claude", "codex", "gemini", "aider", "opencode", "my-agent"]

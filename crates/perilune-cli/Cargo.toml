@@ -32,6 +32,7 @@ signal-hook = "0.4"
 trash = "5"
 toml = "1"
 keyring = { version = "3.6", features = ["apple-native", "linux-native"] }
+ratatui = { version = "=0.30.2", default-features = false, features = ["crossterm"] }
 
 [dev-dependencies]
 tempfile.workspace = true

@@ -77,7 +77,10 @@ pub struct AttachRequest {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ClientMessage {
-    Hello { magic: [u8; 4], version: u16 },
+    Hello {
+        magic: [u8; 4],
+        version: u16,
+    },
     Attach(AttachRequest),
     Input(Vec<u8>),
     Resize(WinSize),
@@ -86,12 +89,19 @@ pub enum ClientMessage {
     Kill,
     QueryInfo,
     QueryLastOutput,
+    /// A look at the screen without attaching. Hosts older than this end the connection.
+    Peek,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HostMessage {
-    Welcome { version: u16, info: SessionInfo },
-    Incompatible { version: u16 },
+    Welcome {
+        version: u16,
+        info: SessionInfo,
+    },
+    Incompatible {
+        version: u16,
+    },
     Snapshot(Vec<u8>),
     SnapshotDone,
     Output(Vec<u8>),
@@ -101,6 +111,11 @@ pub enum HostMessage {
     AttachedElsewhere,
     Exited(ExitStatus),
     Error(String),
+    /// The screen as it stands, to replay on a terminal of `size`, for a preview.
+    Screen {
+        size: WinSize,
+        snapshot: Vec<u8>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

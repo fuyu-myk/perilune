@@ -428,6 +428,18 @@ impl Session {
             }
             ClientMessage::Kill => self.kill(),
             ClientMessage::QueryInfo => self.reply(conn, HostMessage::Info(self.info())),
+            ClientMessage::Peek => {
+                let snapshot = self.screen.grid_snapshot();
+                let reply = if snapshot.len() + 1024 > perilune_proto::MAX_FRAME_LEN {
+                    HostMessage::Error("the screen is too large to preview".into())
+                } else {
+                    HostMessage::Screen {
+                        size: self.size,
+                        snapshot,
+                    }
+                };
+                self.reply(conn, reply);
+            }
             ClientMessage::QueryLastOutput => {
                 let text = self.last_output.as_deref().map(fitting_tail);
                 self.reply(conn, HostMessage::LastOutput(text));

@@ -483,6 +483,42 @@ impl App {
         self.start_pane(Origin::Attach(session), Some(window))
     }
 
+    /// A program in `from` asked to show `session`: the tab showing it comes to the
+    /// front, or it opens in a new tab beside `from`. Sessions that are not running are
+    /// ignored, so stray output cannot open dead tabs.
+    pub fn open_session(&mut self, from: PaneId, session: SessionId) -> Task<Message> {
+        let shown = self
+            .panes
+            .values()
+            .find(|pane| pane.session_id() == Some(session))
+            .map(|pane| pane.id);
+        if let Some(shown) = shown
+            && let Some((window, tab)) = crate::workspace::find_window(self.windows.iter(), shown)
+        {
+            if let Some(state) = self.windows.get_mut(&window) {
+                state.select(tab);
+                if let Some(tab) = state.active_tab_mut()
+                    && let Some(handle) = tab.handle_of(shown)
+                {
+                    tab.focus = handle;
+                }
+            }
+            return window::gain_focus(window);
+        }
+        if !self.paths.socket_path(session.as_str()).exists() {
+            return Task::none();
+        }
+        let Some((window, _)) = crate::workspace::find_window(self.windows.iter(), from) else {
+            return Task::none();
+        };
+        let pane = self.attach_pane(window, session);
+        if let Some(state) = self.windows.get_mut(&window) {
+            state.add_tab(pane);
+        }
+        self.save_layout();
+        Task::none()
+    }
+
     fn estimated_grid(&self, window: window::Id) -> Option<WinSize> {
         let state = self.windows.get(&window)?;
         let cell = state.cell;

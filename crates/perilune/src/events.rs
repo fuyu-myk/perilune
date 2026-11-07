@@ -7,7 +7,7 @@ use iced::Subscription;
 use iced::futures::stream::{self, Stream};
 use perilune_client::SessionSender;
 use perilune_config::Config;
-use perilune_proto::{CommandRecord, ExitStatus, SessionInfo};
+use perilune_proto::{CommandRecord, ExitStatus, SessionId, SessionInfo};
 use tokio::sync::mpsc;
 
 use crate::pane::PaneId;
@@ -47,6 +47,11 @@ pub enum AppEvent {
     },
     AttachedElsewhere(PaneId),
     Disconnected(PaneId),
+    /// A program in a pane asked to show a session, as `peri agents` does.
+    OpenSession {
+        pane: PaneId,
+        session: SessionId,
+    },
     ConfigChanged(Result<Box<Config>, String>),
     Menu(String),
 }
@@ -65,6 +70,7 @@ impl fmt::Debug for AppEvent {
             Self::Exited { pane, status } => write!(f, "Exited({pane}, {status:?})"),
             Self::AttachedElsewhere(pane) => write!(f, "AttachedElsewhere({pane})"),
             Self::Disconnected(pane) => write!(f, "Disconnected({pane})"),
+            Self::OpenSession { pane, session } => write!(f, "OpenSession({pane}, {session})"),
             Self::ConfigChanged(result) => write!(f, "ConfigChanged(ok: {})", result.is_ok()),
             Self::Menu(id) => write!(f, "Menu({id})"),
         }

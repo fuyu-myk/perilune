@@ -26,6 +26,16 @@ pub enum Marker {
         title: Option<String>,
         body: String,
     },
+    /// `peri agents` asking Perilune to show a session.
+    OpenSession(String),
+}
+
+/// Session ids are eight characters of a-z and 2-7.
+fn is_session_id(text: &str) -> bool {
+    text.len() == 8
+        && text
+            .bytes()
+            .all(|byte| matches!(byte, b'a'..=b'z' | b'2'..=b'7'))
 }
 
 /// Longer notification text is cut, since it only labels the alert.
@@ -123,6 +133,9 @@ fn parse_osc(payload: &[u8]) -> Option<Marker> {
     }
     if let Some(note) = notification(text) {
         return Some(note);
+    }
+    if let Some(id) = text.strip_prefix("5379;open;") {
+        return is_session_id(id).then(|| Marker::OpenSession(id.to_owned()));
     }
     let url = text.strip_prefix("7;")?;
     let after_scheme = url.strip_prefix("file://")?;
@@ -225,6 +238,21 @@ mod tests {
             .into_iter()
             .map(|(_, marker)| marker)
             .collect()
+    }
+
+    #[test]
+    fn requests_to_open_a_session_carry_a_well_formed_id() {
+        assert_eq!(
+            scan_all(b"\x1b]5379;open;abcdefg2\x07"),
+            [Marker::OpenSession("abcdefg2".into())]
+        );
+        for bad in [
+            &b"\x1b]5379;open;../etc\x07"[..],
+            b"\x1b]5379;open;ABCDEFGH\x07",
+            b"\x1b]5379;open;abc\x07",
+        ] {
+            assert!(scan_all(bad).is_empty());
+        }
     }
 
     #[test]

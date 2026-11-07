@@ -358,6 +358,7 @@ impl Reader {
 
     fn feed(&self, bytes: &[u8]) {
         let mut cwd = None;
+        let mut opens = Vec::new();
         let mut screen = self
             .screen
             .lock()
@@ -370,9 +371,16 @@ impl Reader {
             Some(Marker::WorkingDirectory { path, .. }) => cwd = Some(path.clone()),
             Some(Marker::PromptStart) => marks.prompt_started(term),
             Some(Marker::InputStart) => marks.input_started(term),
+            Some(Marker::OpenSession(id)) => opens.extend(id.parse::<SessionId>().ok()),
             _ => {}
         });
         drop(marks);
+        for session in opens {
+            events::send(AppEvent::OpenSession {
+                pane: self.id,
+                session,
+            });
+        }
         screen.flush_expired_sync();
         if let Some(deadline) = screen.sync_deadline() {
             self.flush_sync_at(deadline);

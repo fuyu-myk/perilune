@@ -1,5 +1,6 @@
 //! `peri`: reach Perilune sessions from any terminal, and the helpers the shell plugin calls.
 
+mod agents;
 mod attach;
 mod check;
 mod config_cmd;
@@ -77,6 +78,13 @@ enum Command {
     Prune,
     /// Print the output of the last finished command in a session.
     LastOutput { target: Option<String> },
+    /// The AI agents in your sessions, finished lately or running elsewhere, with a live
+    /// preview; Enter opens one.
+    Agents {
+        /// Print the list instead of opening it.
+        #[arg(long)]
+        list: bool,
+    },
     /// Render the shell prompt (used by the shell plugin).
     #[command(hide = true)]
     Prompt(prompt::PromptArgs),
@@ -184,6 +192,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Kill { target } => sessions::kill(&paths, &target),
         Command::Prune => sessions::prune(&paths),
         Command::LastOutput { target } => sessions::last_output(&paths, target.as_deref()),
+        Command::Agents { list } => agents::run(&paths, list),
         Command::Prompt(args) => prompt::run(&paths, args),
         Command::Pick(source) => pick::run(&paths, source),
         Command::Dir(command) => dirs::run(&paths, command),
