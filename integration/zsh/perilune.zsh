@@ -64,6 +64,10 @@ __perilune_precmd() {
             print -rn -- "$__perilune_command" | "$__perilune_peri" history record \
                 --status $__perilune_status --duration $__perilune_duration --cwd "$PWD"
         fi
+        if __perilune_wants_hook postexec; then
+            ( print -rn -- "$__perilune_command" | "$__perilune_peri" hook postexec --cwd "$PWD" \
+                --status $__perilune_status --duration $__perilune_duration &>/dev/null & )
+        fi
     else
         __perilune_duration=0
     fi
@@ -71,6 +75,16 @@ __perilune_precmd() {
     __perilune_refresh_env
     __perilune_render
     ( "$__perilune_peri" prompt --refresh --notify $$ &>/dev/null & )
+    if __perilune_wants_hook prompt; then
+        ( "$__perilune_peri" hook prompt --cwd "$PWD" --status $__perilune_status </dev/null &>/dev/null & )
+    fi
+}
+
+# Plugins hear about the shell only for events one of them asked for: a marker file per
+# event, tested without starting a process. Hooks run in the background, so a slow
+# plugin never holds up the prompt.
+__perilune_wants_hook() {
+    [[ -n "$__perilune_hooks" && -e "$__perilune_hooks/$1" ]]
 }
 
 __perilune_preexec() {
@@ -78,6 +92,9 @@ __perilune_preexec() {
     __perilune_ran=1
     __perilune_command="$1"
     print -n "\e]133;C;cmdline_url=$(__perilune_urlencode "$1")\e\\"
+    if __perilune_wants_hook preexec; then
+        ( print -rn -- "$1" | "$__perilune_peri" hook preexec --cwd "$PWD" &>/dev/null & )
+    fi
 }
 
 TRAPUSR1() {
@@ -107,6 +124,9 @@ __perilune_apply_env() {
 
 __perilune_chpwd() {
     ( "$__perilune_peri" dir add -- "$PWD" &>/dev/null & )
+    if __perilune_wants_hook chdir; then
+        ( "$__perilune_peri" hook chdir --cwd "$PWD" </dev/null &>/dev/null & )
+    fi
     __perilune_apply_env
 }
 

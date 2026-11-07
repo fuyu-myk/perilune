@@ -8,6 +8,7 @@ mod dirs;
 mod doctor;
 mod fetch;
 mod history;
+mod hook_cmd;
 mod import;
 mod log;
 mod pick;
@@ -101,6 +102,9 @@ enum Command {
     /// Render the shell prompt (used by the shell plugin).
     #[command(hide = true)]
     Prompt(prompt::PromptArgs),
+    /// Tell plugins what the shell is doing (used by the shell plugin).
+    #[command(hide = true)]
+    Hook(hook_cmd::HookArgs),
     /// Fuzzy-pick a file, directory or session.
     #[command(subcommand)]
     Pick(pick::PickSource),
@@ -208,6 +212,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Agents { list } => agents::run(&paths, list),
         Command::Log { path, print, count } => log::run(path, print, count),
         Command::Prompt(args) => prompt::run(&paths, args),
+        Command::Hook(args) => hook_cmd::run(&paths, args),
         Command::Pick(source) => pick::run(&paths, source),
         Command::Dir(command) => dirs::run(&paths, command),
         Command::Z { keywords } => dirs::run(&paths, dirs::DirCommand::Query { keywords }),

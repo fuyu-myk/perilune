@@ -1,7 +1,7 @@
 //! `peri init fish`: the settings the fish plugin reads, generated from config.toml.
 //!
-//! Only fixed function names and validated key chords are emitted, so nothing from
-//! the config file can inject shell code.
+//! Only fixed function names, validated key chords and quoted paths are emitted, so
+//! nothing from the config file can inject shell code.
 
 use std::fmt::Write as _;
 use std::process::ExitCode;
@@ -11,13 +11,19 @@ use perilune_config::{Chord, Config, Paths, ShellAction};
 
 pub fn run(paths: &Paths, shell: &str, cli: clap::Command) -> Result<ExitCode> {
     let config = Config::load(paths).unwrap_or_default();
+    let hooks = crate::hook_cmd::markers_dir(paths);
     match shell {
         "fish" => print!(
-            "{}{}{FISH_SESSION_COMPLETIONS}",
+            "{}set -g __perilune_hooks {}\n{}{FISH_SESSION_COMPLETIONS}",
             fish_init(&config),
+            crate::hook_cmd::quoted(&hooks, true),
             completions(clap_complete::Shell::Fish, cli)
         ),
-        "zsh" => print!("{}", zsh_init(&config)),
+        "zsh" => println!(
+            "{}typeset -g __perilune_hooks={}",
+            zsh_init(&config),
+            crate::hook_cmd::quoted(&hooks, false)
+        ),
         other => bail!("{other:?} is not supported; use fish or zsh"),
     }
     Ok(ExitCode::SUCCESS)

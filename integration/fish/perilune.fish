@@ -196,6 +196,41 @@ function __perilune_record_history --on-event fish_postexec
     printf '%s' $argv[1] | command $__perilune_peri history record --status $last_status --duration $duration --cwd $PWD
 end
 
+# Plugins hear about the shell only for events one of them asked for: a marker file per
+# event, tested without starting a process. Hooks run in the background, so a slow
+# plugin never holds up the prompt.
+function __perilune_wants_hook
+    set -q __perilune_hooks; and test -e $__perilune_hooks/$argv[1]
+end
+
+function __perilune_hook_preexec --on-event fish_preexec
+    __perilune_wants_hook preexec; or return
+    printf '%s' $argv[1] | command $__perilune_peri hook preexec --cwd $PWD &>/dev/null &
+    disown 2>/dev/null
+end
+
+function __perilune_hook_postexec --on-event fish_postexec
+    set -l last_status $status
+    __perilune_wants_hook postexec; or return
+    set -l duration 0
+    set -q CMD_DURATION; and set duration $CMD_DURATION
+    printf '%s' $argv[1] | command $__perilune_peri hook postexec --cwd $PWD --status $last_status --duration $duration &>/dev/null &
+    disown 2>/dev/null
+end
+
+function __perilune_hook_prompt --on-event fish_prompt
+    set -l last_status $status
+    __perilune_wants_hook prompt; or return
+    command $__perilune_peri hook prompt --cwd $PWD --status $last_status </dev/null &>/dev/null &
+    disown 2>/dev/null
+end
+
+function __perilune_hook_chdir --on-variable PWD
+    __perilune_wants_hook chdir; or return
+    command $__perilune_peri hook chdir --cwd $PWD </dev/null &>/dev/null &
+    disown 2>/dev/null
+end
+
 function forget-last --description 'Remove the previous command from history'
     command $__perilune_peri history forget-last
 end
