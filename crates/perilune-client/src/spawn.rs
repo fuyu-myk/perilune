@@ -24,6 +24,8 @@ pub struct SpawnOptions {
     pub name: Option<SessionName>,
     pub command: Vec<OsString>,
     pub login: bool,
+    /// End the session when its client detaches or goes away, instead of keeping it.
+    pub ephemeral: bool,
     pub scrollback: usize,
     pub foreground: Option<String>,
     pub background: Option<String>,
@@ -38,6 +40,7 @@ impl SpawnOptions {
             name: None,
             command: vec![default_shell().into_os_string()],
             login: true,
+            ephemeral: false,
             scrollback: 10_000,
             foreground: None,
             background: None,
@@ -72,6 +75,9 @@ pub fn spawn_host(paths: &Paths, options: &SpawnOptions) -> Result<SessionId> {
     }
     if let Some(name) = &options.name {
         command.arg("--name").arg(name.as_str());
+    }
+    if options.ephemeral {
+        command.arg("--ephemeral");
     }
     if options.login {
         command.arg("--login");

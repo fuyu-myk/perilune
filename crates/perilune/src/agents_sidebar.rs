@@ -1,0 +1,227 @@
+//! The agents sidebar: every agent at a glance down the right of a window, grouped by
+//! what it needs. Clicking one shows its session.
+
+use iced::widget::{Column, Space, button, column, container, row, text};
+use iced::{Background, Border, Color, Element, Fill, Length, window};
+use perilune_proto::{AgentRun, AgentState};
+use perilune_safety::text::strip;
+
+use crate::agents::Shown;
+use crate::app::{App, Message};
+use crate::colors::{mix, to_iced};
+
+pub const WIDTH: f32 = 300.0;
+
+struct Colors {
+    text: Color,
+    muted: Color,
+    panel: Color,
+    hover: Color,
+    border: Color,
+    needs: Color,
+    working: Color,
+    good: Color,
+    bad: Color,
+}
+
+impl Colors {
+    fn of(app: &App) -> Self {
+        let palette = &app.palette;
+        let alpha = crate::glass::background_alpha(&app.config);
+        Self {
+            text: to_iced(palette.foreground),
+            muted: to_iced(mix(palette.foreground, palette.background, 0.45)),
+            panel: to_iced(mix(palette.background, palette.foreground, 0.04)).scale_alpha(alpha),
+            hover: to_iced(mix(palette.background, palette.foreground, 0.1)),
+            border: to_iced(mix(palette.background, palette.foreground, 0.14)),
+            needs: to_iced(palette.indexed[3]),
+            working: to_iced(palette.indexed[6]),
+            good: to_iced(palette.indexed[2]),
+            bad: to_iced(palette.indexed[1]),
+        }
+    }
+}
+
+/// What one card shows.
+struct Card {
+    dot: Color,
+    title: String,
+    age: String,
+    detail: Option<String>,
+    place: String,
+    open: Option<Message>,
+}
+
+pub fn view<'a>(app: &App, window: window::Id) -> Element<'a, Message> {
+    let colors = Colors::of(app);
+    let close = button(text("×").size(15).color(colors.muted))
+        .padding([0, 8])
+        .style(button::text)
+        .on_press(Message::Action(
+            window,
+            perilune_config::AppAction::AgentsSidebar,
+        ));
+    let header = row![
+        text("Agents").size(14).color(colors.text),
+        Space::new().width(Fill),
+        close
+    ]
+    .align_y(iced::Center);
+    let mut list = Column::new().spacing(4);
+    match &app.agents.shown {
+        None => list = list.push(text("Looking for agents…").size(12).color(colors.muted)),
+        Some(shown) if shown.board.is_empty() => {
+            list = list.push(
+                text("No agents running, finished lately or found elsewhere.")
+                    .size(12)
+                    .color(colors.muted),
+            );
+        }
+        Some(shown) => {
+            for (title, cards) in sections(window, shown, &colors) {
+                if cards.is_empty() {
+                    continue;
+                }
+                list =
+                    list.push(container(text(title).size(11).color(colors.muted)).padding([8, 2]));
+                for card in cards {
+                    list = list.push(card_view(card, &colors));
+                }
+            }
+        }
+    }
+    let panel = colors.panel;
+    let border = colors.border;
+    container(
+        column![header, crate::chrome::quiet_scroll(list)]
+            .spacing(8)
+            .padding([10, 12]),
+    )
+    .width(Length::Fixed(WIDTH))
+    .height(Fill)
+    .style(move |_| container::Style {
+        background: Some(Background::Color(panel)),
+        border: Border {
+            color: border,
+            width: 1.0,
+            radius: 0.0.into(),
+        },
+        ..container::Style::default()
+    })
+    .into()
+}
+
+fn sections(window: window::Id, shown: &Shown, colors: &Colors) -> Vec<(&'static str, Vec<Card>)> {
+    let now = shown.at_unix;
+    let ago = |then: u64| perilune_client::ago(now, then);
+    let folder = |cwd: Option<&str>| {
+        let Some(cwd) = cwd else {
+            return String::new();
+        };
+        let name = strip(perilune_client::folder_name(cwd));
+        match shown.branches.get(cwd) {
+            Some(branch) => format!("{name} ({})", strip(branch)),
+            None => name,
+        }
+    };
+    let session = |agent: &perilune_client::SessionAgent| {
+        let dot = match agent.status.state {
+            AgentState::NeedsInput => colors.needs,
+            AgentState::Working => colors.working,
+            AgentState::Waiting => colors.muted,
+        };
+        Card {
+            dot,
+            title: strip(&format!(
+                "{} · {}",
+                agent.status.program,
+                agent.session.label()
+            )),
+            age: ago(agent.status.since_unix),
+            detail: agent
+                .status
+                .message
+                .as_deref()
+                .or(agent.status.task.as_deref())
+                .map(strip),
+            place: folder(agent.status.cwd.as_deref()),
+            open: Some(Message::OpenAgent(window, agent.session.id)),
+        }
+    };
+    let finished = |run: &AgentRun| {
+        let failed = run.exit_code.is_some_and(|code| code != 0);
+        let live = run
+            .session
+            .parse::<perilune_proto::SessionId>()
+            .ok()
+            .filter(|id| shown.live.contains(id));
+        Card {
+            dot: if failed { colors.bad } else { colors.good },
+            title: strip(&format!(
+                "{} · {}",
+                run.program,
+                run.session_name.as_deref().unwrap_or(&run.session)
+            )),
+            age: format!("{} ago", ago(run.ended_unix)),
+            detail: run.task.as_deref().map(strip),
+            place: folder(run.cwd.as_deref()),
+            open: live.map(|id| Message::OpenAgent(window, id)),
+        }
+    };
+    let elsewhere = |agent: &perilune_client::ExternalAgent| Card {
+        dot: colors.muted,
+        title: strip(&format!(
+            "{} · in {}",
+            agent.program,
+            agent.app.as_deref().unwrap_or("another app")
+        )),
+        age: ago(agent.started_unix),
+        detail: None,
+        place: folder(agent.cwd.as_deref().and_then(|cwd| cwd.to_str())),
+        open: None,
+    };
+    let board = &shown.board;
+    vec![
+        ("NEEDS YOU", board.needs_you.iter().map(session).collect()),
+        ("WORKING", board.working.iter().map(session).collect()),
+        ("WAITING", board.waiting.iter().map(session).collect()),
+        ("FINISHED", board.finished.iter().map(finished).collect()),
+        ("ELSEWHERE", board.elsewhere.iter().map(elsewhere).collect()),
+    ]
+}
+
+fn card_view<'a>(card: Card, colors: &Colors) -> Element<'a, Message> {
+    let (text_color, muted, hover) = (colors.text, colors.muted, colors.hover);
+    let dimmed = card.open.is_none();
+    let title_color = if dimmed { muted } else { text_color };
+    let mut body = Column::new().spacing(2).push(
+        row![
+            text("●").size(10).color(card.dot),
+            text(card.title).size(13).color(title_color).width(Fill),
+            text(card.age).size(11).color(muted),
+        ]
+        .spacing(8)
+        .align_y(iced::Center),
+    );
+    if let Some(detail) = card.detail {
+        body = body.push(text(detail).size(12).color(title_color));
+    }
+    if !card.place.is_empty() {
+        body = body.push(text(card.place).size(11).color(muted));
+    }
+    button(body)
+        .padding([6, 8])
+        .width(Fill)
+        .on_press_maybe(card.open)
+        .style(move |_, status| button::Style {
+            background: matches!(status, button::Status::Hovered)
+                .then_some(Background::Color(hover)),
+            text_color,
+            border: Border {
+                radius: 6.0.into(),
+                ..Border::default()
+            },
+            ..button::Style::default()
+        })
+        .into()
+}

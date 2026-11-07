@@ -45,7 +45,7 @@ pub fn window_view(app: &App, window: window::Id) -> Element<'_, Message> {
             let multiple = tab.grid.len() > 1;
             let focus = tab.focus;
             let grid = pane_grid(&tab.grid, |handle, pane, _| {
-                let focused = handle == focus && state.focused;
+                let focused = handle == focus && state.focused && state.floating.is_none();
                 pane_grid::Content::new(pane_body(app, state, *pane, focused)).style(
                     move |theme: &IcedTheme| {
                         let palette = theme.extended_palette();
@@ -94,7 +94,15 @@ pub fn window_view(app: &App, window: window::Id) -> Element<'_, Message> {
     if let Some(Overlay::Search(search)) = app.overlays.get(&window) {
         layout = layout.push(crate::search::bar(app, window, search));
     }
-    layout = layout.push(container(body).width(Fill).height(Fill));
+    let body = container(body).width(Fill).height(Fill);
+    layout = if state.agents_sidebar {
+        layout.push(iced::widget::row![
+            body,
+            crate::agents_sidebar::view(app, window)
+        ])
+    } else {
+        layout.push(body)
+    };
     if tabs_below {
         layout = layout.push(bar_background(app, tab_bar(app, window, state)));
     }
@@ -116,6 +124,9 @@ pub fn window_view(app: &App, window: window::Id) -> Element<'_, Message> {
             crate::dialog::toast(app, window, notice, clear_of_tabs)
         ]
         .into();
+    }
+    if let Some(pane) = state.floating {
+        base = stack![base, floating(app, window, state, pane)].into();
     }
     if let Some(dragging) = crate::tab_drag::overlay(app, window) {
         base = stack![base, dragging].into();
@@ -147,6 +158,48 @@ fn split_style(app: &App) -> impl Fn(&IcedTheme) -> pane_grid::Style + 'static {
             hovered_split: line,
         }
     }
+}
+
+/// `peri agents` floating over the window. A click outside it closes it.
+fn floating<'a>(
+    app: &'a App,
+    window: window::Id,
+    state: &WindowState,
+    pane: PaneId,
+) -> Element<'a, Message> {
+    let width = (state.size.width * 0.86).min(1200.0);
+    let height = (state.size.height * 0.8).max(200.0);
+    let border = to_iced(mix(app.palette.background, app.palette.foreground, 0.25));
+    let background = to_iced(app.palette.background);
+    let card = container(pane_body(app, state, pane, state.focused))
+        .width(Length::Fixed(width))
+        .height(Length::Fixed(height))
+        .padding(2)
+        .style(move |_| container::Style {
+            background: Some(Background::Color(background)),
+            border: Border {
+                color: border,
+                width: 1.0,
+                radius: 10.0.into(),
+            },
+            shadow: iced::Shadow {
+                color: Color::from_rgba(0.0, 0.0, 0.0, 0.35),
+                offset: iced::Vector::new(0.0, 12.0),
+                blur_radius: 36.0,
+            },
+            ..container::Style::default()
+        });
+    iced::widget::opaque(
+        iced::widget::mouse_area(
+            container(iced::widget::opaque(card))
+                .center(Fill)
+                .style(|_| container::Style {
+                    background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.25))),
+                    ..container::Style::default()
+                }),
+        )
+        .on_press(Message::CloseFloating(window)),
+    )
 }
 
 fn pane_body<'a>(

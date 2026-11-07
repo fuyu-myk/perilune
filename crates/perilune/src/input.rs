@@ -350,7 +350,7 @@ impl App {
         let Some(text) = text.filter(|text| !text.is_empty()) else {
             return Task::none();
         };
-        let window = crate::workspace::find_window(self.windows.iter(), pane).map(|(id, _)| id);
+        let window = crate::workspace::window_of(self.windows.iter(), pane);
         if window.is_some_and(|window| self.overlays.contains_key(&window)) {
             return Task::none();
         }

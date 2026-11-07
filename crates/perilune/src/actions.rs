@@ -11,9 +11,46 @@ use crate::overlay::Overlay;
 use crate::palette::{PaletteMode, PaletteState};
 use crate::workspace::{WindowState, axis_for_split_down, axis_for_split_right};
 
+/// What an action does to the floating agents pane, which sits outside the layout.
+#[derive(Debug, PartialEq, Eq)]
+enum Floating {
+    /// The action works on the floating pane itself, or on the app as a whole.
+    Keep,
+    /// The action would work on a pane behind it, so it only puts the floating pane away.
+    Close,
+    /// The floating pane goes, then the action goes ahead.
+    CloseAndGo,
+}
+
+fn floating_rule(action: AppAction) -> Floating {
+    use AppAction::*;
+    match action {
+        Agents | AgentsSidebar | Copy | Paste | ClearScrollback | FontBigger | FontSmaller
+        | FontReset | Settings | ReloadConfig | Quit | Unbound => Floating::Keep,
+        ClosePane | CloseTab | EndSession | MovePaneToTab | MovePaneToWindow | ZoomPane
+        | FocusLeft | FocusRight | FocusUp | FocusDown | ResizeLeft | ResizeRight | ResizeUp
+        | ResizeDown | PreviousPrompt | NextPrompt | CopyLastOutput => Floating::Close,
+        _ => Floating::CloseAndGo,
+    }
+}
+
 impl App {
     pub fn perform(&mut self, window: window::Id, action: AppAction) -> Task<Message> {
         use AppAction::*;
+        if self
+            .windows
+            .get(&window)
+            .is_some_and(|state| state.floating.is_some())
+        {
+            match floating_rule(action) {
+                Floating::Keep => {}
+                Floating::Close => {
+                    self.close_floating(window);
+                    return Task::none();
+                }
+                Floating::CloseAndGo => self.close_floating(window),
+            }
+        }
         match action {
             NewTab => {
                 let cwd = self.focused_cwd(window);
@@ -115,6 +152,8 @@ impl App {
                     tab.toggle_zoom();
                 }
             }
+            Agents => return self.toggle_floating_agents(window),
+            AgentsSidebar => return self.toggle_agents_sidebar(window),
             Palette | Sessions => {
                 let mode = if action == Palette {
                     PaletteMode::Commands
@@ -248,5 +287,20 @@ impl App {
         state.add_tab(pane);
         self.save_layout();
         Task::none()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn actions_on_a_pane_behind_the_floating_list_only_close_it() {
+        assert_eq!(floating_rule(AppAction::Paste), Floating::Keep);
+        assert_eq!(floating_rule(AppAction::Agents), Floating::Keep);
+        assert_eq!(floating_rule(AppAction::ClosePane), Floating::Close);
+        assert_eq!(floating_rule(AppAction::ZoomPane), Floating::Close);
+        assert_eq!(floating_rule(AppAction::NewTab), Floating::CloseAndGo);
+        assert_eq!(floating_rule(AppAction::Find), Floating::CloseAndGo);
     }
 }

@@ -1,6 +1,8 @@
 //! Perilune: a native terminal whose panes are persistent sessions.
 
 mod actions;
+mod agents;
+mod agents_sidebar;
 mod app;
 mod chrome;
 mod colors;

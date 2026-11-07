@@ -70,6 +70,8 @@ mod native {
 
     const VIEW: &[Entry] = &[
         Some(("Command Palette…", AppAction::Palette)),
+        Some(("Agents…", AppAction::Agents)),
+        Some(("Agents Sidebar", AppAction::AgentsSidebar)),
         None,
         Some(("Bigger", AppAction::FontBigger)),
         Some(("Smaller", AppAction::FontSmaller)),

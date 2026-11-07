@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use perilune_proto::CommandRecord;
 use perilune_safety::text::strip;
 
+use crate::agents::Notice;
 use crate::app::App;
 use crate::chrome::truncate;
 use crate::pane::PaneId;
@@ -13,19 +14,62 @@ use crate::pane::PaneId;
 const MIN_GAP: Duration = Duration::from_secs(2);
 
 impl App {
-    pub fn maybe_notify(&mut self, pane: PaneId, record: &CommandRecord) {
-        let settings = self.config.app.notifications;
-        if !settings.enabled || record.duration_ms < settings.min_duration.0 {
-            return;
-        }
-        let visible = crate::workspace::find_window(self.windows.iter(), pane)
+    /// Whether the pane's tab is in front in a focused window.
+    fn in_sight(&self, pane: PaneId) -> bool {
+        crate::workspace::find_window(self.windows.iter(), pane)
             .and_then(|(window, tab)| {
                 self.windows
                     .get(&window)
                     .map(|state| state.focused && state.active == tab)
             })
-            .unwrap_or(false);
-        if visible
+            .unwrap_or(false)
+    }
+
+    /// One notification for agents in tabs out of sight. False when one went out moments
+    /// ago, so the caller can keep them for later.
+    pub fn notify_agents(&mut self, notices: &[Notice]) -> bool {
+        if self
+            .last_notification
+            .is_some_and(|at| at.elapsed() < MIN_GAP)
+        {
+            return false;
+        }
+        let out_of_sight: Vec<&Notice> = notices
+            .iter()
+            .filter(|notice| self.panes.contains_key(&notice.pane) && !self.in_sight(notice.pane))
+            .collect();
+        let (title, body) = match out_of_sight.as_slice() {
+            [] => return true,
+            [notice] => {
+                let label = self
+                    .panes
+                    .get(&notice.pane)
+                    .map(crate::pane::Pane::label)
+                    .unwrap_or_default();
+                (
+                    format!("{} in {}", strip(&notice.title), strip(&label)),
+                    strip(&notice.body),
+                )
+            }
+            many => (
+                format!("{} agents need a look", many.len()),
+                many.iter()
+                    .map(|notice| strip(&notice.title))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            ),
+        };
+        self.last_notification = Some(Instant::now());
+        show(&title, &truncate(&body, 120));
+        true
+    }
+
+    pub fn maybe_notify(&mut self, pane: PaneId, record: &CommandRecord) {
+        let settings = self.config.app.notifications;
+        if !settings.enabled || record.duration_ms < settings.min_duration.0 {
+            return;
+        }
+        if self.in_sight(pane)
             || self
                 .last_notification
                 .is_some_and(|at| at.elapsed() < MIN_GAP)

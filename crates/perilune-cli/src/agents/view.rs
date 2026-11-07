@@ -10,6 +10,8 @@ use ratatui::style::{Color, Modifier, Style, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Cell, Paragraph, Row, Table, TableState};
 
+use perilune_client::{ago, folder_name};
+
 use super::{Entry, Section};
 
 /// Below this width the preview is left out.
@@ -182,17 +184,9 @@ pub fn fields(entry: &Entry, now_unix: u64) -> Fields {
     }
 }
 
-/// The folder's own name, which is what fits a narrow column and tells projects apart.
-fn folder(dir: &str) -> &str {
-    dir.trim_end_matches('/')
-        .rsplit('/')
-        .find(|part| !part.is_empty())
-        .unwrap_or(dir)
-}
-
 fn row(entry: &Entry, now_unix: u64) -> Row<'static> {
     let fields = fields(entry, now_unix);
-    let mut dir = vec![Span::raw(folder(&fields.dir).to_owned())];
+    let mut dir = vec![Span::raw(folder_name(&fields.dir).to_owned())];
     if let Some(branch) = fields.branch {
         dir.push(format!(" ({branch})").dim());
     }
@@ -216,36 +210,5 @@ fn glyph(entry: &Entry) -> (&'static str, Color) {
         Entry::Finished(run) if run.exit_code.unwrap_or(0) == 0 => ("✓", Color::Green),
         Entry::Finished(_) => ("✗", Color::Red),
         Entry::Elsewhere(_) => ("·", Color::DarkGray),
-    }
-}
-
-/// "12s", "4m", "3h", "2d".
-pub fn ago(now_unix: u64, then_unix: u64) -> String {
-    let seconds = now_unix.saturating_sub(then_unix);
-    match seconds {
-        0..60 => format!("{seconds}s"),
-        60..3600 => format!("{}m", seconds / 60),
-        3600..86_400 => format!("{}h", seconds / 3600),
-        _ => format!("{}d", seconds / 86_400),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn rows_show_the_folder_not_the_whole_path() {
-        assert_eq!(folder("~/Documents/Coding/perilune"), "perilune");
-        assert_eq!(folder("/work/"), "work");
-        assert_eq!(folder("~"), "~");
-    }
-
-    #[test]
-    fn ages_read_in_the_largest_whole_unit() {
-        assert_eq!(ago(100, 88), "12s");
-        assert_eq!(ago(10_000, 9_700), "5m");
-        assert_eq!(ago(100_000, 90_000), "2h");
-        assert_eq!(ago(400_000, 200_000), "2d");
     }
 }

@@ -128,6 +128,9 @@ pub struct WindowState {
     pub cell: Size,
     /// Content extends under the macOS title bar, so this much stays clear at the top.
     pub titlebar: f32,
+    pub agents_sidebar: bool,
+    /// `peri agents` floating over the window, which takes the keyboard while open.
+    pub floating: Option<PaneId>,
 }
 
 /// The usual macOS title bar height, until the window reports its own.
@@ -143,6 +146,8 @@ impl WindowState {
             size: Size::new(960.0, 640.0),
             cell: Size::new(8.0, 16.0),
             titlebar: DEFAULT_TITLEBAR,
+            agents_sidebar: false,
+            floating: None,
         }
     }
 
@@ -155,7 +160,8 @@ impl WindowState {
     }
 
     pub fn focused_pane(&self) -> Option<PaneId> {
-        self.active_tab().and_then(Tab::focused_pane)
+        self.floating
+            .or_else(|| self.active_tab().and_then(Tab::focused_pane))
     }
 
     pub fn panes(&self) -> impl Iterator<Item = PaneId> + '_ {
@@ -282,9 +288,35 @@ pub fn find_window<'a>(
         .find_map(|(id, state)| state.locate(pane).map(|tab| (*id, tab)))
 }
 
+/// The window showing a pane, in a tab or floating over it.
+pub fn window_of<'a>(
+    windows: impl Iterator<Item = (&'a window::Id, &'a WindowState)>,
+    pane: PaneId,
+) -> Option<window::Id> {
+    windows
+        .into_iter()
+        .find(|(_, state)| state.floating == Some(pane) || state.locate(pane).is_some())
+        .map(|(id, _)| *id)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_floating_pane_takes_the_keyboard_while_open() {
+        let mut state = WindowState::new();
+        state.add_tab(1);
+        assert_eq!(state.focused_pane(), Some(1));
+        state.floating = Some(9);
+        assert_eq!(state.focused_pane(), Some(9));
+        let id = window::Id::unique();
+        let windows = [(id, state)];
+        let all = || windows.iter().map(|(id, state)| (id, state));
+        assert_eq!(window_of(all(), 9), Some(id), "floating");
+        assert_eq!(window_of(all(), 1), Some(id), "in a tab");
+        assert_eq!(window_of(all(), 2), None);
+    }
 
     #[test]
     fn splitting_focuses_the_new_pane_and_closing_refocuses_a_sibling() {

@@ -30,7 +30,7 @@ const SOCKET_PATH_MAX: usize = if cfg!(target_os = "macos") { 103 } else { 107 }
 const SAMPLE_SESSION_ID: &str = "xxxxxxxx";
 
 /// Where Perilune keeps its files. Each location can be overridden for tests and sandboxes.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Paths {
     pub config_dir: PathBuf,
     pub config_file: PathBuf,

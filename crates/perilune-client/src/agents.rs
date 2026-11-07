@@ -5,8 +5,10 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use std::cmp::Reverse;
+
 use perilune_config::{AgentsConfig, Paths};
-use perilune_proto::{AgentRun, AgentStatus, SessionInfo};
+use perilune_proto::{AgentRun, AgentState, AgentStatus, SessionId, SessionInfo};
 use perilune_pty::ProcessEntry;
 
 use crate::Result;
@@ -24,11 +26,78 @@ pub fn in_sessions(paths: &Paths) -> Result<Vec<SessionAgent>> {
     Ok(crate::live_sessions(paths)?
         .into_iter()
         .filter_map(|session| {
-            let text = std::fs::read(paths.agent_status_path(session.id.as_str())).ok()?;
-            let status = serde_json::from_slice(&text).ok()?;
+            let status = status_of(paths, session.id)?;
             Some(SessionAgent { session, status })
         })
         .collect())
+}
+
+/// What the agent in one session is doing, from its host's status file alone, without
+/// connecting: cheap enough to ask every second.
+pub fn status_of(paths: &Paths, id: SessionId) -> Option<AgentStatus> {
+    let text = std::fs::read(paths.agent_status_path(id.as_str())).ok()?;
+    serde_json::from_slice(&text).ok()
+}
+
+/// How long ago, in the largest whole unit: "12s", "4m", "3h", "2d".
+pub fn ago(now_unix: u64, then_unix: u64) -> String {
+    let seconds = now_unix.saturating_sub(then_unix);
+    match seconds {
+        0..60 => format!("{seconds}s"),
+        60..3600 => format!("{}m", seconds / 60),
+        3600..86_400 => format!("{}h", seconds / 3600),
+        _ => format!("{}d", seconds / 86_400),
+    }
+}
+
+/// A directory's own name, which is what fits a narrow column and tells projects apart.
+pub fn folder_name(dir: &str) -> &str {
+    dir.trim_end_matches('/')
+        .rsplit('/')
+        .find(|part| !part.is_empty())
+        .unwrap_or(dir)
+}
+
+/// Every agent to show, grouped by what it needs.
+#[derive(Debug, Clone, Default)]
+pub struct Board {
+    /// The one that has waited longest first.
+    pub needs_you: Vec<SessionAgent>,
+    pub working: Vec<SessionAgent>,
+    pub waiting: Vec<SessionAgent>,
+    pub finished: Vec<AgentRun>,
+    pub elsewhere: Vec<ExternalAgent>,
+}
+
+impl Board {
+    pub fn gather(paths: &Paths, config: &AgentsConfig, now_unix: u64) -> Self {
+        let mut board = Board::default();
+        for agent in in_sessions(paths).unwrap_or_default() {
+            match agent.status.state {
+                AgentState::NeedsInput => board.needs_you.push(agent),
+                AgentState::Working => board.working.push(agent),
+                AgentState::Waiting => board.waiting.push(agent),
+            }
+        }
+        board.needs_you.sort_by_key(|agent| agent.status.since_unix);
+        board
+            .working
+            .sort_by_key(|agent| Reverse(agent.status.started_unix));
+        board
+            .waiting
+            .sort_by_key(|agent| Reverse(agent.status.since_unix));
+        board.finished = history(paths, config.history_hours, now_unix);
+        board.elsewhere = elsewhere(config);
+        board
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.needs_you.is_empty()
+            && self.working.is_empty()
+            && self.waiting.is_empty()
+            && self.finished.is_empty()
+            && self.elsewhere.is_empty()
+    }
 }
 
 /// Agents that ended within `hours` of `now_unix`, newest first. Lines that do not read
@@ -43,7 +112,7 @@ pub fn history(paths: &Paths, hours: u32, now_unix: u64) -> Vec<AgentRun> {
         .filter_map(|line| serde_json::from_str::<AgentRun>(line).ok())
         .filter(|run| run.ended_unix >= cutoff)
         .collect();
-    runs.sort_by_key(|run| std::cmp::Reverse(run.ended_unix));
+    runs.sort_by_key(|run| Reverse(run.ended_unix));
     runs
 }
 
@@ -239,6 +308,17 @@ mod tests {
 #[cfg(test)]
 mod history_tests {
     use super::*;
+
+    #[test]
+    fn ages_and_folders_read_short() {
+        assert_eq!(ago(100, 88), "12s");
+        assert_eq!(ago(10_000, 9_700), "5m");
+        assert_eq!(ago(100_000, 90_000), "2h");
+        assert_eq!(ago(400_000, 200_000), "2d");
+        assert_eq!(folder_name("~/Documents/Coding/perilune"), "perilune");
+        assert_eq!(folder_name("/work/"), "work");
+        assert_eq!(folder_name("~"), "~");
+    }
 
     #[test]
     fn the_history_lists_recent_runs_newest_first() {

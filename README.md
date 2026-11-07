@@ -50,6 +50,7 @@ Tab completion for `peri` loads automatically inside Perilune; elsewhere, add `p
 | Cmd-Shift-P | Command palette: actions, tabs, sessions and directories |
 | Cmd-Shift-S | Attach a detached session |
 | Cmd-F, Cmd-Up, Cmd-Down | Search scrollback, jump between prompts |
+| Cmd-Shift-A, Cmd-B | Agents list, agents sidebar |
 | Cmd-Shift-C | Copy the last command's output |
 | Cmd-, | Settings |
 
@@ -190,6 +191,8 @@ Each session notices when its foreground program is a coding agent (Claude Code,
 Finished agents are kept for a day with their task, directory, branch, exit status and last lines on screen. A detached session notifies when its agent needs you or ends.
 
 `peri agents` lists them all: the ones that need you first, then those working and waiting, those that finished lately, and agents running elsewhere on the machine, such as in another terminal, an editor or the Claude app, which can be listed but not opened. The selected agent's screen shows live beside the list. Enter opens it in a Perilune tab, or attaches to it in place when run from another terminal. `peri agents --list` prints the list instead.
+
+In the app, Cmd-Shift-A floats `peri agents` over the window, and choosing an agent opens its tab and puts the list away. Cmd-B toggles a sidebar with the same agents, where clicking one shows its session. Agents in tabs you are not looking at notify when they need you or finish.
 
 ```toml
 [agents]

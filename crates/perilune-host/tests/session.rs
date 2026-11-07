@@ -49,7 +49,12 @@ impl Sandbox {
     }
 
     fn spawn(&self, command: &[&str]) -> SessionId {
+        self.spawn_with(command, false)
+    }
+
+    fn spawn_with(&self, command: &[&str], ephemeral: bool) -> SessionId {
         let mut options = SpawnOptions::new(WinSize::cells(80, 24));
+        options.ephemeral = ephemeral;
         options.command = command.iter().map(Into::into).collect();
         options.login = false;
         options.cwd = Some(PathBuf::from("/"));
@@ -171,6 +176,28 @@ fn the_host_answers_terminal_queries_while_detached() {
     let (sender, messages) = sandbox.attach(id);
     read_until(&messages, "reply=[?6");
     sender.input(b"\x03").unwrap();
+}
+
+#[test]
+fn an_ephemeral_session_ends_when_its_client_goes() {
+    let sandbox = Sandbox::new();
+    let detached = sandbox.spawn_with(&["/bin/sh", "-c", "sleep 600"], true);
+    let (sender, _messages) = sandbox.attach(detached);
+    sender.detach().unwrap();
+    wait_until(|| !sandbox.paths.socket_path(detached.as_str()).exists());
+
+    let dropped = sandbox.spawn_with(&["/bin/sh", "-c", "sleep 600"], true);
+    let request = AttachRequest {
+        size: WinSize::cells(80, 24),
+        env: Vec::new(),
+        replay_scrollback: false,
+    };
+    let halves = Connection::open(&sandbox.paths, dropped)
+        .unwrap()
+        .attach(request)
+        .unwrap();
+    drop(halves);
+    wait_until(|| !sandbox.paths.socket_path(dropped.as_str()).exists());
 }
 
 #[test]

@@ -45,6 +45,9 @@ struct Args {
     scrollback: usize,
     #[arg(long)]
     login: bool,
+    /// End the session when its client detaches or goes away.
+    #[arg(long)]
+    ephemeral: bool,
     /// Colors reported to programs that ask while no window is attached.
     #[arg(long, value_parser = parse_hex_color)]
     foreground: Option<[u8; 3]>,
@@ -68,6 +71,7 @@ pub struct HostConfig {
     pub notifications: (bool, u64),
     pub detached_timeout: Option<std::time::Duration>,
     pub agents: perilune_config::AgentsConfig,
+    pub ephemeral: bool,
 }
 
 fn main() -> ExitCode {
@@ -98,6 +102,7 @@ fn start(args: Args) -> Result<()> {
         cwd: args.cwd.unwrap_or(home),
         scrollback: args.scrollback.min(1_000_000),
         login: args.login,
+        ephemeral: args.ephemeral,
         foreground: args.foreground.unwrap_or([0xd8, 0xd8, 0xd8]),
         background: args.background.unwrap_or([0x14, 0x14, 0x1c]),
         command: args.command,

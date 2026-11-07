@@ -97,7 +97,7 @@ impl App {
         }
     }
 
-    fn dismiss_overlay(&mut self, window: window::Id) {
+    pub(crate) fn dismiss_overlay(&mut self, window: window::Id) {
         match self.overlays.remove(&window) {
             Some(Overlay::Clipboard { pane, .. }) => {
                 if let Some(pane) = self.panes.get_mut(&pane) {

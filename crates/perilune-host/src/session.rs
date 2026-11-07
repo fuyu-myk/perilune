@@ -56,6 +56,9 @@ pub enum Event {
     AgentTick,
 }
 
+/// How long an ephemeral session waits for its first client.
+const EPHEMERAL_GRACE: Duration = Duration::from_secs(30);
+
 pub async fn run(config: HostConfig) -> Result<()> {
     let id = config.id.as_str();
     let socket_path = config.paths.socket_path(id);
@@ -208,6 +211,7 @@ struct Session {
     sync_timer: bool,
     events: mpsc::Sender<Event>,
     agents: AgentWatch,
+    ephemeral: bool,
 }
 
 impl Session {
@@ -232,6 +236,7 @@ impl Session {
         );
         Self {
             agents,
+            ephemeral: config.ephemeral,
             env_path: config.paths.env_path(config.id.as_str()),
             id: config.id,
             name: config.name,
@@ -252,7 +257,12 @@ impl Session {
             running: None,
             last_output: None,
             notifier: Notifier::new(config.notifications.0, config.notifications.1),
-            detached_timeout: config.detached_timeout,
+            // An ephemeral session nobody attaches to, as when its app died first, ends soon.
+            detached_timeout: if config.ephemeral {
+                Some(EPHEMERAL_GRACE)
+            } else {
+                config.detached_timeout
+            },
             detached_at: None,
             sync_timer: false,
             events,
@@ -603,9 +613,14 @@ impl Session {
         });
     }
 
-    /// Starts the optional countdown that ends sessions nobody comes back to.
+    /// Starts the optional countdown that ends sessions nobody comes back to. An
+    /// ephemeral session ends as soon as the client it had leaves.
     fn became_detached(&mut self) {
-        self.attached = None;
+        let had_client = self.attached.take().is_some();
+        if self.ephemeral && had_client {
+            self.kill();
+            return;
+        }
         self.detached_at = Some(Instant::now());
         let Some(timeout) = self.detached_timeout else {
             return;

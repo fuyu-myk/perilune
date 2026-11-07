@@ -4,7 +4,6 @@
 mod preview;
 mod view;
 
-use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::io::{self, IsTerminal, Write};
 use std::path::Path;
@@ -13,10 +12,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
-use perilune_client::{Connection, ExternalAgent, SessionAgent};
+use perilune_client::{Board, Connection, ExternalAgent, SessionAgent};
 use perilune_config::{AgentsConfig, Config, Paths};
 use perilune_prompt::Head;
-use perilune_proto::{AgentRun, AgentState, AgentStatus, SessionId, SessionInfo};
+use perilune_proto::{AgentRun, AgentStatus, SessionId, SessionInfo};
 use ratatui::DefaultTerminal;
 use ratatui::layout::Rect;
 use ratatui::text::Line;
@@ -100,6 +99,7 @@ fn branch_of(cwd: &str) -> Option<String> {
 }
 
 fn gather(paths: &Paths, config: &AgentsConfig) -> Vec<Section> {
+    let board = Board::gather(paths, config, now_unix());
     let mut branches: HashMap<String, Option<String>> = HashMap::new();
     let mut branch = |cwd: Option<&str>| {
         let cwd = cwd?;
@@ -108,53 +108,51 @@ fn gather(paths: &Paths, config: &AgentsConfig) -> Vec<Section> {
             .or_insert_with(|| branch_of(cwd))
             .clone()
     };
-    let (mut needs, mut working, mut waiting) = (Vec::new(), Vec::new(), Vec::new());
-    for SessionAgent { session, status } in perilune_client::in_sessions(paths).unwrap_or_default()
-    {
-        let agent = InSession {
-            branch: branch(status.cwd.as_deref()),
-            session,
-            status,
-        };
-        match agent.status.state {
-            AgentState::NeedsInput => needs.push(agent),
-            AgentState::Working => working.push(agent),
-            AgentState::Waiting => waiting.push(agent),
-        }
-    }
-    // The agent that has waited longest for you comes first.
-    needs.sort_by_key(|agent| agent.status.since_unix);
-    working.sort_by_key(|agent| Reverse(agent.status.started_unix));
-    waiting.sort_by_key(|agent| Reverse(agent.status.since_unix));
-    let finished = perilune_client::history(paths, config.history_hours, now_unix());
-    let elsewhere = perilune_client::elsewhere(config)
+    let mut session = |agents: Vec<SessionAgent>| -> Vec<Entry> {
+        agents
+            .into_iter()
+            .map(|SessionAgent { session, status }| {
+                Entry::Session(InSession {
+                    branch: branch(status.cwd.as_deref()),
+                    session,
+                    status,
+                })
+            })
+            .collect()
+    };
+    let needs_you = session(board.needs_you);
+    let working = session(board.working);
+    let waiting = session(board.waiting);
+    let elsewhere = board
+        .elsewhere
         .into_iter()
-        .map(|agent| Outside {
-            branch: branch(agent.cwd.as_deref().and_then(Path::to_str)),
-            agent,
+        .map(|agent| {
+            Entry::Elsewhere(Outside {
+                branch: branch(agent.cwd.as_deref().and_then(Path::to_str)),
+                agent,
+            })
         })
-        .collect::<Vec<_>>();
-    let session = |agents: Vec<InSession>| agents.into_iter().map(Entry::Session).collect();
+        .collect();
     vec![
         Section {
             title: "NEEDS YOU",
-            entries: session(needs),
+            entries: needs_you,
         },
         Section {
             title: "WORKING",
-            entries: session(working),
+            entries: working,
         },
         Section {
             title: "WAITING",
-            entries: session(waiting),
+            entries: waiting,
         },
         Section {
             title: "FINISHED",
-            entries: finished.into_iter().map(Entry::Finished).collect(),
+            entries: board.finished.into_iter().map(Entry::Finished).collect(),
         },
         Section {
             title: "ELSEWHERE",
-            entries: elsewhere.into_iter().map(Entry::Elsewhere).collect(),
+            entries: elsewhere,
         },
     ]
 }
@@ -295,9 +293,9 @@ fn preview_of(paths: &Paths, entry: &Entry, height: usize) -> Preview {
             lines.push(match run.exit_code {
                 Some(code) => format!(
                     "Ended {} ago with status {code}",
-                    view::ago(now, run.ended_unix)
+                    perilune_client::ago(now, run.ended_unix)
                 ),
-                None => format!("Ended {} ago", view::ago(now, run.ended_unix)),
+                None => format!("Ended {} ago", perilune_client::ago(now, run.ended_unix)),
             });
             Preview {
                 title: format!("{} · finished", run.program),
@@ -310,7 +308,10 @@ fn preview_of(paths: &Paths, entry: &Entry, height: usize) -> Preview {
                 title: format!("{} · in {app}", agent.agent.program),
                 lines: note(vec![
                     format!("Running in {app}, process {}.", agent.agent.pid),
-                    format!("Started {} ago.", view::ago(now, agent.agent.started_unix)),
+                    format!(
+                        "Started {} ago.",
+                        perilune_client::ago(now, agent.agent.started_unix)
+                    ),
                     String::new(),
                     format!("Perilune can only show its own sessions; switch to {app} to see it."),
                 ]),

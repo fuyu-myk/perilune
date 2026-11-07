@@ -15,7 +15,10 @@ use perilune_proto::{
     SessionId, SessionInfo, SessionName, WinSize, read_frame, write_frame,
 };
 
-pub use agents::{ExternalAgent, SessionAgent, elsewhere, history, in_sessions};
+pub use agents::{
+    Board, ExternalAgent, SessionAgent, ago, elsewhere, folder_name, history, in_sessions,
+    status_of,
+};
 pub use discovery::{SessionEntry, list_sessions, live_sessions, prune_stale};
 pub use spawn::{SpawnOptions, default_shell, sibling_binary, spawn_host};
 

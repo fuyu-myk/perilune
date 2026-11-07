@@ -218,7 +218,7 @@ impl App {
         (self.windows.get(&window)?.active == tab).then_some(window)
     }
 
-    fn attention_for(&self, pane: PaneId) -> Task<Message> {
+    pub(crate) fn attention_for(&self, pane: PaneId) -> Task<Message> {
         match crate::workspace::find_window(self.windows.iter(), pane) {
             Some((window, _)) if !self.windows.get(&window).is_some_and(|state| state.focused) => {
                 window::request_user_attention(window, Some(window::UserAttention::Informational))
@@ -323,6 +323,11 @@ impl App {
     pub fn close_pane(&mut self, pane: PaneId, closing: Closing) -> Task<Message> {
         let Some((window, tab_index)) = crate::workspace::find_window(self.windows.iter(), pane)
         else {
+            for state in self.windows.values_mut() {
+                if state.floating == Some(pane) {
+                    state.floating = None;
+                }
+            }
             self.drop_pane(pane, closing);
             return Task::none();
         };
@@ -376,7 +381,7 @@ impl App {
         }
     }
 
-    fn drop_pane(&mut self, pane: PaneId, closing: Closing) {
+    pub(crate) fn drop_pane(&mut self, pane: PaneId, closing: Closing) {
         let Some(mut pane) = self.panes.remove(&pane) else {
             return;
         };
@@ -429,6 +434,7 @@ impl App {
     }
 
     pub fn close_window(&mut self, window: window::Id) -> Task<Message> {
+        self.close_floating(window);
         if let Some(state) = self.windows.remove(&window) {
             for pane in state.panes().collect::<Vec<_>>() {
                 self.drop_pane(pane, Closing::Detach);
@@ -444,6 +450,10 @@ impl App {
 
     /// Quitting keeps the layout so every pane reattaches on the next launch.
     pub fn quit(&mut self) -> Task<Message> {
+        let windows: Vec<window::Id> = self.windows.keys().copied().collect();
+        for window in windows {
+            self.close_floating(window);
+        }
         self.save_layout();
         for pane in self.panes.values_mut() {
             pane.detach();

@@ -24,6 +24,7 @@ use crate::terminal_view::Pointer;
 use crate::workspace::WindowState;
 
 const BLINK_INTERVAL: Duration = Duration::from_millis(530);
+/// How often agents in open tabs are looked at, and the sidebar refreshed.
 
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -58,6 +59,11 @@ pub enum Message {
     LastOutput(window::Id, Result<Option<String>, String>),
     Blink,
     DismissNotice,
+    AgentsTick,
+    AgentsLoaded(Option<Arc<crate::agents::Shown>>),
+    AgentStatuses(crate::agents::Statuses),
+    OpenAgent(window::Id, SessionId),
+    CloseFloating(window::Id),
 }
 
 pub struct App {
@@ -87,6 +93,7 @@ pub struct App {
     pub hovered_link: Option<(PaneId, String)>,
     pub settings: Option<crate::settings::SettingsWindow>,
     pub menu: Option<crate::menu::MenuBar>,
+    pub agents: crate::agents::AgentsState,
     pub last_focused: Option<window::Id>,
     pub tab_drag: Option<crate::tab_drag::TabDrag>,
     _watcher: Option<ConfigWatcher>,
@@ -137,6 +144,7 @@ pub fn boot() -> (App, Task<Message>) {
         pending_adopt: VecDeque::new(),
         live_at_launch: Vec::new(),
         last_notification: None,
+        agents: crate::agents::AgentsState::default(),
         abandoned: HashMap::new(),
         hovered_link: None,
         settings: None,
@@ -250,6 +258,7 @@ impl App {
             iced::system::theme_changes().map(Message::SystemTheme),
         ];
         subscriptions.push(event::listen_with(crate::tab_drag::releases));
+        subscriptions.push(self.agent_subscriptions());
         if self.tab_drag.is_some() {
             subscriptions.push(event::listen_with(crate::tab_drag::moves));
         }
@@ -352,8 +361,8 @@ impl App {
                 bounds,
             } => {
                 let scale = self.scale_of_pane(pane);
-                let cell = crate::workspace::find_window(self.windows.iter(), pane)
-                    .and_then(|(window, _)| self.windows.get(&window))
+                let cell = crate::workspace::window_of(self.windows.iter(), pane)
+                    .and_then(|window| self.windows.get(&window))
                     .map_or_else(
                         || {
                             Size::new(
@@ -412,6 +421,17 @@ impl App {
             }
             Message::DismissNotice => {
                 self.notice = None;
+                Task::none()
+            }
+            Message::AgentsTick => self.on_agents_tick(),
+            Message::AgentStatuses(statuses) => self.on_agent_statuses(statuses),
+            Message::AgentsLoaded(shown) => {
+                self.on_agents_loaded(shown);
+                Task::none()
+            }
+            Message::OpenAgent(window, session) => self.open_session_in(window, session),
+            Message::CloseFloating(window) => {
+                self.close_floating(window);
                 Task::none()
             }
         }
@@ -483,10 +503,25 @@ impl App {
         self.start_pane(Origin::Attach(session), Some(window))
     }
 
-    /// A program in `from` asked to show `session`: the tab showing it comes to the
-    /// front, or it opens in a new tab beside `from`. Sessions that are not running are
-    /// ignored, so stray output cannot open dead tabs.
+    /// A program in `from` asked to show `session`, as `peri agents` does. Asked from the
+    /// floating agents pane, that pane closes once the session shows.
     pub fn open_session(&mut self, from: PaneId, session: SessionId) -> Task<Message> {
+        let floating = self.floating_window(from);
+        let Some(window) = floating.or_else(|| {
+            crate::workspace::find_window(self.windows.iter(), from).map(|(window, _)| window)
+        }) else {
+            return Task::none();
+        };
+        let task = self.open_session_in(window, session);
+        if let Some(window) = floating {
+            self.close_floating(window);
+        }
+        task
+    }
+
+    /// The tab showing `session` comes to the front, or it opens in a new tab in `window`.
+    /// Sessions that are not running are ignored, so stray output cannot open dead tabs.
+    pub fn open_session_in(&mut self, window: window::Id, session: SessionId) -> Task<Message> {
         let shown = self
             .panes
             .values()
@@ -505,12 +540,10 @@ impl App {
             }
             return window::gain_focus(window);
         }
-        if !self.paths.socket_path(session.as_str()).exists() {
+        if !self.windows.contains_key(&window) || !self.paths.socket_path(session.as_str()).exists()
+        {
             return Task::none();
         }
-        let Some((window, _)) = crate::workspace::find_window(self.windows.iter(), from) else {
-            return Task::none();
-        };
         let pane = self.attach_pane(window, session);
         if let Some(state) = self.windows.get_mut(&window) {
             state.add_tab(pane);
@@ -523,7 +556,14 @@ impl App {
         let state = self.windows.get(&window)?;
         let cell = state.cell;
         let padding = f32::from(self.config.app.padding) * 2.0;
-        let columns = ((state.size.width - padding) / cell.width).floor().max(2.0) as u16;
+        let sidebar = if state.agents_sidebar {
+            crate::agents_sidebar::WIDTH
+        } else {
+            0.0
+        };
+        let columns = ((state.size.width - padding - sidebar) / cell.width)
+            .floor()
+            .max(2.0) as u16;
         let chrome = crate::chrome::TAB_BAR_HEIGHT + state.titlebar;
         let rows = ((state.size.height - padding - chrome) / cell.height)
             .floor()
@@ -532,8 +572,8 @@ impl App {
     }
 
     pub fn scale_of_pane(&self, pane: PaneId) -> f32 {
-        crate::workspace::find_window(self.windows.iter(), pane)
-            .and_then(|(window, _)| self.windows.get(&window))
+        crate::workspace::window_of(self.windows.iter(), pane)
+            .and_then(|window| self.windows.get(&window))
             .map_or(1.0, |state| state.scale)
     }
 

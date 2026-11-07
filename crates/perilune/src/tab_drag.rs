@@ -159,10 +159,15 @@ impl App {
             }
         };
         let top = state.titlebar + bar(top_bar);
+        let sidebar = if state.agents_sidebar {
+            crate::agents_sidebar::WIDTH
+        } else {
+            0.0
+        };
         Rectangle {
             x: 0.0,
             y: top,
-            width: state.size.width,
+            width: (state.size.width - sidebar).max(0.0),
             height: (state.size.height - top - bar(bottom_bar)).max(0.0),
         }
     }
