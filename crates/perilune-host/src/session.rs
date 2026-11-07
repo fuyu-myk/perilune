@@ -432,9 +432,16 @@ impl Session {
             }
             ClientMessage::Detach if is_attached => self.became_detached(),
             ClientMessage::Input(_) | ClientMessage::Resize(_) | ClientMessage::Detach => {}
-            ClientMessage::Type(bytes) => {
-                self.write_pty(bytes);
-                self.agents_after_input();
+            ClientMessage::Type { group, bytes } => {
+                let holder = self.pty.foreground_group();
+                let reply = if group.is_some_and(|group| holder != Some(group)) {
+                    HostMessage::Error("the agent no longer holds the terminal".into())
+                } else {
+                    self.write_pty(bytes);
+                    self.agents_after_input();
+                    HostMessage::Typed
+                };
+                self.reply(conn, reply);
             }
             ClientMessage::Rename(name) => {
                 self.name = name;

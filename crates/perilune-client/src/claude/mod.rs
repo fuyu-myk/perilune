@@ -12,7 +12,7 @@ use std::time::UNIX_EPOCH;
 use perilune_proto::AgentState;
 use serde_json::Value;
 
-pub use subagents::{Subagent, subagents};
+pub use subagents::{Subagent, subagents, subagents_after};
 pub use transcript::{Item, Output, ToolCall, Transcript};
 
 /// A session file written within this long before its process started still belongs to it:

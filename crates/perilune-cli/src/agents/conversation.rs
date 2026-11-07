@@ -10,8 +10,8 @@ use perilune_proto::{AgentRun, AgentStatus};
 const RECENT_SECS: u64 = 10 * 60;
 /// A subagent whose transcript changed this recently counts as working.
 const BUSY_SECS: u64 = 30;
-/// The only harness whose conversations can be resumed by id.
-const RESUMABLE: &str = "claude";
+/// The only harness whose conversations are read, and resumed by id.
+const CLAUDE: &str = "claude";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Conversation {
@@ -21,12 +21,26 @@ pub struct Conversation {
 }
 
 impl Conversation {
-    fn at(id: String, transcript: PathBuf) -> Self {
-        Self {
+    /// The conversation `id`, reusing what `known` found when it is the same one.
+    fn at(
+        id: String,
+        cwd: Option<&str>,
+        home: &Path,
+        known: Option<&Conversation>,
+    ) -> Option<Self> {
+        if let Some(known) = known.filter(|known| known.id == id) {
+            return Some(Self {
+                subagents: claude::subagents_after(&known.transcript, &known.subagents),
+                id,
+                transcript: known.transcript.clone(),
+            });
+        }
+        let transcript = claude::transcript_of(home, &id, cwd)?;
+        Some(Self {
             subagents: claude::subagents(&transcript),
             id,
             transcript,
-        }
+        })
     }
 
     pub fn subagent(&self, id: &str) -> Option<&Subagent> {
@@ -86,37 +100,54 @@ pub fn sub_state(agent: &Subagent, now_unix: u64) -> SubState {
     }
 }
 
-pub fn of_session(home: Option<&Path>, status: &AgentStatus) -> Option<Conversation> {
+/// An agent's conversation, when it is Claude Code; `known` is what was found last time.
+pub fn of_session(
+    home: Option<&Path>,
+    status: &AgentStatus,
+    known: Option<&Conversation>,
+) -> Option<Conversation> {
+    if status.program != CLAUDE {
+        return None;
+    }
     let home = home?;
     let session = claude::session_of(home, status.pid?, 0)?;
     let cwd = session.cwd.as_deref().or(status.cwd.as_deref());
-    let transcript = claude::transcript_of(home, &session.id, cwd)?;
-    Some(Conversation::at(session.id, transcript))
+    Conversation::at(session.id.clone(), cwd, home, known)
 }
 
-pub fn of_elsewhere(home: Option<&Path>, agent: &ExternalAgent) -> Option<Conversation> {
+pub fn of_elsewhere(
+    home: Option<&Path>,
+    agent: &ExternalAgent,
+    known: Option<&Conversation>,
+) -> Option<Conversation> {
+    if agent.program != CLAUDE {
+        return None;
+    }
     let home = home?;
     let session = claude::session_of(home, agent.pid, agent.started_unix)?;
     let cwd = session
         .cwd
         .clone()
         .or_else(|| Some(agent.cwd.as_deref()?.to_str()?.to_owned()));
-    let transcript = claude::transcript_of(home, &session.id, cwd.as_deref())?;
-    Some(Conversation::at(session.id, transcript))
+    Conversation::at(session.id.clone(), cwd.as_deref(), home, known)
 }
 
 /// The conversation an ended Claude Code run last wrote, found by its folder and times.
 pub fn of_finished(home: Option<&Path>, run: &AgentRun) -> Option<Conversation> {
-    if run.program != RESUMABLE {
+    if run.program != CLAUDE {
         return None;
     }
     let (id, transcript) =
         claude::ended_in(home?, run.cwd.as_deref()?, run.started_unix, run.ended_unix)?;
-    Some(Conversation::at(id, transcript))
+    Some(Conversation {
+        subagents: claude::subagents(&transcript),
+        id,
+        transcript,
+    })
 }
 
 pub fn resumable(program: &str) -> bool {
-    program == RESUMABLE
+    program == CLAUDE
 }
 
 #[cfg(test)]

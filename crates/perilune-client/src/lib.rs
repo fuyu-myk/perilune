@@ -111,10 +111,18 @@ impl Connection {
         }
     }
 
-    /// Types `bytes` into the session without attaching to it.
-    pub fn type_bytes(&mut self, bytes: &[u8]) -> Result<()> {
-        write_frame(&mut self.stream, &ClientMessage::Type(bytes.to_vec()))?;
-        Ok(())
+    /// Types `bytes` into the session without attaching to it; with `group`, only while
+    /// that process group holds its terminal.
+    pub fn type_bytes(&mut self, group: Option<i32>, bytes: &[u8]) -> Result<()> {
+        let message = ClientMessage::Type {
+            group,
+            bytes: bytes.to_vec(),
+        };
+        match self.request(&message)? {
+            HostMessage::Typed => Ok(()),
+            HostMessage::Error(reason) => Err(ClientError::Refused(reason)),
+            _ => Err(ClientError::UnexpectedReply),
+        }
     }
 
     pub fn kill(mut self) -> Result<()> {

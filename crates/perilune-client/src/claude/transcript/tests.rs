@@ -146,8 +146,10 @@ fn the_file_is_followed_and_read_again_when_replaced() {
         .expect("an append");
     assert!(transcript.refresh().expect("a read"));
     assert_eq!(transcript.items().len(), 3);
+    let generation = transcript.generation;
     std::fs::write(&path, lines(&[BASH])).expect("a shorter transcript");
     assert!(transcript.refresh().expect("a read"));
+    assert_eq!(transcript.generation, generation + 1);
     assert_eq!(transcript.items().len(), 1);
     assert!(matches!(transcript.items()[0], Item::Tool(_)));
 }

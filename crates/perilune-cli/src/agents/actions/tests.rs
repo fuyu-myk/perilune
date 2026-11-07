@@ -91,7 +91,7 @@ fn stopping_an_agent_in_a_session_signals_its_group_after_asking() {
         Op::Stop {
             pid: 4321,
             group: true,
-            started_unix: None,
+            check: Check::Session(session_id()),
             done: "Stopped claude in parser.".into(),
         }
     );
@@ -108,7 +108,7 @@ fn agents_elsewhere_are_stopped_alone_and_checked_first() {
         Op::Stop {
             pid: 777,
             group: false,
-            started_unix: Some(50),
+            check: Check::Started(50),
             ..
         }
     ));
@@ -121,6 +121,7 @@ fn interrupting_sends_the_agents_own_key() {
         start(Action::Interrupt, Target::Agent(&session, None), None),
         Start::Run(Op::Keys {
             session: session_id(),
+            group: Some(4321),
             bytes: vec![0x1b],
             done: "Interrupted claude in parser.".into(),
         })
@@ -178,6 +179,7 @@ fn messages_are_one_line_with_nothing_that_acts_as_a_key() {
         compose.op(),
         Op::Say {
             session: session_id(),
+            group: Some(4321),
             text: "check the logs".into(),
             done: "Sent.".into(),
         }
@@ -220,16 +222,47 @@ fn messages_and_resumes_for_subagents_go_through_the_parent() {
 #[test]
 fn finished_conversations_resume_by_id_in_their_folder() {
     let found = conversation(Vec::new());
+    let Start::Confirm { question, op } = start(
+        Action::Resume,
+        Target::Agent(&finished("claude"), Some(&found)),
+        Some(&found),
+    ) else {
+        panic!("resuming names the conversation first");
+    };
+    assert!(question.contains("cb5c-37"), "{question}");
     assert_eq!(
-        start(
-            Action::Resume,
-            Target::Agent(&finished("claude"), Some(&found)),
-            Some(&found)
-        ),
-        Start::Run(Op::Resume {
+        op,
+        Op::Resume {
             cwd: "/work/perilune".into(),
             id: "cb5c-37".into(),
-        })
+        }
+    );
+}
+
+#[test]
+fn a_subagents_description_cannot_act_as_keys() {
+    let parent = in_session(AgentState::Working);
+    let mut agent = subagent("a1", true, false, NOW);
+    agent.description = Some("look\r/clear\r\x1b[Z\"done".into());
+    let Start::Confirm { op, .. } = start(
+        Action::Stop,
+        Target::Sub {
+            parent: &parent,
+            agent: &agent,
+        },
+        None,
+    ) else {
+        panic!("stopping asks first");
+    };
+    let Op::Say { text, group, .. } = op else {
+        panic!("a message to the parent");
+    };
+    assert!(!text.chars().any(char::is_control), "{text:?}");
+    assert!(text.contains("\"look /clear 'done\""), "{text:?}");
+    assert_eq!(
+        group,
+        Some(4321),
+        "only while the parent holds the terminal"
     );
 }
 

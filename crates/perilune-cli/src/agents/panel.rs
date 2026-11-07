@@ -119,14 +119,48 @@ impl Panel {
         self.sections = sections;
         self.now_unix = now_unix;
         self.rows = picks(&self.sections, now_unix);
-        if let Some(index) = self.chosen.clone().and_then(|chosen| {
-            self.rows
-                .iter()
-                .position(|pick| self.choice_of(pick).as_ref() == Some(&chosen))
-        }) {
-            self.selected = index;
+        match self.chosen.clone().map(|chosen| self.find(&chosen)) {
+            Some(Some(index)) => self.selected = index,
+            Some(None) => {
+                self.status = "The agent you chose is gone.".into();
+                self.focus = Focus::List;
+            }
+            None => {}
         }
         self.select(self.selected);
+    }
+
+    /// The row for `chosen`; else its agent's row, for a subagent no longer listed; else
+    /// the same session's, for an agent that just finished, so keys pressed next act on
+    /// what the user chose rather than whichever agent took its place.
+    fn find(&self, chosen: &Choice) -> Option<usize> {
+        let at = |wanted: &dyn Fn(&Choice) -> bool| {
+            self.rows
+                .iter()
+                .position(|pick| self.choice_of(pick).is_some_and(|choice| wanted(&choice)))
+        };
+        at(&|choice| choice == chosen)
+            .or_else(|| at(&|choice| choice.key == chosen.key && choice.sub.is_none()))
+            .or_else(|| {
+                at(&|choice| choice.sub.is_none() && same_session(&choice.key, &chosen.key))
+            })
+    }
+
+    /// The live agents' conversations, taken to be reused by the next gather.
+    pub fn take_conversations(&mut self) -> HashMap<Key, Conversation> {
+        self.sections
+            .iter_mut()
+            .flat_map(|section| section.entries.iter_mut())
+            .filter_map(|entry| {
+                let key = entry.key();
+                let conversation = match entry {
+                    Entry::Session(agent) => agent.conversation.take(),
+                    Entry::Elsewhere(agent) => agent.conversation.take(),
+                    Entry::Finished(_) => None,
+                };
+                Some((key, conversation?))
+            })
+            .collect()
     }
 
     pub fn entry_at(&self, index: usize) -> Option<&Entry> {
@@ -257,7 +291,8 @@ impl Panel {
         match std::mem::replace(&mut self.mode, Mode::Browse) {
             Mode::Compose(compose) => self.compose_key(compose, key),
             Mode::Confirm { question, op } => match key.code {
-                KeyCode::Char('y' | 'Y') | KeyCode::Enter => Command::Run(op),
+                // Only a deliberate yes: Enter is too easily pressed by habit.
+                KeyCode::Char('y' | 'Y') => Command::Run(op),
                 KeyCode::Char('n' | 'N') | KeyCode::Esc => {
                     self.status = "Left as it was.".into();
                     Command::Nothing
@@ -428,6 +463,14 @@ impl Panel {
         }
         self.last_click = Some((row, now));
         Command::Nothing
+    }
+}
+
+fn same_session(a: &Key, b: &Key) -> bool {
+    match (a, b) {
+        (Key::Session(id), Key::Finished(session, _))
+        | (Key::Finished(session, _), Key::Session(id)) => id.as_str() == session,
+        _ => false,
     }
 }
 

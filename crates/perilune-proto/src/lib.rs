@@ -92,8 +92,13 @@ pub enum ClientMessage {
     /// A look at the screen without attaching. Hosts older than this end the connection.
     Peek,
     /// Keystrokes for the session from a client that is not attached, such as `peri agents`
-    /// sending an agent a message. Hosts older than this end the connection.
-    Type(Vec<u8>),
+    /// sending an agent a message. With `group`, they are typed only while that process
+    /// group holds the terminal, so text meant for an agent never reaches the shell after
+    /// it. Answered with `Typed` or `Error`; hosts older than this end the connection.
+    Type {
+        group: Option<i32>,
+        bytes: Vec<u8>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -119,6 +124,8 @@ pub enum HostMessage {
         size: WinSize,
         snapshot: Vec<u8>,
     },
+    /// What a `Type` asked for was typed.
+    Typed,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

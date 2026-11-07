@@ -116,9 +116,23 @@ fn branch_of(cwd: &str) -> Option<String> {
     }
 }
 
-fn gather(paths: &Paths, config: &AgentsConfig) -> Vec<Section> {
+/// What conversations to look up while gathering: none for a plain list, or each live
+/// agent's, reusing what was found last time.
+enum Conversations {
+    Skip,
+    Find(HashMap<Key, Conversation>),
+}
+
+fn gather(paths: &Paths, config: &AgentsConfig, conversations: &Conversations) -> Vec<Section> {
     let board = Board::gather(paths, config, now_unix());
-    let home = perilune_client::claude::home();
+    let home = match conversations {
+        Conversations::Skip => None,
+        Conversations::Find(_) => perilune_client::claude::home(),
+    };
+    let known = |key: Key| match conversations {
+        Conversations::Find(known) => known.get(&key),
+        Conversations::Skip => None,
+    };
     let mut branches: HashMap<String, Option<String>> = HashMap::new();
     let mut branch = |cwd: Option<&str>| {
         let cwd = cwd?;
@@ -133,7 +147,11 @@ fn gather(paths: &Paths, config: &AgentsConfig) -> Vec<Section> {
             .map(|SessionAgent { session, status }| {
                 Entry::Session(InSession {
                     branch: branch(status.cwd.as_deref()),
-                    conversation: conversation::of_session(home.as_deref(), &status),
+                    conversation: conversation::of_session(
+                        home.as_deref(),
+                        &status,
+                        known(Key::Session(session.id)),
+                    ),
                     session,
                     status,
                 })
@@ -149,7 +167,11 @@ fn gather(paths: &Paths, config: &AgentsConfig) -> Vec<Section> {
         .map(|agent| {
             Entry::Elsewhere(Outside {
                 branch: branch(agent.cwd.as_deref().and_then(Path::to_str)),
-                conversation: conversation::of_elsewhere(home.as_deref(), &agent),
+                conversation: conversation::of_elsewhere(
+                    home.as_deref(),
+                    &agent,
+                    known(Key::Elsewhere(agent.pid)),
+                ),
                 agent,
             })
         })
@@ -183,7 +205,7 @@ fn entries(sections: &[Section]) -> impl Iterator<Item = &Entry> {
 }
 
 fn print_list(paths: &Paths, config: &AgentsConfig) -> Result<()> {
-    let sections = gather(paths, config);
+    let sections = gather(paths, config, &Conversations::Skip);
     let now = now_unix();
     let mut out = io::stdout().lock();
     if entries(&sections).next().is_none() {

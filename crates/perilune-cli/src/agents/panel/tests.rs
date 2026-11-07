@@ -143,6 +143,28 @@ fn the_selection_stays_as_the_list_changes() {
 }
 
 #[test]
+fn an_agent_that_finishes_stays_selected_as_its_finished_run() {
+    let now = Instant::now();
+    let mut panel = panel(vec![
+        in_session(AgentState::Working),
+        in_session(AgentState::Waiting),
+    ]);
+    panel.on_event(&key(KeyCode::Down), now);
+    let mut other = in_session(AgentState::Working);
+    if let Entry::Session(agent) = &mut other {
+        agent.session.id = "zzzzzzzz".parse().expect("a session id");
+    }
+    let mut ended = run(5);
+    if let Entry::Finished(finished) = &mut ended {
+        finished.session = "abcdefgh".into();
+    }
+    panel.replace(section(vec![other, ended]), NOW);
+    assert_eq!(panel.selected, 1, "the finished run of the same session");
+    panel.replace(section(vec![elsewhere()]), NOW);
+    assert_eq!(panel.status, "The agent you chose is gone.");
+}
+
+#[test]
 fn action_keys_work_only_where_the_action_does() {
     let now = Instant::now();
     let mut panel = panel(vec![in_session(AgentState::Working), elsewhere()]);
@@ -163,6 +185,7 @@ fn composing(panel: &mut Panel) {
     panel.mode = Mode::Compose(Compose {
         prompt: "Message: ".into(),
         session: crate::agents::fixtures::session_id(),
+        group: Some(4321),
         relay: None,
         text: String::new(),
     });
@@ -208,6 +231,11 @@ fn questions_are_answered_by_key_or_click() {
     );
     assert_eq!(panel.on_event(&char_key('y'), now), Command::Run(Op::Open));
     ask(&mut panel);
+    panel.on_event(&key(KeyCode::Enter), now);
+    assert!(
+        matches!(panel.mode, Mode::Confirm { .. }),
+        "Enter is not a yes"
+    );
     assert_eq!(panel.on_event(&char_key('n'), now), Command::Nothing);
     assert_eq!(panel.mode, Mode::Browse);
     ask(&mut panel);

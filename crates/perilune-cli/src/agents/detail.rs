@@ -54,6 +54,26 @@ pub struct Detail {
     /// Lines of conversation and the room for them, as last drawn.
     total: usize,
     height: usize,
+    /// Bumped whenever an item is expanded or folded.
+    expanded_rev: u64,
+    /// The conversation's lines, kept until something they depend on changes.
+    rendered: Option<(Rendering, Vec<ChatLine>)>,
+    /// The transcript generation the cursor and expanded items belong to.
+    generation: u64,
+    /// The last error reading the conversation, so it is reported once.
+    pub read_error: Option<String>,
+}
+
+/// A line of the conversation, with the item it belongs to.
+type ChatLine = (Option<usize>, Line<'static>);
+
+/// What the conversation's lines were drawn from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Rendering {
+    version: u64,
+    width: usize,
+    expanded_rev: u64,
+    pulse: bool,
 }
 
 impl Default for Detail {
@@ -81,6 +101,10 @@ impl Detail {
             reveal: false,
             total: 0,
             height: 0,
+            expanded_rev: 0,
+            rendered: None,
+            generation: 0,
+            read_error: None,
         }
     }
 
@@ -103,8 +127,9 @@ impl Detail {
             return;
         };
         let to = at.saturating_add_signed(by).clamp(first, end - 1);
-        self.cursor = Some(to);
         self.follow = to + 1 == end;
+        // At the end the cursor follows new items rather than staying on this one.
+        self.cursor = (!self.follow).then_some(to);
         self.reveal = true;
     }
 
@@ -113,6 +138,7 @@ impl Detail {
         if !self.expanded.remove(&item) {
             self.expanded.insert(item);
         }
+        self.expanded_rev += 1;
         self.cursor = Some(item);
         self.reveal = true;
         self.follow = false;
@@ -276,26 +302,38 @@ fn draw_chat(
         frame.render_widget(note, area);
         return;
     };
+    if transcript.generation != detail.generation {
+        // The file was read again from the start; old indexes name other items.
+        detail.generation = transcript.generation;
+        detail.expanded.clear();
+        detail.expanded_rev += 1;
+        detail.cursor = None;
+        detail.follow = true;
+    }
     let width = usize::from(area.width.saturating_sub(1));
-    let chat_look = Look {
+    let rendering = Rendering {
+        version: transcript.version,
         width,
-        expanded: &detail.expanded,
+        expanded_rev: detail.expanded_rev,
         pulse: look.pulse,
-        subagent_of: look.subagent_of,
-        cwd: look.cwd,
     };
-    let blocks = chat::blocks(transcript.items(), transcript.dropped(), &chat_look);
-    let mut lines: Vec<(Option<usize>, Line<'static>)> = Vec::new();
-    if transcript.cut || transcript.dropped() > 0 {
-        lines.push((None, Line::from("⋯ earlier messages are not shown").dim()));
-        lines.push((None, Line::default()));
+    if detail
+        .rendered
+        .as_ref()
+        .is_none_or(|(drawn, _)| *drawn != rendering)
+    {
+        let chat_look = Look {
+            width,
+            expanded: &detail.expanded,
+            pulse: look.pulse,
+            subagent_of: look.subagent_of,
+            cwd: look.cwd,
+        };
+        detail.rendered = Some((rendering, chat_lines(transcript, &chat_look)));
     }
-    for block in blocks {
-        lines.extend(block.lines.into_iter().map(|line| (Some(block.item), line)));
-    }
-    if transcript.items().is_empty() {
-        lines.push((None, Line::from("Nothing said yet.").dim()));
-    }
+    let Some((_, lines)) = &detail.rendered else {
+        return;
+    };
     let height = usize::from(area.height);
     detail.total = lines.len();
     detail.height = height;
@@ -342,6 +380,22 @@ fn draw_chat(
         })
         .collect();
     frame.render_widget(Paragraph::new(shown), area);
+}
+
+/// Every line of the conversation, each with the item it belongs to.
+fn chat_lines(transcript: &Transcript, look: &Look) -> Vec<ChatLine> {
+    let mut lines = Vec::new();
+    if transcript.cut || transcript.dropped() > 0 {
+        lines.push((None, Line::from("⋯ earlier messages are not shown").dim()));
+        lines.push((None, Line::default()));
+    }
+    for block in chat::blocks(transcript.items(), transcript.dropped(), look) {
+        lines.extend(block.lines.into_iter().map(|line| (Some(block.item), line)));
+    }
+    if transcript.items().is_empty() {
+        lines.push((None, Line::from("Nothing said yet.").dim()));
+    }
+    lines
 }
 
 fn draw_screen(frame: &mut Frame, area: Rect, screen: Option<&Preview>) {

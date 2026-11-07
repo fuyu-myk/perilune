@@ -1,6 +1,7 @@
 //! The panel's loop: gathering agents, following the selected one's conversation and
 //! screen, drawing, and doing what the panel is asked.
 
+use std::collections::HashMap;
 use std::io::{self, Write};
 use std::time::{Duration, Instant};
 
@@ -18,7 +19,7 @@ use super::actions::{self, Op, Outcome, Start};
 use super::detail::Tab;
 use super::panel::{Choice, Command, Mode, Panel};
 use super::view::{self, Hits, Preview};
-use super::{Entry, gather, in_perilune, now_unix, preview};
+use super::{Conversations, Entry, gather, in_perilune, now_unix, preview};
 use crate::sessions::current_session;
 
 const REFRESH: Duration = Duration::from_secs(1);
@@ -57,13 +58,17 @@ pub fn interact(
     let _modes = Modes::start()?;
     let started = Instant::now();
     let home = perilune_client::claude::home();
-    let mut panel = Panel::new(gather(paths, config), now_unix());
+    let mut panel = Panel::new(
+        gather(paths, config, &Conversations::Find(HashMap::new())),
+        now_unix(),
+    );
     panel.live = live(paths, &panel);
     let mut refreshed = Instant::now();
     let mut followed: Option<(Option<Choice>, Instant)> = None;
     loop {
         if refreshed.elapsed() >= REFRESH {
-            panel.replace(gather(paths, config), now_unix());
+            let known = Conversations::Find(panel.take_conversations());
+            panel.replace(gather(paths, config, &known), now_unix());
             panel.live = live(paths, &panel);
             refreshed = Instant::now();
         }
@@ -125,10 +130,15 @@ fn live(paths: &Paths, panel: &Panel) -> std::collections::HashSet<String> {
 
 /// Reads what the selected agent said since last time, and its screen when that is shown.
 fn follow(paths: &Paths, panel: &mut Panel) {
-    if let Some(transcript) = panel.detail.transcript.as_mut()
-        && let Err(err) = transcript.refresh()
-    {
-        panel.status = format!("Could not read its conversation: {err}");
+    if let Some(transcript) = panel.detail.transcript.as_mut() {
+        let error = transcript.refresh().err().map(|err| err.to_string());
+        // Said once, so it does not keep covering what an action reported.
+        if let Some(err) = &error
+            && panel.detail.read_error.as_ref() != Some(err)
+        {
+            panel.status = format!("Could not read its conversation: {err}");
+        }
+        panel.detail.read_error = error;
     }
     let wants_screen = panel.detail.tab == Tab::Screen || panel.detail.transcript.is_none();
     let main = panel.pick().is_some_and(|pick| pick.sub.is_none());

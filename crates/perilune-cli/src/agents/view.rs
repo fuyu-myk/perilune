@@ -102,8 +102,9 @@ pub fn draw(frame: &mut Frame, panel: &mut Panel, pulse: bool) -> Hits {
     }
     if let Some(area) = detail
         && panel.pick().is_some()
+        && let Some(pane) = draw_detail(frame, panel, area, pulse, !wide, &mut hits)
     {
-        draw_detail(frame, panel, area, pulse, !wide, &mut hits);
+        panel.detail = pane;
     }
     draw_footer(frame, footer_area, footer, panel, &mut hits);
     hits
@@ -132,7 +133,7 @@ fn footer_lines(panel: &Panel, width: u16) -> Vec<Line<'static>> {
     let width = usize::from(width);
     match &panel.mode {
         Mode::Compose(compose) => {
-            let prompt = format!(" {}", compose.prompt);
+            let prompt = format!(" {}", strip(&compose.prompt));
             let room = width.saturating_sub(prompt.width() + 1);
             let text: String = {
                 let chars: Vec<char> = compose.text.chars().collect();
@@ -153,11 +154,14 @@ fn footer_lines(panel: &Panel, width: u16) -> Vec<Line<'static>> {
             ])]
         }
         Mode::Confirm { question, .. } => {
-            let mut lines: Vec<Line> =
-                wrap_fit(question, width.saturating_sub(1), MAX_QUESTION_LINES)
-                    .into_iter()
-                    .map(|line| Line::styled(format!(" {line}"), Style::new().fg(ORANGE)))
-                    .collect();
+            let mut lines: Vec<Line> = wrap_fit(
+                &strip(question),
+                width.saturating_sub(1),
+                MAX_QUESTION_LINES,
+            )
+            .into_iter()
+            .map(|line| Line::styled(format!(" {line}"), Style::new().fg(ORANGE)))
+            .collect();
             lines.push(Line::from(vec![
                 Span::raw(" "),
                 Span::styled("[y] Yes", Style::new().fg(ACCENT).bold()),
@@ -303,6 +307,7 @@ fn working(pulse: bool) -> Style {
     }
 }
 
+/// Draws the selected agent's pane, and returns it with where it was scrolled to.
 fn draw_detail(
     frame: &mut Frame,
     panel: &mut Panel,
@@ -310,17 +315,15 @@ fn draw_detail(
     pulse: bool,
     alone: bool,
     hits: &mut Hits,
-) {
-    let Some(header) = header_of(panel, pulse, alone) else {
-        return;
-    };
-    let conversation = panel
-        .entry()
-        .and_then(|entry| panel.conversation_of(entry))
-        .cloned();
+) -> Option<detail::Detail> {
+    let header = header_of(panel, pulse, alone)?;
+    // The pane is drawn from the panel's agents while it changes, so it is taken out.
+    let mut pane = std::mem::take(&mut panel.detail);
+    let panel = &*panel;
+    let conversation = panel.entry().and_then(|entry| panel.conversation_of(entry));
     let now = panel.now_unix;
-    let subagent_of = move |call: &ToolCall| -> Option<String> {
-        let conversation = conversation.as_ref()?;
+    let subagent_of = |call: &ToolCall| -> Option<String> {
+        let conversation = conversation?;
         let agent = conversation.subagents.iter().find(|agent| {
             call.agent.as_deref() == Some(agent.id.as_str())
                 || agent.tool_use.as_deref() == Some(call.id.as_str())
@@ -338,7 +341,8 @@ fn draw_detail(
         empty: &empty,
         cwd: cwd.as_deref(),
     };
-    detail::draw(frame, area, &mut panel.detail, &look, hits);
+    detail::draw(frame, area, &mut pane, &look, hits);
+    Some(pane)
 }
 
 fn cwd_of(entry: &Entry) -> Option<String> {
@@ -494,16 +498,18 @@ pub fn fields(entry: &Entry, now_unix: u64) -> Fields {
             |activity| idle(activity.state, activity.since_unix, now_unix),
         ),
     };
+    // Names, titles and folders come from agents and the file system: nothing in them
+    // may reach the terminal as an escape.
     Fields {
         glyph: glyph(entry),
         state,
-        program,
-        task: task.unwrap_or_else(|| "·".to_owned()),
-        place,
+        program: strip(&program),
+        task: strip(&task.unwrap_or_else(|| "·".to_owned())),
+        place: strip(&place),
         dir: dir
-            .map(|dir| crate::pick::display_path(Path::new(&dir)))
+            .map(|dir| strip(&crate::pick::display_path(Path::new(&dir))))
             .unwrap_or_default(),
-        branch,
+        branch: branch.map(|branch| strip(&branch)),
         time,
     }
 }

@@ -77,24 +77,27 @@ pub enum Target<'a> {
 /// Something to do once confirmed or composed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Op {
-    /// Keys typed into a session, such as Esc to interrupt.
+    /// Keys typed into a session, such as Esc to interrupt, while the agent's process
+    /// `group` holds its terminal.
     Keys {
         session: SessionId,
+        group: Option<i32>,
         bytes: Vec<u8>,
         done: String,
     },
-    /// A line typed into a session and submitted.
+    /// A line typed into a session and submitted, while `group` holds its terminal.
     Say {
         session: SessionId,
+        group: Option<i32>,
         text: String,
         done: String,
     },
     /// SIGTERM to an agent: its process group in a session, the process alone elsewhere,
-    /// once it is checked to be the same process that was listed.
+    /// once it is checked to be the same agent that was listed.
     Stop {
         pid: i32,
         group: bool,
-        started_unix: Option<u64>,
+        check: Check,
         done: String,
     },
     /// A conversation resumed in a new session.
@@ -103,6 +106,16 @@ pub enum Op {
         id: String,
     },
     Open,
+}
+
+/// How a stop makes sure its target is still the agent that was listed, since a pid can be
+/// reused once a process exits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Check {
+    /// The session's host still names this group as its agent.
+    Session(SessionId),
+    /// The process still started at this time.
+    Started(u64),
 }
 
 /// What starting an action leads to.
@@ -119,6 +132,8 @@ pub enum Start {
 pub struct Compose {
     pub prompt: String,
     pub session: SessionId,
+    /// The process group the text is for: the agent's, or the parent's for a relay.
+    pub group: Option<i32>,
     pub relay: Option<Relay>,
     pub text: String,
 }
@@ -161,6 +176,7 @@ impl Compose {
         };
         Op::Say {
             session: self.session,
+            group: self.group,
             text: said,
             done,
         }
@@ -213,12 +229,14 @@ fn interrupt_key(program: &str) -> u8 {
     if program == "aider" { CTRL_C } else { ESC }
 }
 
+/// The subagent's description, which its parent wrote, made safe to type.
 fn described(agent: &Subagent) -> String {
-    agent
+    let name = agent
         .description
-        .clone()
-        .or_else(|| agent.kind.clone())
-        .unwrap_or_else(|| agent.id.clone())
+        .as_deref()
+        .or(agent.kind.as_deref())
+        .unwrap_or(&agent.id);
+    one_line(name).replace('"', "'")
 }
 
 /// How an action on `target` begins.
@@ -236,17 +254,24 @@ pub fn start(action: Action, target: Target, conversation: Option<&Conversation>
                 op: Op::Stop {
                     pid: agent.agent.pid,
                     group: false,
-                    started_unix: Some(agent.agent.started_unix),
+                    check: Check::Started(agent.agent.started_unix),
                     done: format!("Stopped {}.", agent.agent.program),
                 },
             }
         }
         (Action::Resume, Target::Agent(Entry::Finished(run), _)) => {
             match (run.cwd.clone(), conversation) {
-                (Some(cwd), Some(conversation)) => Start::Run(Op::Resume {
-                    cwd,
-                    id: conversation.id.clone(),
-                }),
+                (Some(cwd), Some(conversation)) => Start::Confirm {
+                    question: format!(
+                        "Resume the conversation shown, Claude session {}, in a new session in {}?",
+                        conversation.id,
+                        crate::pick::display_path(std::path::Path::new(&cwd))
+                    ),
+                    op: Op::Resume {
+                        cwd,
+                        id: conversation.id.clone(),
+                    },
+                },
                 _ => Start::Unavailable("Its conversation was not found.".into()),
             }
         }
@@ -263,26 +288,29 @@ pub fn start(action: Action, target: Target, conversation: Option<&Conversation>
 
 fn on_session(action: Action, agent: &InSession) -> Start {
     let session = agent.session.id;
+    let group = agent.status.pid;
     let name = format!("{} in {}", agent.status.program, agent.session.label());
     match action {
         Action::Interrupt => Start::Run(Op::Keys {
             session,
+            group,
             bytes: vec![interrupt_key(&agent.status.program)],
             done: format!("Interrupted {name}."),
         }),
         Action::Message => Start::Compose(Compose {
             prompt: format!("Message for {name}: "),
             session,
+            group,
             relay: None,
             text: String::new(),
         }),
-        Action::Stop => match agent.status.pid {
+        Action::Stop => match group {
             Some(pid) => Start::Confirm {
                 question: format!("Stop {name}? Its processes are sent SIGTERM."),
                 op: Op::Stop {
                     pid,
                     group: true,
-                    started_unix: None,
+                    check: Check::Session(session),
                     done: format!("Stopped {name}."),
                 },
             },
@@ -296,6 +324,7 @@ fn on_session(action: Action, agent: &InSession) -> Start {
 
 fn on_subagent(action: Action, parent: &InSession, agent: &Subagent) -> Start {
     let session = parent.session.id;
+    let group = parent.status.pid;
     let parent_name = parent.status.program.clone();
     let name = described(agent);
     let relay = |resume| Relay {
@@ -310,6 +339,7 @@ fn on_subagent(action: Action, parent: &InSession, agent: &Subagent) -> Start {
             ),
             op: Op::Keys {
                 session,
+                group,
                 bytes: vec![interrupt_key(&parent.status.program)],
                 done: format!("Interrupted {parent_name}."),
             },
@@ -323,6 +353,7 @@ fn on_subagent(action: Action, parent: &InSession, agent: &Subagent) -> Start {
                 question: format!("Ask {parent_name} to stop it? It is sent: {text}"),
                 op: Op::Say {
                     session,
+                    group,
                     text,
                     done: format!("Asked {parent_name} to stop it."),
                 },
@@ -331,12 +362,14 @@ fn on_subagent(action: Action, parent: &InSession, agent: &Subagent) -> Start {
         Action::Message => Start::Compose(Compose {
             prompt: format!("Message for \"{name}\", through {parent_name}: "),
             session,
+            group,
             relay: Some(relay(false)),
             text: String::new(),
         }),
         Action::Resume => Start::Compose(Compose {
             prompt: format!("Resume \"{name}\" through {parent_name}, with (optional): "),
             session,
+            group,
             relay: Some(relay(true)),
             text: String::new(),
         }),
@@ -356,22 +389,31 @@ pub fn run(paths: &Paths, op: &Op) -> Outcome {
     match op {
         Op::Keys {
             session,
+            group,
             bytes,
             done,
-        } => typed(paths, *session, &[bytes], done),
+        } => typed(paths, *session, *group, &[bytes], done),
         Op::Say {
             session,
+            group,
             text,
             done,
-        } => typed(paths, *session, &[text.as_bytes(), b"\r"], done),
+        } => {
+            // Whatever built the text, nothing in it may act as a key.
+            let text = one_line(text);
+            typed(paths, *session, *group, &[text.as_bytes(), b"\r"], done)
+        }
         Op::Stop {
             pid,
             group,
-            started_unix,
+            check,
             done,
         } => {
-            let same =
-                started_unix.is_none_or(|started| perilune_client::still_running(*pid, started));
+            let same = match check {
+                Check::Session(session) => perilune_client::status_of(paths, *session)
+                    .is_some_and(|status| status.pid == Some(*pid)),
+                Check::Started(started) => perilune_client::still_running(*pid, *started),
+            };
             if !same {
                 return Outcome::Note("It has already exited.".into());
             }
@@ -388,20 +430,27 @@ pub fn run(paths: &Paths, op: &Op) -> Outcome {
     }
 }
 
-/// Types each part into the session, pausing between them.
-fn typed(paths: &Paths, session: SessionId, parts: &[&[u8]], done: &str) -> Outcome {
+/// Types each part into the session while `group` holds its terminal, pausing between
+/// them.
+fn typed(
+    paths: &Paths,
+    session: SessionId,
+    group: Option<i32>,
+    parts: &[&[u8]],
+    done: &str,
+) -> Outcome {
     let sent = Connection::open(paths, session).and_then(|mut connection| {
         for (index, part) in parts.iter().enumerate() {
             if index > 0 {
                 thread::sleep(BEFORE_ENTER);
             }
-            connection.type_bytes(part)?;
+            connection.type_bytes(group, part)?;
         }
         Ok(())
     });
     match sent {
         Ok(()) => Outcome::Note(done.to_owned()),
-        Err(err) => Outcome::Note(format!("Could not reach the session: {err}")),
+        Err(err) => Outcome::Note(format!("Not sent: {err}")),
     }
 }
 
@@ -426,7 +475,8 @@ fn resume(paths: &Paths, cwd: &str, id: &str) -> anyhow::Result<SessionId> {
         "the conversation id is not plain"
     );
     let session = crate::sessions::spawn_shell(paths, Some(cwd.into()))?;
-    Connection::open(paths, session)?.type_bytes(format!("claude --resume {id}\r").as_bytes())?;
+    Connection::open(paths, session)?
+        .type_bytes(None, format!("claude --resume {id}\r").as_bytes())?;
     Ok(session)
 }
 

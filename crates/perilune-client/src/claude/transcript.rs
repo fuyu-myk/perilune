@@ -71,6 +71,9 @@ pub struct Transcript {
     pub cut: bool,
     /// Bumped whenever the items change.
     pub version: u64,
+    /// Bumped when the file was replaced or shrank and was read again from the start, so
+    /// item indexes from before mean nothing.
+    pub generation: u64,
 }
 
 impl Transcript {
@@ -86,6 +89,7 @@ impl Transcript {
             dropped: 0,
             cut: false,
             version: 0,
+            generation: 0,
         }
     }
 
@@ -125,17 +129,17 @@ impl Transcript {
     }
 
     fn restart(&mut self, identity: (u64, u64), len: u64) {
-        let changed = !self.items.is_empty();
+        let fresh = self.file.is_none();
+        let (version, generation) = (self.version + 1, self.generation + u64::from(!fresh));
         *self = Self::new(std::mem::take(&mut self.path), self.sidechain);
+        self.version = version;
+        self.generation = generation;
         self.file = Some(identity);
         if len > TAIL_BYTES {
             self.offset = len - TAIL_BYTES;
             self.cut = true;
             // The first line read is likely cut short; it is dropped at the first newline.
             self.partial = b"\0".to_vec();
-        }
-        if changed {
-            self.version += 1;
         }
     }
 

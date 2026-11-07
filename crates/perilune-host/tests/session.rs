@@ -239,10 +239,14 @@ fn renaming_is_visible_to_other_clients() {
 fn clients_that_are_not_attached_can_type_into_a_session() {
     let sandbox = Sandbox::new();
     let id = sandbox.spawn(&["/bin/sh", "-c", "read line; echo \"got:$line\"; sleep 30"]);
-    Connection::open(&sandbox.paths, id)
-        .unwrap()
-        .type_bytes(b"hello\r")
-        .unwrap();
+    let mut connection = Connection::open(&sandbox.paths, id).unwrap();
+    let shell = i32::try_from(connection.info().shell_pid).unwrap();
+    let refused = connection.type_bytes(Some(shell + 1), b"wrong\r");
+    assert!(
+        matches!(refused, Err(perilune_client::ClientError::Refused(_))),
+        "{refused:?}"
+    );
+    connection.type_bytes(Some(shell), b"hello\r").unwrap();
     wait_until(|| {
         let (_, snapshot) = Connection::open(&sandbox.paths, id)
             .unwrap()

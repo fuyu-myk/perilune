@@ -31,6 +31,12 @@ pub struct Subagent {
 
 /// The subagents of the conversation in `transcript`, oldest first.
 pub fn subagents(transcript: &Path) -> Vec<Subagent> {
+    subagents_after(transcript, &[])
+}
+
+/// Like [`subagents`], reusing those in `known` that had finished, since a finished
+/// subagent no longer changes; only new and running ones are read again.
+pub fn subagents_after(transcript: &Path, known: &[Subagent]) -> Vec<Subagent> {
     let Some(stem) = transcript.file_stem() else {
         return Vec::new();
     };
@@ -43,6 +49,9 @@ pub fn subagents(transcript: &Path) -> Vec<Subagent> {
         .filter_map(|entry| {
             let name = entry.file_name().into_string().ok()?;
             let id = name.strip_prefix(PREFIX)?.strip_suffix(META)?;
+            if let Some(done) = known.iter().find(|agent| agent.id == id && agent.finished) {
+                return Some(done.clone());
+            }
             is_session_id(id).then(|| read(&dir, id))?
         })
         .collect();
@@ -116,6 +125,24 @@ mod tests {
         assert_eq!(reviewer.parent.as_deref(), Some("a1"));
         assert!(!reviewer.background && reviewer.finished);
         assert_eq!(reviewer.active_unix, 0, "no transcript yet");
+    }
+
+    #[test]
+    fn finished_subagents_are_not_read_again() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let transcript = dir.path().join("s.jsonl");
+        let subagents_dir = dir.path().join("s").join("subagents");
+        std::fs::create_dir_all(&subagents_dir).expect("a subagents dir");
+        let meta = subagents_dir.join("agent-a1.meta.json");
+        std::fs::write(&meta, r#"{"description":"Old","finished":true}"#).expect("a file");
+        let known = subagents(&transcript);
+        std::fs::write(&meta, r#"{"description":"New","finished":true}"#).expect("a file");
+        let again = subagents_after(&transcript, &known);
+        assert_eq!(again[0].description.as_deref(), Some("Old"));
+        assert_eq!(
+            subagents(&transcript)[0].description.as_deref(),
+            Some("New")
+        );
     }
 
     #[test]

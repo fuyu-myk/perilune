@@ -98,6 +98,7 @@ fn moving_the_cursor_brings_its_item_into_view() {
     );
     detail.move_cursor(100);
     assert!(detail.follow, "the last item follows the end again");
+    assert_eq!(detail.cursor, None, "and the cursor with it");
 }
 
 #[test]
@@ -118,6 +119,31 @@ fn clicks_on_the_chat_find_their_item_and_buttons_their_action() {
     assert!(items.contains(&0) && items.contains(&1), "{items:?}");
     assert_eq!(hits.actions.len(), 1);
     assert_eq!(hits.actions[0].1, Action::Interrupt);
+}
+
+#[test]
+fn a_transcript_read_again_from_the_start_forgets_old_positions() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let path = dir.path().join("s.jsonl");
+    let prompt =
+        |text: &str| format!(r#"{{"type":"user","message":{{"content":"{text}"}}}}"#) + "\n";
+    std::fs::write(&path, prompt("one") + &prompt("two")).expect("a transcript");
+    let mut detail = Detail::new(Some((path.clone(), false)), false);
+    let refresh = |detail: &mut Detail| {
+        detail
+            .transcript
+            .as_mut()
+            .map(|transcript| transcript.refresh().expect("a read"))
+    };
+    refresh(&mut detail);
+    drawn(&mut detail, 10);
+    detail.toggle(1);
+    std::fs::write(&path, prompt("new")).expect("a replaced transcript");
+    refresh(&mut detail);
+    let (rows, _) = drawn(&mut detail, 10);
+    assert!(detail.expanded.is_empty());
+    assert!(detail.follow);
+    assert!(rows.iter().any(|row| row.contains("› new")), "{rows:#?}");
 }
 
 #[test]
