@@ -1,74 +1,31 @@
+//! Draws the picker with ratatui: the query line, an optional header, the matches and, when
+//! asked for, a preview beside or below them.
+
 use perilune_safety::text::reveal_line;
+use ratatui::Frame;
+use ratatui::layout::{Constraint, Layout as Split, Position, Rect};
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, Borders, HighlightSpacing, List, ListItem, ListState, Paragraph};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::state::State;
 
 /// Below this width the preview goes under the list instead of beside it.
-const SIDE_PREVIEW_MIN_WIDTH: usize = 100;
-const MIN_BELOW_PREVIEW_BODY: usize = 5;
-const SELECTED_MARKER: &str = "> ";
-const UNSELECTED_MARKER: &str = "  ";
-const ELLIPSIS: &str = "…";
+const SIDE_PREVIEW_MIN_WIDTH: u16 = 100;
+const MIN_BELOW_PREVIEW_BODY: u16 = 5;
+const MARKER: &str = "> ";
+const ELLIPSIS: char = '…';
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Style {
-    Plain,
-    Prompt,
-    Counter,
-    Header,
-    Marker,
-    Selected,
-    Match,
-    SelectedMatch,
-    Border,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Span {
-    pub text: String,
-    pub style: Style,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct Line {
-    pub spans: Vec<Span>,
-}
-
-impl Line {
-    fn push(&mut self, text: &str, style: Style) {
-        match self.spans.last_mut() {
-            Some(last) if last.style == style => last.text.push_str(text),
-            _ if text.is_empty() => {}
-            _ => self.spans.push(Span {
-                text: text.to_owned(),
-                style,
-            }),
-        }
-    }
-
-    fn pad(&mut self, columns: usize, style: Style) {
-        self.push(&" ".repeat(columns), style);
-    }
-
-    #[cfg(test)]
-    pub fn text(&self) -> String {
-        self.spans.iter().map(|span| span.text.as_str()).collect()
-    }
-}
-
-/// A full screen of lines, each exactly the screen width, plus where the cursor goes.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Frame {
-    pub lines: Vec<Line>,
-    pub cursor: (usize, usize),
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct Rect {
-    pub row: usize,
-    pub width: usize,
-    pub height: usize,
-}
+pub(crate) const PROMPT: Style = Style::new().fg(Color::Blue).add_modifier(Modifier::BOLD);
+pub(crate) const COUNTER: Style = Style::new().fg(Color::DarkGray);
+const HEADER: Style = COUNTER;
+const BORDER: Style = COUNTER;
+pub(crate) const MARKER_STYLE: Style = Style::new().fg(Color::Magenta).add_modifier(Modifier::BOLD);
+pub(crate) const SELECTED: Style = Style::new()
+    .bg(Color::DarkGray)
+    .add_modifier(Modifier::BOLD);
+pub(crate) const MATCH: Style = Style::new().fg(Color::Green).add_modifier(Modifier::BOLD);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Placement {
@@ -78,176 +35,159 @@ pub(crate) enum Placement {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Layout {
+    pub query: Rect,
+    pub header: Option<Rect>,
     pub list: Rect,
+    /// The preview's area, border included.
     pub preview: Option<(Rect, Placement)>,
 }
 
-pub(crate) fn layout(width: usize, height: usize, header: bool, preview: bool) -> Layout {
-    let top = (1 + usize::from(header)).min(height);
-    let body = height - top;
-    let whole = Rect {
-        row: top,
-        width,
-        height: body,
+pub(crate) fn layout(area: Rect, header: bool, preview: bool) -> Layout {
+    let [query, header_area, body] = Split::vertical([
+        Constraint::Length(1),
+        Constraint::Length(u16::from(header)),
+        Constraint::Fill(1),
+    ])
+    .areas(area);
+    let header = header.then_some(header_area);
+    let only_list = Layout {
+        query,
+        header,
+        list: body,
+        preview: None,
     };
     if !preview {
-        return Layout {
-            list: whole,
-            preview: None,
-        };
+        return only_list;
     }
-    if width >= SIDE_PREVIEW_MIN_WIDTH {
-        let preview_width = width / 2;
-        let list = Rect {
-            width: width - preview_width - 1,
-            ..whole
-        };
-        let side = Rect {
-            width: preview_width,
-            ..whole
-        };
+    if body.width >= SIDE_PREVIEW_MIN_WIDTH {
+        let [list, side] =
+            Split::horizontal([Constraint::Fill(1), Constraint::Length(body.width / 2 + 1)])
+                .areas(body);
         return Layout {
             list,
             preview: Some((side, Placement::Right)),
+            ..only_list
         };
     }
-    if body < MIN_BELOW_PREVIEW_BODY {
-        return Layout {
-            list: whole,
-            preview: None,
-        };
+    if body.height < MIN_BELOW_PREVIEW_BODY {
+        return only_list;
     }
-    let list_height = (body - 1).div_ceil(2);
-    let below = Rect {
-        row: top + list_height + 1,
-        width,
-        height: body - 1 - list_height,
-    };
+    let list_height = (body.height - 1).div_ceil(2);
+    let [list, below] =
+        Split::vertical([Constraint::Length(list_height), Constraint::Fill(1)]).areas(body);
     Layout {
-        list: Rect {
-            height: list_height,
-            ..whole
-        },
+        list,
         preview: Some((below, Placement::Below)),
+        ..only_list
     }
 }
 
-pub(crate) fn render(state: &State) -> Frame {
-    let (width, height) = (state.width, state.height);
-    let layout = layout(width, height, state.header.is_some(), state.show_preview);
-    let (query_line, cursor_column) = query_line(state, width);
-    let mut lines = vec![query_line];
-    if let Some(header) = &state.header {
-        let mut line = Line::default();
-        let used = push_fitted(&mut line, &reveal_line(header), width, |_| Style::Header);
-        line.pad(width - used, Style::Plain);
-        lines.push(line);
+pub(crate) fn draw(frame: &mut Frame, state: &State) {
+    let layout = layout(frame.area(), state.header.is_some(), state.show_preview);
+    let cursor = draw_query(frame, layout.query, state);
+    if let (Some(area), Some(header)) = (layout.header, &state.header) {
+        let (spans, _) = fitted(&reveal_line(header), area.width, |_| HEADER);
+        frame.render_widget(Line::from(spans), area);
     }
-    let body = (lines.len()..height).map(|row| body_line(state, &layout, row));
-    lines.extend(body);
-    lines.truncate(height);
-    Frame {
-        lines,
-        cursor: (cursor_column.min(width.saturating_sub(1)), 0),
+    draw_list(frame, layout.list, state);
+    if let Some((area, placement)) = layout.preview {
+        draw_preview(frame, area, placement, &state.preview);
     }
+    frame.set_cursor_position(cursor);
 }
 
-fn query_line(state: &State, width: usize) -> (Line, usize) {
-    let prompt = reveal_line(&state.prompt);
-    let query = reveal_line(&state.query);
-    let counter = format!(" {}/{}", state.matched, state.total);
-    let mut line = Line::default();
-    let mut used = push_fitted(&mut line, &prompt, width, |_| Style::Prompt);
-    used += push_fitted(&mut line, &query, width - used, |_| Style::Plain);
-    let cursor = used;
-    let room = width - used;
-    if counter.width() <= room {
-        line.pad(room - counter.width(), Style::Plain);
-        line.push(&counter, Style::Counter);
-    } else {
-        line.pad(room, Style::Plain);
-    }
-    (line, cursor)
-}
-
-fn body_line(state: &State, layout: &Layout, row: usize) -> Line {
-    let mut line = Line::default();
-    let list = layout.list;
-    match layout.preview {
-        Some((pane, Placement::Right)) => {
-            list_row(&mut line, state, row - list.row, list.width);
-            line.push("│", Style::Border);
-            preview_row(&mut line, state, row - pane.row, pane.width);
-        }
-        Some((pane, Placement::Below)) if row >= list.row + list.height => {
-            if row < pane.row {
-                line.push(&"─".repeat(pane.width), Style::Border);
-            } else {
-                preview_row(&mut line, state, row - pane.row, pane.width);
-            }
-        }
-        _ => list_row(&mut line, state, row - list.row, list.width),
-    }
-    line
-}
-
-fn list_row(line: &mut Line, state: &State, row: usize, width: usize) {
-    let Some(item) = state.rows.get(row) else {
-        line.pad(width, Style::Plain);
-        return;
-    };
-    let selected = state.offset + row == state.selected;
-    let (marker, marker_style, text_style, match_style) = if selected {
-        (
-            SELECTED_MARKER,
-            Style::Marker,
-            Style::Selected,
-            Style::SelectedMatch,
-        )
-    } else {
-        (UNSELECTED_MARKER, Style::Plain, Style::Plain, Style::Match)
-    };
-    let mut used = push_fitted(line, marker, width, |_| marker_style);
-    used += push_fitted(line, &item.text, width - used, |index| {
-        if item.highlights.binary_search(&index).is_ok() {
-            match_style
-        } else {
-            text_style
-        }
+/// The prompt and query on the left, the match count on the right when it fits. Returns
+/// where the cursor goes.
+fn draw_query(frame: &mut Frame, area: Rect, state: &State) -> Position {
+    let (mut spans, prompt) = fitted(&reveal_line(&state.prompt), area.width, |_| PROMPT);
+    let (query, typed) = fitted(&reveal_line(&state.query), area.width - prompt, |_| {
+        Style::new()
     });
-    line.pad(width - used, text_style);
+    spans.extend(query);
+    let used = prompt + typed;
+    frame.render_widget(Line::from(spans), area);
+    let counter = format!(" {}/{}", state.matched, state.total);
+    let counter_width = u16::try_from(counter.width()).unwrap_or(u16::MAX);
+    if counter_width <= area.width - used {
+        let right = Rect {
+            x: area.right() - counter_width,
+            width: counter_width,
+            ..area
+        };
+        frame.render_widget(Line::styled(counter, COUNTER), right);
+    }
+    Position::new(area.x + used.min(area.width.saturating_sub(1)), area.y)
 }
 
-fn preview_row(line: &mut Line, state: &State, row: usize, width: usize) {
-    let text = state.preview.get(row).map_or("", String::as_str);
-    let used = push_fitted(line, text, width, |_| Style::Plain);
-    line.pad(width - used, Style::Plain);
+fn draw_list(frame: &mut Frame, area: Rect, state: &State) {
+    let room = area.width.saturating_sub(MARKER.len() as u16);
+    let items: Vec<ListItem> = state
+        .rows
+        .iter()
+        .map(|row| {
+            let (spans, _) = fitted(&row.text, room, |index| {
+                if row.highlights.binary_search(&index).is_ok() {
+                    MATCH
+                } else {
+                    Style::new()
+                }
+            });
+            ListItem::new(Line::from(spans))
+        })
+        .collect();
+    let list = List::new(items)
+        .highlight_symbol(Line::styled(MARKER, MARKER_STYLE))
+        .highlight_style(SELECTED)
+        .highlight_spacing(HighlightSpacing::Always);
+    let mut list_state =
+        ListState::default().with_selected(state.selected.checked_sub(state.offset));
+    frame.render_stateful_widget(list, area, &mut list_state);
 }
 
-/// Appends as much of `text` as fits in `width` columns, ending in an ellipsis when cut, and
-/// returns the columns used. `style_of` styles each char by its index.
-fn push_fitted(
-    line: &mut Line,
-    text: &str,
-    width: usize,
-    style_of: impl Fn(usize) -> Style,
-) -> usize {
+fn draw_preview(frame: &mut Frame, area: Rect, placement: Placement, preview: &[String]) {
+    let borders = match placement {
+        Placement::Right => Borders::LEFT,
+        Placement::Below => Borders::TOP,
+    };
+    let block = Block::new().borders(borders).border_style(BORDER);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let lines: Vec<Line> = preview
+        .iter()
+        .take(usize::from(inner.height))
+        .map(|text| Line::from(fitted(text, inner.width, |_| Style::new()).0))
+        .collect();
+    frame.render_widget(Paragraph::new(lines), inner);
+}
+
+/// As much of `text` as fits in `width` columns, ending in an ellipsis when cut, with each
+/// char styled by its index. Also returns the columns used.
+fn fitted(text: &str, width: u16, style_of: impl Fn(usize) -> Style) -> (Vec<Span<'static>>, u16) {
+    let width = usize::from(width);
     let columns_of = |c: char| c.width().unwrap_or(0);
-    let fits = text.chars().map(columns_of).sum::<usize>() <= width;
-    let budget = if fits { width } else { width.saturating_sub(1) };
+    let budget = if text.chars().map(columns_of).sum::<usize>() <= width {
+        width
+    } else {
+        width.saturating_sub(1)
+    };
+    let mut spans: Vec<Span<'static>> = Vec::new();
+    let mut push = |c: char, style: Style| match spans.last_mut() {
+        Some(last) if last.style == style => last.content.to_mut().push(c),
+        _ => spans.push(Span::styled(c.to_string(), style)),
+    };
     let mut used = 0;
     for (index, c) in text.chars().enumerate() {
         if used + columns_of(c) > budget {
             if width > 0 {
-                line.push(ELLIPSIS, style_of(index));
+                push(ELLIPSIS, style_of(index));
                 used += 1;
             }
             break;
         }
-        line.push(c.encode_utf8(&mut [0; 4]), style_of(index));
+        push(c, style_of(index));
         used += columns_of(c);
     }
-    used
+    (spans, u16::try_from(used).unwrap_or(u16::MAX))
 }
 
 #[cfg(test)]

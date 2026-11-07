@@ -3752,6 +3752,7 @@ dependencies = [
  "nucleo",
  "perilune-config",
  "perilune-safety",
+ "ratatui",
  "tempfile",
  "thiserror 2.0.21",
  "unicode-width",

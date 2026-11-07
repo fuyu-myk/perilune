@@ -7,7 +7,6 @@ use crossterm::event::{self, Event};
 use crate::item::{Item, Preview};
 use crate::matcher::Matcher;
 use crate::preview::Previewer;
-use crate::render::render;
 use crate::source::Source;
 use crate::state::{Action, State};
 use crate::terminal::Terminal;
@@ -79,7 +78,7 @@ fn run(
     matcher: &mut Matcher,
     mut previewer: Option<&mut Previewer>,
 ) -> Result<Option<String>, PickError> {
-    let (width, height) = Terminal::size()?;
+    let (width, height) = terminal.size()?;
     state.resize(width, height);
     let mut dirty = true;
     loop {
@@ -90,7 +89,7 @@ fn run(
         }
         if dirty {
             sync(state, matcher, previewer.as_deref_mut());
-            terminal.draw(&render(state))?;
+            terminal.draw(state)?;
             dirty = false;
         }
         if !event::poll(EVENT_POLL)? {
@@ -119,7 +118,7 @@ fn next_action(state: &mut State) -> io::Result<Option<Action>> {
         Event::Key(key) => state.handle(key),
         Event::Paste(text) => state.paste(&text),
         Event::Resize(columns, rows) => {
-            state.resize(usize::from(columns), usize::from(rows));
+            state.resize(columns, rows);
             Action::Continue
         }
         _ => Action::Continue,

@@ -12,6 +12,7 @@ perilune-config.workspace = true
 perilune-safety.workspace = true
 thiserror.workspace = true
 crossterm.workspace = true
+ratatui.workspace = true
 nucleo = "0.5"
 ignore = "0.4"
 unicode-width = "0.2"

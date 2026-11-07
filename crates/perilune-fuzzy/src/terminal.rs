@@ -1,24 +1,25 @@
 use std::fs::{File, OpenOptions};
-use std::io::{self, BufWriter, Write};
+use std::io::{self, BufWriter};
 
-use crossterm::cursor::{Hide, MoveTo, Show};
+use crossterm::cursor::Show;
 use crossterm::event::{DisableBracketedPaste, EnableBracketedPaste};
-use crossterm::style::{ContentStyle, PrintStyledContent, Stylize};
 use crossterm::terminal::{
     self, BeginSynchronizedUpdate, EndSynchronizedUpdate, EnterAlternateScreen,
     LeaveAlternateScreen,
 };
 use crossterm::{execute, queue};
+use ratatui::backend::CrosstermBackend;
 
 use crate::picker::PickError;
-use crate::render::{Frame, Style};
+use crate::render::draw;
+use crate::state::State;
 
 const TTY: &str = "/dev/tty";
 
 /// The controlling terminal in raw mode on the alternate screen. Stdout is left alone so the
 /// shell can capture the picked value; the terminal is restored however the picker ends.
 pub(crate) struct Terminal {
-    tty: BufWriter<File>,
+    screen: ratatui::Terminal<CrosstermBackend<BufWriter<File>>>,
     active: bool,
 }
 
@@ -29,34 +30,29 @@ impl Terminal {
             .write(true)
             .open(TTY)
             .map_err(PickError::NoTty)?;
+        let screen = ratatui::Terminal::new(CrosstermBackend::new(BufWriter::new(tty)))?;
         terminal::enable_raw_mode()?;
         let mut opened = Self {
-            tty: BufWriter::new(tty),
+            screen,
             active: true,
         };
-        execute!(opened.tty, EnterAlternateScreen, EnableBracketedPaste)?;
+        execute!(
+            opened.screen.backend_mut(),
+            EnterAlternateScreen,
+            EnableBracketedPaste
+        )?;
         Ok(opened)
     }
 
-    pub fn size() -> io::Result<(usize, usize)> {
-        let (columns, rows) = terminal::size()?;
-        Ok((usize::from(columns), usize::from(rows)))
+    pub fn size(&self) -> io::Result<(u16, u16)> {
+        let size = self.screen.size()?;
+        Ok((size.width, size.height))
     }
 
-    pub fn draw(&mut self, frame: &Frame) -> io::Result<()> {
-        queue!(self.tty, BeginSynchronizedUpdate, Hide)?;
-        for (row, line) in (0u16..).zip(&frame.lines) {
-            queue!(self.tty, MoveTo(0, row))?;
-            for span in &line.spans {
-                let styled = content_style(span.style).apply(span.text.as_str());
-                queue!(self.tty, PrintStyledContent(styled))?;
-            }
-        }
-        let (column, row) = frame.cursor;
-        let column = u16::try_from(column).unwrap_or(u16::MAX);
-        let row = u16::try_from(row).unwrap_or(u16::MAX);
-        queue!(self.tty, MoveTo(column, row), Show, EndSynchronizedUpdate)?;
-        self.tty.flush()
+    pub fn draw(&mut self, state: &State) -> io::Result<()> {
+        queue!(self.screen.backend_mut(), BeginSynchronizedUpdate)?;
+        self.screen.draw(|frame| draw(frame, state))?;
+        execute!(self.screen.backend_mut(), EndSynchronizedUpdate)
     }
 
     pub fn restore(&mut self) -> io::Result<()> {
@@ -64,7 +60,12 @@ impl Terminal {
             return Ok(());
         }
         self.active = false;
-        let screen = execute!(self.tty, DisableBracketedPaste, LeaveAlternateScreen, Show);
+        let screen = execute!(
+            self.screen.backend_mut(),
+            DisableBracketedPaste,
+            LeaveAlternateScreen,
+            Show
+        );
         let mode = terminal::disable_raw_mode();
         screen.and(mode)
     }
@@ -75,18 +76,5 @@ impl Drop for Terminal {
         if let Err(err) = self.restore() {
             eprintln!("perilune: could not restore the terminal: {err}");
         }
-    }
-}
-
-fn content_style(style: Style) -> ContentStyle {
-    let plain = ContentStyle::new();
-    match style {
-        Style::Plain => plain,
-        Style::Prompt => plain.blue().bold(),
-        Style::Counter | Style::Header | Style::Border => plain.dark_grey(),
-        Style::Marker => plain.magenta().bold().on_dark_grey(),
-        Style::Selected => plain.bold().on_dark_grey(),
-        Style::Match => plain.green().bold(),
-        Style::SelectedMatch => plain.green().bold().on_dark_grey(),
     }
 }
