@@ -78,13 +78,26 @@ impl FormatEditor {
         }
     }
 
+    #[cfg(test)]
+    pub fn typing(saved: &str, typed: &str) -> Self {
+        Self {
+            content: text_editor::Content::with_text(typed),
+            saved: saved.to_owned(),
+        }
+    }
+
     /// Follows config.toml while nothing unsaved is typed here.
     pub fn refresh(&mut self, format: &str) {
-        if self.typed() == self.saved && format != self.saved {
+        if !self.unsaved() && format != self.saved {
             *self = Self::new(format);
         } else {
             format.clone_into(&mut self.saved);
         }
+    }
+
+    /// Whether the text differs from config.toml, a closing newline aside.
+    pub fn unsaved(&self) -> bool {
+        self.typed() != self.saved.trim_end_matches('\n')
     }
 
     fn typed(&self) -> String {
@@ -149,7 +162,7 @@ pub fn rows<'a>(app: &App, state: &'a SettingsState) -> Vec<Element<'a, Message>
         .height(Length::Fixed(84.0));
     let typed = state.format.typed();
     let problem = Format::parse(&typed).err();
-    let unsaved = typed != state.draft.prompt.format;
+    let unsaved = state.format.unsaved();
     let save = button(text("Save format").size(13))
         .padding([5, 12])
         .on_press_maybe((unsaved && problem.is_none()).then(|| send(FormatMessage::Save)));
@@ -193,6 +206,14 @@ mod tests {
             Format::parse(preset.format).unwrap();
             Format::parse(preset.right_format).unwrap();
         }
+    }
+
+    #[test]
+    fn a_trailing_newline_in_the_config_is_not_an_unsaved_change() {
+        let mut editor = FormatEditor::new("$directory\n$character\n");
+        assert!(!editor.unsaved());
+        editor.refresh("$git");
+        assert_eq!(editor.typed(), "$git");
     }
 
     #[test]

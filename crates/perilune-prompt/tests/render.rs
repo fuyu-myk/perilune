@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use perilune_config::{PromptConfig, PromptLayout, Roles, StatusSegment, Style};
 use perilune_prompt::{
     ColorMode, GitInfo, Head, NoPlugins, PromptInput, RenderedPrompt, SegmentProvider, StyledText,
-    render, right_prompt_is_separate, visible_width,
+    render, visible_width,
 };
 
 fn input(columns: u16) -> PromptInput {
@@ -286,7 +286,6 @@ fn a_framed_prompt_places_its_own_character() {
         )
     );
     assert_eq!(prompt.right, "");
-    assert!(!right_prompt_is_separate(&framed()));
     let failed = PromptInput {
         status: 1,
         pipestatus: vec![1],
@@ -317,7 +316,6 @@ fn a_one_line_format_with_its_character_keeps_the_right_prompt_apart() {
         right_format: "$time".into(),
         ..PromptConfig::default()
     };
-    assert!(right_prompt_is_separate(&config));
     let prompt = draw(&input(80), &config, ColorMode::None);
     assert_eq!(prompt.left, "~/Coding/perilune ❯ ");
     assert_eq!(prompt.right, "14:05");
@@ -330,8 +328,61 @@ fn single_line_layouts_end_the_last_line_with_the_character() {
         format: "$user\n$directory".into(),
         ..PromptConfig::default()
     };
-    assert!(right_prompt_is_separate(&config));
     let prompt = draw(&input(80), &config, ColorMode::None);
     assert_eq!(prompt.left, "me\n~/Coding/perilune ❯ ");
     assert_eq!(prompt.right, "3.2s 14:05");
+}
+
+#[test]
+fn a_blank_first_line_is_a_steady_spacer() {
+    let config = PromptConfig {
+        format: "\n$directory\n$character".into(),
+        right_format: "$duration".into(),
+        ..PromptConfig::default()
+    };
+    let slow = draw(&input(40), &config, ColorMode::None);
+    assert_eq!(
+        slow.left,
+        format!("\n~/Coding/perilune{}3.2s\n❯ ", " ".repeat(19))
+    );
+    let fast = PromptInput {
+        duration_ms: None,
+        ..input(40)
+    };
+    let fast = draw(&fast, &config, ColorMode::None);
+    assert_eq!(fast.left, "\n~/Coding/perilune\n❯ ");
+}
+
+#[test]
+fn a_trailing_newline_adds_no_line() {
+    let two_line = PromptConfig {
+        format: "$directory\n".into(),
+        right_format: String::new(),
+        ..PromptConfig::default()
+    };
+    let prompt = draw(&input(80), &two_line, ColorMode::None);
+    assert_eq!(prompt.left, "~/Coding/perilune\n❯ ");
+    let single_line = PromptConfig {
+        layout: PromptLayout::SingleLine,
+        ..two_line
+    };
+    let prompt = draw(&input(80), &single_line, ColorMode::None);
+    assert_eq!(prompt.left, "~/Coding/perilune ❯ ");
+}
+
+#[test]
+fn indentation_at_the_start_of_a_line_is_kept() {
+    let config = PromptConfig {
+        format: "$directory\n  [│](red) $character".into(),
+        right_format: String::new(),
+        ..PromptConfig::default()
+    };
+    let prompt = draw(&input(80), &config, ColorMode::None);
+    assert!(prompt.left.ends_with("\n  │ ❯ "), "{:?}", prompt.left);
+    let hidden_first = PromptConfig {
+        format: "$jobs on $directory".into(),
+        ..config
+    };
+    let prompt = draw(&input(80), &hidden_first, ColorMode::None);
+    assert!(prompt.left.starts_with("on ~/"), "{:?}", prompt.left);
 }

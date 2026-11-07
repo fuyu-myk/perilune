@@ -65,14 +65,16 @@ function fish_prompt
         --appearance (__perilune_appearance) $final
 end
 
+# Prints nothing unless the layout keeps the right segments off the first line.
 function fish_right_prompt
-    test "$__perilune_right_prompt" = 1; or return
-    contains -- --final-rendering $argv; and return
     set -l last_status $status
+    set -l last_pipestatus $pipestatus
+    contains -- --final-rendering $argv; and return
     set -l duration 0
     set -q CMD_DURATION; and set duration $CMD_DURATION
-    command $__perilune_peri prompt --right --status $last_status --duration $duration \
-        --columns $COLUMNS --appearance (__perilune_appearance)
+    command $__perilune_peri prompt --right --status $last_status --pipestatus "$last_pipestatus" \
+        --duration $duration --jobs (count (jobs -p)) --columns $COLUMNS \
+        --appearance (__perilune_appearance)
 end
 
 function fish_mode_prompt

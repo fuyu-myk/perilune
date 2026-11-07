@@ -48,13 +48,11 @@ fn flag(on: bool) -> u8 {
 
 pub fn fish_init(config: &Config) -> String {
     let mut out = String::new();
-    let right_prompt = perilune_prompt::right_prompt_is_separate(&config.prompt);
     let settings = [
         (
             "__perilune_transient",
             flag(config.prompt.transient).to_string(),
         ),
-        ("__perilune_right_prompt", flag(right_prompt).to_string()),
         ("__perilune_safety", flag(config.safety.enabled).to_string()),
         ("__perilune_trash", flag(config.safety.trash).to_string()),
         (
@@ -132,14 +130,6 @@ mod tests {
         config.fetch.on_new_session = true;
         assert!(fish_init(&config).contains("set -g __perilune_fetch 1\n"));
         assert!(zsh_init(&config).contains("typeset -g __perilune_fetch=1\n"));
-    }
-
-    #[test]
-    fn fish_asks_for_a_right_prompt_only_when_it_is_separate() {
-        let mut config = Config::default();
-        assert!(fish_init(&config).contains("set -g __perilune_right_prompt 0\n"));
-        config.prompt.format = "$directory $character".into();
-        assert!(fish_init(&config).contains("set -g __perilune_right_prompt 1\n"));
     }
 
     #[test]

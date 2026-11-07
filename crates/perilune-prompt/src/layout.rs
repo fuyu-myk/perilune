@@ -81,15 +81,28 @@ pub fn lay_out(
     );
     let right = resolve(&right_format, &ctx);
     let columns = usize::from(input.columns);
-    let separate = right_is_separate(config.layout, &left_format);
     let placed = left_format
         .items()
         .contains(&FormatItem::Segment(SegmentKind::Character));
     let single_line = config.layout == PromptLayout::SingleLine;
-    let format_lines = split_lines(resolve(&left_format, &ctx));
+    let mut format_lines = split_lines(resolve(&left_format, &ctx));
+    // A newline ending the format, as a TOML block often has, adds no line.
+    while format_lines.len() > 1 && format_lines.last().is_some_and(Vec::is_empty) {
+        format_lines.pop();
+    }
+    // The right segments join the first line with anything on it, unless that line
+    // ends at the character, where they would sit beside the typing.
+    let anchor = format_lines
+        .iter()
+        .position(|items| !items.is_empty())
+        .unwrap_or(0);
+    let separate = single_line || format_lines[anchor].iter().any(Resolved::is_character);
+    let spacers = format_lines.len() > 1;
     let last = format_lines.len() - 1;
     let mut lines: Vec<Vec<StyledText>> = Vec::new();
     for (index, items) in format_lines.into_iter().enumerate() {
+        // A line written empty is kept as a spacer; one whose segments are all hidden goes.
+        let spacer = spacers && items.is_empty();
         let ends_with_character = single_line && !placed && index == last;
         let reserved = if ends_with_character {
             character.width() + 2
@@ -98,7 +111,7 @@ pub fn lay_out(
         } else {
             0
         };
-        let mut line = if index == 0 && !separate {
+        let mut line = if index == anchor && !separate {
             info_line(&ctx, items, &right, columns)
         } else {
             fit_left(&ctx, items, columns.saturating_sub(reserved))
@@ -109,12 +122,13 @@ pub fn lay_out(
             }
             line.push(character.clone());
         }
-        lines.push(line);
+        if spacer || !line.is_empty() {
+            lines.push(line);
+        }
     }
     if !single_line && !placed {
         lines.push(vec![character]);
     }
-    lines.retain(|line| !line.is_empty());
     StyledPrompt {
         lines,
         right: if separate {
@@ -123,30 +137,6 @@ pub fn lay_out(
             Vec::new()
         },
     }
-}
-
-/// Whether the right segments go in the shell's own right prompt, beside the line being
-/// typed, rather than at the end of the first line.
-pub fn right_prompt_is_separate(config: &PromptConfig) -> bool {
-    right_is_separate(config.layout, &Format::parse_lenient(&config.format))
-}
-
-/// A one-line layout, or a format whose first line ends at the prompt character, keeps
-/// the right segments off the line the cursor is on.
-fn right_is_separate(layout: PromptLayout, format: &Format) -> bool {
-    if layout == PromptLayout::SingleLine {
-        return true;
-    }
-    for item in format.items() {
-        match item {
-            FormatItem::Segment(SegmentKind::Character) => return true,
-            FormatItem::Literal(text) | FormatItem::Styled { text, .. } if text.contains('\n') => {
-                return false;
-            }
-            _ => {}
-        }
-    }
-    false
 }
 
 /// Breaks the items into lines at each newline written in the format's text.
@@ -227,6 +217,8 @@ fn join<'r, 'a: 'r>(
 ) -> Vec<StyledText> {
     let mut line: Vec<StyledText> = Vec::new();
     let mut after_segment = false;
+    // Text that opens a line keeps its leading spaces, so lines can be indented.
+    let mut opening = true;
     for item in items {
         match item {
             Resolved::Segment { pieces, .. } if pieces.is_empty() => {}
@@ -242,13 +234,18 @@ fn join<'r, 'a: 'r>(
                     .last()
                     .and_then(|piece| piece.text.chars().last())
                     .is_none_or(char::is_whitespace);
-                let text = if at_space { text.trim_start() } else { text };
+                let text = if at_space && !opening {
+                    text.trim_start()
+                } else {
+                    text
+                };
                 if !text.is_empty() {
                     line.push(StyledText::new(text, style.unwrap_or(literal_style)));
                 }
                 after_segment = false;
             }
         }
+        opening = false;
     }
     trim_end(line)
 }

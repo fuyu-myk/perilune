@@ -177,28 +177,53 @@ fn reference(text: &str) -> Option<(Reference<'_>, usize)> {
 }
 
 /// Splits `[text](style)` (the opening bracket already read) into its text, its style
-/// and the bytes it spans.
+/// and the bytes it spans. Text holding another `[`, or a style that runs into a `[`,
+/// `$` or line break before closing, is not styled text.
 fn bracketed(after: &str) -> Option<(&str, &str, usize)> {
     let close = after.find(']')?;
+    let text = &after[..close];
     let styled = after[close + 1..].strip_prefix('(')?;
-    let end = styled.find(')')?;
-    Some((&after[..close], &styled[..end], close + 2 + end + 1))
+    let end = styled.find([')', '[', '$', '\n'])?;
+    let style = &styled[..end];
+    let well_formed = !text.contains('[') && styled[end..].starts_with(')');
+    (well_formed && !style.trim().is_empty()).then_some((text, style, close + 2 + end + 1))
 }
 
-fn styled_item(text: &str, style: &str) -> Result<FormatItem, FormatError> {
-    let text_only = text.replace("$$", "");
-    if text_only.contains('$') {
-        return Err(FormatError::StyledSegment {
-            text: text.to_owned(),
-        });
+/// The styled text, or `None` when the brackets are just text, as when they hold a
+/// segment and what follows is not a style. `offset` is where `text` starts.
+fn styled_item(text: &str, style: &str, offset: usize) -> Result<Option<FormatItem>, FormatError> {
+    let parsed = style.parse::<Style>();
+    let mut chars = text.char_indices().peekable();
+    while let Some((index, c)) = chars.next() {
+        if c != '$' {
+            continue;
+        }
+        match chars.peek() {
+            Some((_, '$')) => {
+                chars.next();
+            }
+            Some((_, next)) if is_name_char(*next) || *next == '-' => {
+                return match parsed {
+                    Ok(_) => Err(FormatError::StyledSegment {
+                        text: text.to_owned(),
+                    }),
+                    Err(_) => Ok(None),
+                };
+            }
+            _ => {
+                return Err(FormatError::MissingName {
+                    offset: offset + index,
+                });
+            }
+        }
     }
-    let style = style.parse().map_err(|_| FormatError::InvalidStyle {
+    let style = parsed.map_err(|_| FormatError::InvalidStyle {
         style: style.to_owned(),
     })?;
-    Ok(FormatItem::Styled {
+    Ok(Some(FormatItem::Styled {
         text: text.replace("$$", "$"),
         style,
-    })
+    }))
 }
 
 fn parse(text: &str, on_unknown: OnUnknown) -> Result<Format, FormatError> {
@@ -209,22 +234,24 @@ fn parse(text: &str, on_unknown: OnUnknown) -> Result<Format, FormatError> {
         literal.push_str(&rest[..at]);
         let after = &rest[at + 1..];
         if rest[at..].starts_with('[') {
-            let Some((inner, style, len)) = bracketed(after) else {
-                literal.push('[');
-                rest = after;
-                continue;
-            };
-            match (styled_item(inner, style), &on_unknown) {
-                (Ok(item), _) => {
+            let offset = text.len() - after.len();
+            let styled = bracketed(after)
+                .map(|(inner, style, len)| (styled_item(inner, style, offset), len));
+            match (styled, &on_unknown) {
+                (Some((Ok(Some(item)), len)), _) => {
                     if !literal.is_empty() {
                         items.push(FormatItem::Literal(std::mem::take(&mut literal)));
                     }
                     items.push(item);
+                    rest = &after[len..];
                 }
-                (Err(err), OnUnknown::Fail) => return Err(err),
-                (Err(_), OnUnknown::KeepAsText) => literal.push_str(&rest[at..at + 1 + len]),
+                (Some((Err(err), _)), OnUnknown::Fail) => return Err(err),
+                // Plain brackets, or mistakes shown as the text they are.
+                _ => {
+                    literal.push('[');
+                    rest = after;
+                }
             }
-            rest = &after[len..];
             continue;
         }
         if let Some(escaped) = after.strip_prefix('$') {
@@ -432,6 +459,51 @@ mod tests {
                 FormatItem::Literal("[x](sparkly)".into()),
                 FormatItem::Segment(SegmentKind::Git),
             ]
+        );
+    }
+
+    #[test]
+    fn only_a_real_style_after_plain_text_makes_styled_text() {
+        use SegmentKind::*;
+        assert_eq!(
+            items("[$git]($status)"),
+            vec![
+                FormatItem::Literal("[".into()),
+                FormatItem::Segment(Git),
+                FormatItem::Literal("](".into()),
+                FormatItem::Segment(Status),
+                FormatItem::Literal(")".into()),
+            ]
+        );
+        assert_eq!(items("[x]()"), vec![FormatItem::Literal("[x]()".into())]);
+        assert_eq!(
+            items("[[x](red)"),
+            vec![
+                FormatItem::Literal("[".into()),
+                FormatItem::Styled {
+                    text: "x".into(),
+                    style: "red".parse().unwrap()
+                },
+            ]
+        );
+        assert_eq!(
+            items("[╭](bright-black $directory"),
+            vec![
+                FormatItem::Literal("[╭](bright-black ".into()),
+                FormatItem::Segment(Directory),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_bare_dollar_in_styled_text_asks_for_two() {
+        assert_eq!(
+            validate_format("ab[a$](red)"),
+            Err(FormatError::MissingName { offset: 4 })
+        );
+        assert_eq!(
+            Format::parse_lenient("[$$5](sparkly)").items(),
+            &[FormatItem::Literal("[$5](sparkly)".into())]
         );
     }
 

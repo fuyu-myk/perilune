@@ -49,7 +49,7 @@ __perilune_render() {
     __perilune_ps1="${__perilune_mark_start}$("$__perilune_peri" prompt --shell zsh --status $__perilune_status \
         --duration $__perilune_duration --jobs ${#jobstates} --columns $COLUMNS)${__perilune_mark_end}"
     __perilune_rps1="$("$__perilune_peri" prompt --shell zsh --right --status $__perilune_status \
-        --duration $__perilune_duration --columns $COLUMNS)"
+        --duration $__perilune_duration --jobs ${#jobstates} --columns $COLUMNS)"
     __perilune_use_prompt
 }
 

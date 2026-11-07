@@ -64,7 +64,9 @@ pub fn page<'a>(
     for (name, label) in SEGMENTS {
         segments.push(segment_row(&order, name, label));
     }
-    if !order.valid {
+    if state.format.unsaved() {
+        segments.push(controls.note("Save the format above to rearrange segments here."));
+    } else if !order.valid {
         segments.push(controls.note("Fix the format above to rearrange segments here."));
     }
     let colors = COLOR_ROLES
@@ -130,15 +132,17 @@ pub fn page<'a>(
 struct Order {
     left: Vec<FormatItem>,
     right: Vec<FormatItem>,
-    /// Whether both formats parse; one that does not can only be fixed as text.
+    /// Whether both formats parse and nothing unsaved is typed in the editor; otherwise
+    /// the format is only edited as text.
     valid: bool,
 }
 
 impl Order {
     fn of(state: &SettingsState) -> Self {
         let prompt = &state.draft.prompt;
-        let valid =
-            Format::parse(&prompt.format).is_ok() && Format::parse(&prompt.right_format).is_ok();
+        let valid = !state.format.unsaved()
+            && Format::parse(&prompt.format).is_ok()
+            && Format::parse(&prompt.right_format).is_ok();
         Self {
             left: Format::parse_lenient(&prompt.format).items().to_vec(),
             right: Format::parse_lenient(&prompt.right_format).items().to_vec(),
@@ -185,10 +189,13 @@ impl Order {
         let (mut on_left, mut on_right) = (others(&self.left), others(&self.right));
         match left {
             Some(true) => {
+                let closing_newline = on_left.last().is_some_and(|item| {
+                    matches!(item, FormatItem::Literal(text) if text.contains('\n') && text.trim().is_empty())
+                });
                 let at = on_left
                     .iter()
                     .position(|item| *item == FormatItem::Segment(SegmentKind::Character))
-                    .unwrap_or(on_left.len());
+                    .unwrap_or(on_left.len() - usize::from(closing_newline));
                 on_left.insert(at, segment_item(name)?);
             }
             Some(false) => on_right.push(segment_item(name)?),
@@ -341,7 +348,7 @@ fn preview<'a>(app: &App, state: &SettingsState) -> Element<'a, Message> {
     };
     let laid = lay_out(&input, config, &roles, Some(&git), &NoPlugins);
     let palette = &app.palette;
-    let mut lines = Column::new().spacing(2);
+    let mut lines = Column::new();
     let count = laid.lines.len();
     for (index, line) in laid.lines.iter().enumerate() {
         let mut shown = Row::new().push(styled(line, palette));
@@ -411,7 +418,8 @@ fn styled<'a>(line: &[StyledText], palette: &RenderPalette) -> Element<'a, Messa
                 })
         })
         .collect();
-    rich_text(spans).size(13).into()
+    // Lines touch, as in the terminal, so frames drawn with box characters join up.
+    rich_text(spans).size(13).line_height(1.2).into()
 }
 
 fn ansi(palette: &RenderPalette, color: ColorRef) -> [u8; 3] {
@@ -618,6 +626,24 @@ mod tests {
             framed.moved("status", false).is_none(),
             "the character is not a place to swap with"
         );
+    }
+
+    #[test]
+    fn a_segment_added_on_the_left_stays_before_a_closing_newline() {
+        let order = order("$directory $git\n", "");
+        assert_eq!(
+            formats(order.placed("time", Some(true)).unwrap()).0,
+            "$directory $git$time\n"
+        );
+    }
+
+    #[test]
+    fn segments_wait_while_the_format_has_unsaved_typing() {
+        let mut config = perilune_config::Config::default();
+        config.prompt.format = "$directory$git".into();
+        let mut state = SettingsState::from_config(&config);
+        state.format = super::super::prompt_format::FormatEditor::typing("$directory$git", "$git");
+        assert!(Order::of(&state).placed("time", Some(true)).is_none());
     }
 
     #[test]
