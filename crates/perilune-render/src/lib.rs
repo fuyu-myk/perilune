@@ -4,14 +4,16 @@ mod atlas;
 mod builtin;
 mod font;
 mod frame;
+mod icon_font;
 mod images;
 mod pipeline;
 mod primitive;
 
-pub use font::{CellMetrics, FontSpec, cell_metrics, widget_font};
+pub use font::{CellMetrics, FontSpec, cell_metrics, icon_widget_font, widget_font};
 pub use frame::{
     CellStyle, CursorFrame, CursorShape, FrameCell, FrameImage, GridFrame, ImageSpan, Srgb,
     Underline,
 };
+pub use icon_font::private_use;
 pub use pipeline::GridPipeline;
 pub use primitive::TerminalPrimitive;

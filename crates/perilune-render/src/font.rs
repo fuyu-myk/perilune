@@ -1,7 +1,7 @@
 //! Font metrics and glyph rasterization on iced's shared font system.
 
 use std::collections::HashSet;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, OnceLock, PoisonError};
 
 use iced::advanced::graphics::text::cosmic_text::{
     Attrs, Buffer, Family, FontSystem, LayoutGlyph, Metrics, Shaping, Style, SwashCache,
@@ -9,7 +9,7 @@ use iced::advanced::graphics::text::cosmic_text::{
 };
 use iced::advanced::graphics::text::font_system;
 
-use crate::builtin;
+use crate::{builtin, icon_font};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct FontSpec {
@@ -70,6 +70,20 @@ pub fn widget_font(family: &str) -> iced::Font {
         }
     };
     iced::Font::with_name(name)
+}
+
+/// The installed Nerd Font, for widgets that show icons; looked up once.
+pub fn icon_widget_font() -> Option<iced::Font> {
+    static ICONS: OnceLock<Option<iced::Font>> = OnceLock::new();
+    *ICONS.get_or_init(|| {
+        let family = {
+            let mut system = font_system()
+                .write()
+                .expect("the font system lock is never poisoned");
+            icon_font::family(system.raw().db())
+        }?;
+        Some(widget_font(&family))
+    })
 }
 
 /// The family's name as the font database spells it, since lookups by name are exact.
@@ -150,6 +164,8 @@ pub struct Rasterizer {
     metrics: Option<CellMetrics>,
     /// Faces of the grid's own family. Glyphs from any other face are fallbacks.
     primary: HashSet<fontdb::ID>,
+    /// The Nerd Font that private-use characters fall back to.
+    icons: Option<String>,
 }
 
 impl Default for Rasterizer {
@@ -160,6 +176,7 @@ impl Default for Rasterizer {
             family: None,
             metrics: None,
             primary: HashSet::new(),
+            icons: None,
         }
     }
 }
@@ -188,6 +205,7 @@ impl Rasterizer {
         if font_changed {
             self.family = resolve_family(system, &spec.family);
             self.primary = primary_faces(system, spec, scale, self.family.as_deref());
+            self.icons = icon_font::family(system.db());
         }
         self.metrics = Some(measure(system, spec, scale));
         self.spec = Some((spec.clone(), scale));
@@ -222,13 +240,7 @@ impl Rasterizer {
             .write()
             .expect("the font system lock is never poisoned");
         let system = system.raw();
-        let family = self.family.as_deref();
-        let attempts = [(bold, italic), (bold, false), (false, false)];
-        let buffer = attempts
-            .iter()
-            .map(|(bold, italic)| shape(system, &spec, scale, text, &attrs(family, *bold, *italic)))
-            .find(|buffer| !has_missing_glyph(buffer))
-            .unwrap_or_else(|| shape(system, &spec, scale, text, &attrs(family, bold, italic)));
+        let buffer = self.shaped(system, &spec, scale, text, (bold, italic));
         let run = buffer.layout_runs().next()?;
         let fallback = run
             .glyphs
@@ -251,6 +263,47 @@ impl Rasterizer {
             .map(|shrunk| settle(shrunk, &original, metrics));
         let image = within_span(shrunk.unwrap_or(original), span);
         (image.width <= MAX_GLYPH_EXTENT && image.height <= MAX_GLYPH_EXTENT).then_some(image)
+    }
+}
+
+impl Rasterizer {
+    /// `text` shaped in the grid's family, falling back as fonts allow; a missing glyph is
+    /// retried plainer, and icons the family lacks come from the icon font.
+    fn shaped(
+        &self,
+        system: &mut FontSystem,
+        spec: &FontSpec,
+        scale: f32,
+        text: &str,
+        (bold, italic): (bool, bool),
+    ) -> Buffer {
+        let family = self.family.as_deref();
+        let attempts = [(bold, italic), (bold, false), (false, false)];
+        let buffer = attempts
+            .iter()
+            .map(|(bold, italic)| shape(system, spec, scale, text, &attrs(family, *bold, *italic)))
+            .find(|buffer| !has_missing_glyph(buffer))
+            .unwrap_or_else(|| shape(system, spec, scale, text, &attrs(family, bold, italic)));
+        let from_elsewhere = buffer.layout_runs().next().is_some_and(|run| {
+            run.glyphs
+                .iter()
+                .all(|glyph| !self.primary.contains(&glyph.font_id))
+        });
+        match &self.icons {
+            Some(icons) if from_elsewhere && text.chars().all(icon_font::private_use) => {
+                let icon = shape(system, spec, scale, text, &attrs(Some(icons), bold, italic));
+                let db = system.db();
+                let drawn = icon.layout_runs().next().is_some_and(|run| {
+                    run.glyphs.iter().all(|glyph| {
+                        db.face(glyph.font_id)
+                            .is_some_and(|face| face.families.iter().any(|(name, _)| name == icons))
+                    })
+                });
+                // When the icon font lacks it too, the first fallback stands.
+                if drawn { icon } else { buffer }
+            }
+            _ => buffer,
+        }
     }
 }
 
@@ -597,6 +650,25 @@ mod tests {
             .rasterize("─", false, false, true)
             .expect("built in");
         assert_eq!(wide.width, 2 * metrics.width as u32);
+    }
+
+    #[test]
+    fn icons_the_font_lacks_come_from_a_nerd_font_when_one_is_installed() {
+        let rasterizer = configured();
+        let Some(icons) = rasterizer.icons.clone() else {
+            return;
+        };
+        let (spec, scale) = rasterizer.spec.clone().expect("configured");
+        let mut system = font_system().write().expect("not poisoned");
+        let system = system.raw();
+        let buffer = rasterizer.shaped(system, &spec, scale, "\u{e0a0}", (false, false));
+        let run = buffer.layout_runs().next().expect("shaped");
+        let face = system.db().face(run.glyphs[0].font_id).expect("a face");
+        assert!(
+            face.families.iter().any(|(name, _)| *name == icons),
+            "{:?}",
+            face.families
+        );
     }
 
     #[cfg(target_os = "macos")]
