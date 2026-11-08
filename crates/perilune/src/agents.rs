@@ -51,6 +51,13 @@ pub struct AgentsState {
     pending: Vec<Notice>,
 }
 
+impl AgentsState {
+    /// Whether an AI agent was last seen in the foreground of `session`.
+    pub fn runs_agent(&self, session: SessionId) -> bool {
+        self.seen.contains_key(&session)
+    }
+}
+
 pub fn now_unix() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -363,6 +370,17 @@ mod tests {
             since_unix: 0,
             pid: None,
         }
+    }
+
+    #[test]
+    fn a_session_runs_an_agent_while_one_is_seen_in_it() {
+        let session = SessionId::random();
+        let mut agents = AgentsState::default();
+        assert!(!agents.runs_agent(session));
+        agents
+            .seen
+            .insert(session, ("claude".to_owned(), AgentState::Waiting));
+        assert!(agents.runs_agent(session));
     }
 
     #[test]

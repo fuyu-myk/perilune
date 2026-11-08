@@ -1,5 +1,6 @@
-//! Full-screen programs get the whole window: the sidebars step aside when one comes up
-//! in the active tab and return when it quits. A sidebar opened while one runs stays.
+//! Full-screen programs and AI agents get the whole window: the sidebars step aside when
+//! one comes up in the active tab and return when it quits. A sidebar opened while one
+//! runs stays.
 
 use iced::Task;
 
@@ -49,14 +50,19 @@ impl WindowState {
 
 impl App {
     /// Puts the sidebars away in each window whose active tab just brought up a
-    /// full-screen program, and back in each where one just quit.
+    /// full-screen program or an agent, and back in each where one just quit.
     pub fn follow_tuis(&mut self) -> Task<Message> {
-        let panes = &self.panes;
+        let (panes, agents) = (&self.panes, &self.agents);
+        // Agents such as Claude Code draw on the main screen, so they are told apart by
+        // the agent the session last saw in its foreground.
+        let full_screen = |pane: &Pane| {
+            pane.in_tui() || pane.session_id().is_some_and(|id| agents.runs_agent(id))
+        };
         let mut agents_back = false;
         for state in self.windows.values_mut() {
             let showing = state.active_tab().is_some_and(|tab| {
                 tab.panes()
-                    .any(|pane| panes.get(&pane).is_some_and(Pane::in_tui))
+                    .any(|pane| panes.get(&pane).is_some_and(full_screen))
             });
             agents_back |= state.tui_shown(showing);
         }
