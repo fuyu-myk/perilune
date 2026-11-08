@@ -202,7 +202,8 @@ __perilune_history_widget() {
 }
 
 __perilune_line_finish() {
-    (( __perilune_transient )) && __perilune_present || return
+    # zsh skips the zle-line-finish hooks after one that fails, such as other plugins'.
+    (( __perilune_transient )) && __perilune_present || return 0
     __perilune_ps1="${__perilune_mark_start}$("$__perilune_peri" prompt --shell zsh --final --status $__perilune_status)${__perilune_mark_end}"
     __perilune_rps1=""
     zle reset-prompt
