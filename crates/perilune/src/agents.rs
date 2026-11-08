@@ -191,7 +191,7 @@ impl App {
         }
     }
 
-    fn load_agents(&mut self) -> Task<Message> {
+    pub fn load_agents(&mut self) -> Task<Message> {
         if self.agents.loading {
             return Task::none();
         }
@@ -286,12 +286,11 @@ impl App {
         Task::none()
     }
 
-    /// `peri agents` opened in `pane`, so the sidebar in its window, which shows the same
-    /// agents, closes.
+    /// `peri agents` opened floating over a window, so the sidebar there, which shows the
+    /// same agents, closes. In a tab it is a full-screen program, which puts the sidebars
+    /// away until it quits.
     pub fn hide_agents_sidebar(&mut self, pane: PaneId) {
-        let window = self.floating_window(pane).or_else(|| {
-            crate::workspace::find_window(self.windows.iter(), pane).map(|(window, _)| window)
-        });
+        let window = self.floating_window(pane);
         if let Some(state) = window.and_then(|window| self.windows.get_mut(&window)) {
             state.agents_sidebar = false;
         }

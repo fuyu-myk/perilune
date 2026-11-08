@@ -133,6 +133,8 @@ pub struct WindowState {
     pub files: Option<crate::files::FilesPanel>,
     /// `peri agents` floating over the window, which takes the keyboard while open.
     pub floating: Option<PaneId>,
+    /// Sidebars put away while a full-screen program shows.
+    pub tui: crate::tui::Tui,
 }
 
 /// The usual macOS title bar height, until the window reports its own.
@@ -151,6 +153,7 @@ impl WindowState {
             agents_sidebar: false,
             files: None,
             floating: None,
+            tui: crate::tui::Tui::default(),
         }
     }
 

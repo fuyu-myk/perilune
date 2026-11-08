@@ -21,7 +21,7 @@ use super::conversation::{SubState, sub_state};
 use super::detail::{self, DetailLook, Header, Tab};
 use super::list::{self, Tone};
 use super::panel::{Focus, Mode, Panel};
-use super::wrap::wrap_fit;
+use super::wrap::{titled, wrap_fit};
 
 /// Below this width the detail pane takes the whole screen when it is shown.
 const SIDE_BY_SIDE_FROM: u16 = 100;
@@ -68,13 +68,14 @@ pub fn draw(frame: &mut Frame, panel: &mut Panel, pulse: bool) -> Hits {
     let mut hits = Hits::default();
     let area = frame.area();
     let footer = footer_lines(panel, area.width);
+    let heading = header_lines(panel, area.width);
     let [header, body, footer_area] = Layout::vertical([
-        Constraint::Length(1),
+        Constraint::Length(u16::try_from(heading.len()).unwrap_or(1).max(1)),
         Constraint::Fill(1),
         Constraint::Length(u16::try_from(footer.len()).unwrap_or(1)),
     ])
     .areas(area);
-    draw_header(frame, header, panel);
+    frame.render_widget(Paragraph::new(heading), header);
     let wide = body.width >= SIDE_BY_SIDE_FROM;
     panel.side_by_side = wide;
     let (list, detail) = if wide {
@@ -99,22 +100,15 @@ pub fn draw(frame: &mut Frame, panel: &mut Panel, pulse: bool) -> Hits {
     hits
 }
 
-fn draw_header(frame: &mut Frame, area: Rect, panel: &Panel) {
+/// The title and key hints, the hints wrapping under it when the terminal is narrow.
+fn header_lines(panel: &Panel, width: u16) -> Vec<Line<'static>> {
     let hints = match (&panel.mode, panel.focus) {
-        (Mode::Compose(_), _) => "↵ send · esc cancel ",
-        (Mode::Confirm { .. }, _) => "y yes · n no ",
-        (Mode::Browse, Focus::List) => "↑↓ choose · ↵ chat · tab pane · q quit ",
-        (Mode::Browse, Focus::Detail) => "↑↓ move · ↵ expand · g/G top/end · esc back ",
+        (Mode::Compose(_), _) => "↵ send · esc cancel",
+        (Mode::Confirm { .. }, _) => "y yes · n no",
+        (Mode::Browse, Focus::List) => "↑↓ choose · ↵ chat · tab pane · q quit",
+        (Mode::Browse, Focus::Detail) => "↑↓ move · ↵ expand · g/G top/end · esc back",
     };
-    let pad = usize::from(area.width).saturating_sub(7 + hints.width());
-    frame.render_widget(
-        Line::from(vec![
-            " Agents".bold(),
-            Span::raw(" ".repeat(pad)),
-            hints.dim(),
-        ]),
-        area,
-    );
+    titled(" Agents".bold(), hints, width)
 }
 
 /// The footer's lines: a message being written, a question, or the status.

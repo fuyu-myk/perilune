@@ -1,6 +1,7 @@
 //! Text broken into lines that fit a width: at spaces where it can, inside a word only when
 //! the word is wider than a line.
 
+use ratatui::style::Stylize;
 use ratatui::text::{Line as StyledLine, Span};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
@@ -21,6 +22,41 @@ pub fn wrap(text: &str, width: usize) -> Vec<String> {
             line.push_token(token, &mut lines);
         }
         lines.push(line.finish());
+    }
+    lines
+}
+
+/// A title with its key hints dimmed at the right edge when both fit in `width`, else the
+/// hints wrapped under it, breaking between hints.
+pub fn titled(title: Span<'static>, hints: &str, width: u16) -> Vec<StyledLine<'static>> {
+    let width = usize::from(width);
+    let hints = hints.trim_end();
+    let room = width.saturating_sub(title.width());
+    if hints.width() + 2 <= room {
+        let pad = " ".repeat(room - hints.width() - 1);
+        return vec![StyledLine::from(vec![
+            title,
+            Span::raw(pad),
+            format!("{hints} ").dim(),
+        ])];
+    }
+    let mut lines = vec![StyledLine::from(title)];
+    let mut line = String::new();
+    for hint in hints.split(" · ") {
+        let longer = if line.is_empty() {
+            format!(" {hint}")
+        } else {
+            format!("{line} · {hint}")
+        };
+        if line.is_empty() || longer.width() <= width {
+            line = longer;
+        } else {
+            lines.push(StyledLine::from(std::mem::take(&mut line).dim()));
+            line = format!(" {hint}");
+        }
+    }
+    if !line.is_empty() {
+        lines.push(StyledLine::from(line.dim()));
     }
     lines
 }
@@ -163,6 +199,28 @@ impl Line {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn hints_sit_beside_the_title_or_wrap_under_it() {
+        let hints = "↵ open · c checkout · q quit ";
+        let text = |lines: &[StyledLine]| -> Vec<String> {
+            lines.iter().map(ToString::to_string).collect()
+        };
+        let wide = titled(Span::raw(" History"), hints, 50);
+        assert_eq!(
+            text(&wide),
+            [format!(
+                " History{}↵ open · c checkout · q quit ",
+                " ".repeat(13)
+            )]
+        );
+        let narrow = titled(Span::raw(" History"), hints, 20);
+        assert_eq!(
+            text(&narrow),
+            [" History", " ↵ open · c checkout", " q quit"]
+        );
+        assert!(narrow.iter().all(|line| line.width() <= 20));
+    }
+
     use super::*;
 
     #[test]

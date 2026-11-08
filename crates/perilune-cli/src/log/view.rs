@@ -12,7 +12,7 @@ use super::actions::Op;
 use super::git::{Commit, GitRef};
 use super::graph::Cell;
 use super::state::{Item, Log};
-use crate::agents::wrap_fit;
+use crate::agents::{titled, wrap_fit};
 use perilune_safety::text::strip;
 
 /// The graph is cut past this many columns of lanes.
@@ -102,9 +102,11 @@ impl Tone {
 
 pub fn draw(frame: &mut Frame, log: &mut Log, mode: &Mode) -> Hits {
     let mut hits = Hits::default();
-    let footer = footer_lines(log, mode, frame.area().width);
+    let width = frame.area().width;
+    let footer = footer_lines(log, mode, width);
+    let heading = header_lines(log, mode, width);
     let [header, body, footer_area] = Layout::vertical([
-        Constraint::Length(1),
+        Constraint::Length(u16::try_from(heading.len()).unwrap_or(1).max(1)),
         Constraint::Fill(1),
         Constraint::Length(u16::try_from(footer.len()).unwrap_or(1)),
     ])
@@ -112,7 +114,7 @@ pub fn draw(frame: &mut Frame, log: &mut Log, mode: &Mode) -> Hits {
     if log.open.is_some() {
         draw_open(frame, header, body, log, &mut hits);
     } else {
-        draw_header(frame, header, log, mode);
+        frame.render_widget(Paragraph::new(heading), header);
         draw_list(frame, body, log, &mut hits);
     }
     if matches!(mode, Mode::Confirm { .. }) && footer_area.height > 0 {
@@ -126,22 +128,15 @@ pub fn draw(frame: &mut Frame, log: &mut Log, mode: &Mode) -> Hits {
     hits
 }
 
-fn draw_header(frame: &mut Frame, area: Rect, log: &Log, mode: &Mode) {
+/// The title and key hints, the hints wrapping under it when the terminal is narrow.
+fn header_lines(log: &Log, mode: &Mode, width: u16) -> Vec<Line<'static>> {
     let hints = match mode {
-        Mode::Name { .. } => "↵ make it · esc cancel ",
-        Mode::Confirm { .. } => "y yes · n no ",
-        Mode::Browse => "↵ open · c checkout · b branch · p pick · v revert · y copy · q quit ",
+        Mode::Name { .. } => "↵ make it · esc cancel",
+        Mode::Confirm { .. } => "y yes · n no",
+        Mode::Browse => "↵ open · c checkout · b branch · p pick · v revert · y copy · q quit",
     };
     let title = format!(" History · {}", strip(&log.name));
-    let pad = usize::from(area.width).saturating_sub(title.width() + hints.width());
-    frame.render_widget(
-        Line::from(vec![
-            Span::raw(title).bold(),
-            Span::raw(" ".repeat(pad)),
-            Span::raw(hints).dim(),
-        ]),
-        area,
-    );
+    titled(Span::raw(title).bold(), hints, width)
 }
 
 fn footer_lines(log: &Log, mode: &Mode, width: u16) -> Vec<Line<'static>> {
@@ -250,13 +245,17 @@ fn item_line(
         Item::Commit(_) => {
             let mut spans = graph(&row.cells, lanes, tone);
             spans.extend(labels(&commit.refs, tone));
-            let right = format!(
-                " {} · {} · {}",
-                commit.author,
-                short(commit),
-                perilune_client::ago(now, commit.time_unix)
-            );
             let used: usize = spans.iter().map(Span::width).sum();
+            let ago = perilune_client::ago(now, commit.time_unix);
+            // Short of room, the author goes, then the hash, before the time is cut off.
+            let right = [
+                format!(" {} · {} · {ago}", commit.author, short(commit)),
+                format!(" {} · {ago}", short(commit)),
+                format!(" {ago}"),
+            ]
+            .into_iter()
+            .find(|right| used + right.width() + MIN_SUBJECT <= width)
+            .unwrap_or_else(|| format!(" {ago}"));
             let room = width.saturating_sub(used + right.width());
             let subject = wrap_fit(&commit.subject, room.max(1), 1).concat();
             let pad = room.saturating_sub(subject.width());
@@ -319,6 +318,9 @@ fn item_line(
         }
     }
 }
+
+/// The least of a subject worth keeping beside the author and hash.
+const MIN_SUBJECT: usize = 6;
 
 fn short(commit: &Commit) -> String {
     commit.hash.get(..7).unwrap_or(&commit.hash).to_owned()
@@ -419,6 +421,30 @@ fn draw_open(frame: &mut Frame, header: Rect, body: Rect, log: &mut Log, hits: &
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_narrow_row_gives_up_the_author_before_the_time() {
+        let repo = crate::log::fixtures::merged();
+        let mut log = Log::new(super::super::git::Git::new(repo.path()), "repo".into());
+        log.read_more().expect("history");
+        let commit = &log.commits[0];
+        let now = commit.time_unix + 120;
+        let ago = perilune_client::ago(now, commit.time_unix);
+        let row =
+            |width: usize| item_line(&log, Item::Commit(0), 2, width, now, Tone { light: false });
+        let wide = row(60).to_string();
+        assert!(
+            wide.contains(" Test · ") && wide.trim_end().ends_with(&ago),
+            "{wide}"
+        );
+        let narrow = row(32);
+        let text = narrow.to_string();
+        assert!(narrow.width() <= 32, "{text:?}");
+        assert!(
+            !text.contains(" Test · ") && text.trim_end().ends_with(&ago),
+            "{text}"
+        );
+    }
 
     fn shown(refs: &[GitRef]) -> Vec<(String, Option<Color>)> {
         labels(refs, Tone { light: false })

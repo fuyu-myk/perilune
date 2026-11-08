@@ -28,6 +28,7 @@ mod search;
 mod settings;
 mod tab_drag;
 mod terminal_view;
+mod tui;
 mod unpack;
 mod workspace;
 

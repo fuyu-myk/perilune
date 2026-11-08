@@ -129,7 +129,7 @@ pub fn capture(window: &WindowState, seed: &impl Fn(PaneId) -> PaneSeed) -> Save
             .map(|tab| capture_node(&tab.grid, tab.grid.layout(), seed))
             .collect(),
         active: window.active,
-        files_sidebar: window.files.is_some(),
+        files_sidebar: window.files.is_some() || window.tui.holds_files(),
     }
 }
 

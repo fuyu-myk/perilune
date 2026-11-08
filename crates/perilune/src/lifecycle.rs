@@ -31,10 +31,14 @@ impl App {
         let saved = self.pending_restore.pop_front();
         let mut tabs = Vec::new();
         let mut active = 0;
-        let mut files_sidebar = false;
         if let Some(saved) = saved {
             active = saved.active;
-            files_sidebar = saved.files_sidebar;
+            // Open before the panes start, so their first size leaves room for it.
+            if saved.files_sidebar
+                && let Some(state) = self.windows.get_mut(&window)
+            {
+                state.files = Some(crate::files::FilesPanel::new(false));
+            }
             for node in saved.tabs {
                 let mut start = |seed: PaneSeed| self.pane_from_seed(window, seed);
                 if let Some(tab) = node.into_tab(&mut start) {
@@ -49,9 +53,6 @@ impl App {
         if let Some(state) = self.windows.get_mut(&window) {
             state.tabs = tabs;
             state.active = active.min(state.tabs.len() - 1);
-            if files_sidebar {
-                state.files = Some(crate::files::FilesPanel::new(false));
-            }
         }
         if self.pending_restore.is_empty() {
             Task::none()
@@ -167,6 +168,8 @@ impl App {
             AppEvent::Bell(pane) => return self.attention_for(pane),
             AppEvent::OpenSession { pane, session } => return self.open_session(pane, session),
             AppEvent::AgentsPanel(pane) => self.hide_agents_sidebar(pane),
+            // Every update looks for full-screen programs coming and going.
+            AppEvent::Tui(_) => {}
             AppEvent::CommandFinished { pane, record } => self.maybe_notify(pane, &record),
             AppEvent::Exited { pane, .. } => return self.close_pane(pane, Closing::Detach),
             AppEvent::AttachedElsewhere(pane) => {

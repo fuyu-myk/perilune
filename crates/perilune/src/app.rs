@@ -309,7 +309,7 @@ impl App {
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
-        let task = self.dispatch(message);
+        let task = Task::batch([self.dispatch(message), self.follow_tuis()]);
         // An open files sidebar follows its window's focused pane wherever that moved.
         if self.windows.values().any(|state| state.files.is_some()) || self.files_watcher.is_some()
         {
@@ -540,8 +540,12 @@ impl App {
     }
 
     pub fn new_session_pane(&mut self, window: window::Id, cwd: Option<String>) -> PaneId {
-        let origin = Origin::New(self.spawn_options(cwd));
-        self.start_pane(origin, Some(window))
+        let mut options = self.spawn_options(cwd);
+        // The shell starts at the pane's size, so what it runs first sees the right width.
+        if let Some(size) = self.estimated_grid(window) {
+            options.size = size;
+        }
+        self.start_pane(Origin::New(options), Some(window))
     }
 
     pub fn attach_pane(&mut self, window: window::Id, session: SessionId) -> PaneId {

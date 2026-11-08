@@ -14,7 +14,7 @@ use perilune_safety::text::strip;
 use perilune_term::alacritty_terminal::event::{Event as TermEvent, EventListener, WindowSize};
 use perilune_term::alacritty_terminal::index::Point as GridPoint;
 use perilune_term::alacritty_terminal::selection::{Selection, SelectionType};
-use perilune_term::alacritty_terminal::term::Config as TermConfig;
+use perilune_term::alacritty_terminal::term::{Config as TermConfig, TermMode};
 use perilune_term::alacritty_terminal::vte::ansi::Rgb;
 use perilune_term::{Marker, Screen, TermSize, sanitize_title};
 
@@ -100,6 +100,8 @@ pub struct Pane {
     released: Arc<AtomicBool>,
     /// A command is running: the shell marked one started and no prompt since.
     running: Arc<AtomicBool>,
+    /// The alternate screen is up, as full-screen programs use.
+    tui: Arc<AtomicBool>,
     reported_size: Arc<Mutex<WinSize>>,
 }
 
@@ -126,8 +128,10 @@ impl Pane {
         let new_session = matches!(origin, Origin::New(_));
         let reported_size = Arc::new(Mutex::new(size));
         let running = Arc::new(AtomicBool::new(false));
+        let tui = Arc::new(AtomicBool::new(false));
         let reader = Reader {
             running: Arc::clone(&running),
+            tui: Arc::clone(&tui),
             id,
             screen: Arc::clone(&screen),
             marks: Arc::clone(&marks),
@@ -153,6 +157,7 @@ impl Pane {
             cwd: None,
             remote: None,
             running,
+            tui,
             size,
             clipboard: ClipboardPermission::Ask,
             scroll_remainder: 0.0,
@@ -190,6 +195,11 @@ impl Pane {
         {
             eprintln!("perilune: could not write to session");
         }
+    }
+
+    /// Whether a full-screen program has the alternate screen up.
+    pub fn in_tui(&self) -> bool {
+        self.tui.load(Ordering::Acquire)
     }
 
     /// Whether a command the shell started is still running.
@@ -272,6 +282,7 @@ struct Reader {
     released: Arc<AtomicBool>,
     sync_timer: Arc<AtomicBool>,
     running: Arc<AtomicBool>,
+    tui: Arc<AtomicBool>,
 }
 
 struct Attached {
@@ -412,6 +423,10 @@ impl Reader {
             _ => {}
         });
         drop(marks);
+        let alternate = screen.term().mode().contains(TermMode::ALT_SCREEN);
+        if self.tui.swap(alternate, Ordering::AcqRel) != alternate {
+            events::send(AppEvent::Tui(self.id));
+        }
         if agents_panel {
             events::send(AppEvent::AgentsPanel(self.id));
         }
