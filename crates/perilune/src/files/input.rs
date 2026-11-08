@@ -179,6 +179,14 @@ impl App {
                 );
                 return self.files_changed(&parents);
             }
+            FilesMessage::CdUntaken(true) => {
+                self.notice = Some(
+                    "The shell did not take the cd. Shells started before Perilune was \
+                     updated cannot; a new tab can."
+                        .into(),
+                );
+            }
+            FilesMessage::CdUntaken(false) => {}
         }
         Task::none()
     }

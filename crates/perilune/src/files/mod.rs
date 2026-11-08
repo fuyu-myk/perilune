@@ -113,6 +113,8 @@ pub enum FilesMessage {
     CollapseAll,
     Refresh,
     Trashed(Result<usize, String>, Vec<PathBuf>),
+    /// Whether a cd request was still waiting when the shell had had time to take it.
+    CdUntaken(bool),
 }
 
 impl FilesPanel {

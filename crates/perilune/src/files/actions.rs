@@ -2,6 +2,7 @@
 //! prompt, copies, opens and reveals them, moves them to the trash, and its context menu.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use iced::{Point, Task, window};
 use perilune_safety::text::reveal_line;
@@ -18,6 +19,8 @@ use crate::workspace::WindowState;
 const CD_KEY: &[u8] = b"\x1b[24;8~";
 /// Shells whose Perilune plugin binds `CD_KEY`.
 const PLUGIN_SHELLS: &[&str] = &["fish", "zsh"];
+/// How long the shell has to take a cd request before it is withdrawn.
+const CD_PATIENCE: Duration = Duration::from_secs(2);
 
 /// The selection a context menu was opened for, which its choice acts on.
 pub struct MenuFor {
@@ -156,13 +159,26 @@ impl App {
     /// the prompt stays, and the host types the key only while the shell holds the
     /// terminal.
     pub fn change_directory(&mut self, window: window::Id, dir: &Path) -> Task<Message> {
-        if let Err(reason) = self.request_cd(window, dir) {
-            self.say(reason);
-        }
-        Task::none()
+        let (request, asked) = match self.request_cd(window, dir) {
+            Ok(sent) => sent,
+            Err(reason) => {
+                self.say(reason);
+                return Task::none();
+            }
+        };
+        // A shell started before its plugin could cd ignores the key, so a request still
+        // waiting later was not taken.
+        let check = off_thread(move || {
+            std::thread::sleep(CD_PATIENCE);
+            withdraw_untaken(&request, &asked)
+        });
+        Task::perform(check, move |untaken| {
+            Message::Files(window, FilesMessage::CdUntaken(untaken.unwrap_or(false)))
+        })
     }
 
-    fn request_cd(&self, window: window::Id, dir: &Path) -> Result<(), String> {
+    /// Writes the request and types the key; the request's path and the folder it asks for.
+    fn request_cd(&self, window: window::Id, dir: &Path) -> Result<(PathBuf, String), String> {
         let pane = self
             .following(window)
             .and_then(|pane| self.panes.get(&pane))
@@ -184,9 +200,12 @@ impl App {
         if !PLUGIN_SHELLS.contains(&shell.trim_start_matches('-')) {
             return Err("cd from the sidebar needs fish or zsh with Perilune's plugin.".into());
         }
-        write_request(&self.paths, shell_pid, dir)?;
+        let asked = dir
+            .to_str()
+            .ok_or("The folder's name is not UTF-8, so the shell cannot be asked.")?;
+        let request = write_request(&self.paths, shell_pid, asked)?;
         pane.type_while_holding(group, CD_KEY);
-        Ok(())
+        Ok((request, asked.to_owned()))
     }
 
     /// Types `paths` at the prompt of the pane under `cursor`; dropped anywhere else,
@@ -321,18 +340,33 @@ impl App {
 }
 
 /// Leaves the path for the shell to collect: `<run>/cd/<shell pid>`, written whole.
-fn write_request(paths: &perilune_config::Paths, shell_pid: u32, dir: &Path) -> Result<(), String> {
+fn write_request(
+    paths: &perilune_config::Paths,
+    shell_pid: u32,
+    dir: &str,
+) -> Result<PathBuf, String> {
     let fail = |err: &dyn std::fmt::Display| format!("Could not ask the shell to cd: {err}");
     paths.private_run_dir().map_err(|err| fail(&err))?;
     let requests = paths.cd_requests_dir();
     perilune_config::ensure_private_dir(&requests).map_err(|err| fail(&err))?;
     let target = requests.join(shell_pid.to_string());
     let partial = requests.join(format!("{shell_pid}.partial"));
-    let text = dir
-        .to_str()
-        .ok_or_else(|| fail(&"the folder's name is not UTF-8"))?;
-    std::fs::write(&partial, text).map_err(|err| fail(&err))?;
-    std::fs::rename(&partial, &target).map_err(|err| fail(&err))
+    std::fs::write(&partial, dir).map_err(|err| fail(&err))?;
+    std::fs::rename(&partial, &target).map_err(|err| fail(&err))?;
+    Ok(target)
+}
+
+/// Removes the request at `request` if it still asks for `dir`, so a shell that never
+/// took it cannot cd long after; true when it was still waiting.
+fn withdraw_untaken(request: &Path, dir: &str) -> bool {
+    if !std::fs::read_to_string(request).is_ok_and(|asked| asked == dir) {
+        return false;
+    }
+    match std::fs::remove_file(request) {
+        // The shell took it just now.
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
+        _ => true,
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -417,10 +451,29 @@ mod tests {
             _ => None,
         })
         .expect("paths");
-        write_request(&paths, 4242, Path::new("/tmp/some place")).expect("written");
+        let request = write_request(&paths, 4242, "/tmp/some place").expect("written");
         let requests = paths.cd_requests_dir();
-        let written = std::fs::read_to_string(requests.join("4242")).expect("request");
+        assert_eq!(request, requests.join("4242"));
+        let written = std::fs::read_to_string(&request).expect("request");
         assert_eq!(written, "/tmp/some place");
         assert!(!requests.join("4242.partial").exists());
+    }
+
+    #[test]
+    fn a_request_the_shell_never_took_is_withdrawn_once() {
+        let root = tempfile::tempdir().expect("temp dir");
+        let request = root.path().join("4242");
+        std::fs::write(&request, "/tmp/a").expect("request");
+        assert!(
+            !withdraw_untaken(&request, "/tmp/b"),
+            "a newer request is left alone"
+        );
+        assert!(request.exists());
+        assert!(withdraw_untaken(&request, "/tmp/a"));
+        assert!(!request.exists());
+        assert!(
+            !withdraw_untaken(&request, "/tmp/a"),
+            "a request that is gone was taken"
+        );
     }
 }
