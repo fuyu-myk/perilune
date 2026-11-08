@@ -17,10 +17,25 @@ peri=$PWD/target/debug/peri
 root=$(mktemp -d /tmp/perilune-smoke.XXXXXX)
 mkdir -p "$root/data" "$root/cache" "$root/work" "$root/bin" "$out"
 chmod 700 "$root" "$root/data" "$root/cache"
-rm -f "$out"/*.png
+rm -f "$out"/[0-9][0-9]-*.png
+# Every peri call below, cleanup's included, sees only the sandbox's sessions.
 export PERILUNE_CONFIG="$root/config.toml" PERILUNE_DATA_DIR="$root/data" \
     PERILUNE_CACHE_DIR="$root/cache" PERILUNE_RUNTIME_DIR="$root/run" \
     PERILUNE_DRIVE="$root/drive"
+
+app=
+# Runs to the end whatever already failed, so no session outlives the script.
+cleanup() {
+    set +e
+    [ -n "$app" ] && kill "$app" 2>/dev/null
+    for id in $("$peri" list --ids 2>/dev/null); do
+        "$peri" kill "$id" >/dev/null 2>&1 || echo "smoke: could not end session $id" >&2
+    done
+    [ -f "$root/app.log" ] && cp "$root/app.log" "$out/app.log"
+    rm -rf "$root"
+}
+trap cleanup EXIT
+trap 'exit 1' INT TERM
 mkfifo "$root/drive"
 
 # Named zsh so sessions load Perilune's zsh plugin. When asked, it first shows a
@@ -55,18 +70,6 @@ for window in windows where (window[kCGWindowOwnerPID as String] as? Int32) == p
 }
 SWIFT
 swiftc -O -o "$root/window-id" "$root/window-id.swift"
-
-app=
-cleanup() {
-    [ -n "$app" ] && kill "$app" 2>/dev/null
-    for id in $("$peri" list --ids 2>/dev/null); do
-        "$peri" kill "$id" >/dev/null 2>&1 || echo "smoke: could not end session $id" >&2
-    done
-    [ -f "$root/app.log" ] && cp "$root/app.log" "$out/app.log"
-    rm -rf "$root"
-}
-trap cleanup EXIT
-trap 'exit 1' INT TERM
 
 fail() {
     echo "smoke: FAILED: $1" >&2
