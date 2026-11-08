@@ -148,6 +148,8 @@ pub(super) fn stored_form(
 
 #[cfg(test)]
 pub(super) mod tests {
+    use perilune_prompt::Toolchain;
+
     use super::*;
     use crate::settings::current;
 
@@ -311,6 +313,22 @@ pub(super) mod tests {
         assert_eq!(current(&config, hostname), Value::Text(String::new()));
         let text = fs::read_to_string(&paths.config_file).unwrap();
         assert!(!text.contains("colors"), "{text}");
+    }
+
+    #[test]
+    fn a_toolchain_symbol_is_saved_under_its_own_table() {
+        let (_dir, paths) = sandbox(None);
+        let rust = Field::ToolchainSymbol(Toolchain::Rust);
+        let config = write_setting(&paths, rust, &Value::Text("🦀 ".into())).unwrap();
+        assert_eq!(config.prompt.rust.symbol, "🦀 ");
+        assert_eq!(current(&config, rust), Value::Text("🦀 ".into()));
+        let text = fs::read_to_string(&paths.config_file).unwrap();
+        assert!(text.contains("[prompt.rust]"), "{text}");
+        let config = write_setting(&paths, rust, &Value::Remove).unwrap();
+        assert_eq!(
+            config.prompt.rust.symbol,
+            Config::default().prompt.rust.symbol
+        );
     }
 
     #[test]

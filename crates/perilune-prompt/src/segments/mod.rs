@@ -91,12 +91,13 @@ fn toolchain(
     else {
         return Vec::new();
     };
-    let (symbol, style) = match tool {
-        Toolchain::Dotnet => (&config.dotnet.symbol, roles.dotnet),
-        Toolchain::Node => (&config.node.symbol, roles.node),
-        Toolchain::Rust => (&config.rust.symbol, roles.rust),
-        Toolchain::Python => (&config.python.symbol, roles.python),
-        Toolchain::Go => (&config.go.symbol, roles.go),
+    let symbol = &tool.settings(config).symbol;
+    let style = match tool {
+        Toolchain::Dotnet => roles.dotnet,
+        Toolchain::Node => roles.node,
+        Toolchain::Rust => roles.rust,
+        Toolchain::Python => roles.python,
+        Toolchain::Go => roles.go,
     };
     vec![StyledText::new(
         format!("{symbol}{}", strip(version)),

@@ -32,6 +32,14 @@ const SEGMENTS: &[(&str, &str)] = &[
     ("go", "Go version (trusted repositories)"),
 ];
 
+const TOOLCHAIN_SYMBOLS: &[(Toolchain, &str)] = &[
+    (Toolchain::Dotnet, "Before the .NET version"),
+    (Toolchain::Node, "Before the Node version"),
+    (Toolchain::Rust, "Before the Rust version"),
+    (Toolchain::Python, "Before the Python version"),
+    (Toolchain::Go, "Before the Go version"),
+];
+
 const COLOR_ROLES: &[(&str, &str)] = &[
     ("path", "Directory"),
     ("git_branch", "Git branch"),
@@ -164,6 +172,15 @@ pub fn page<'a>(
                     1.0,
                 ),
             ],
+        ),
+        controls.section(
+            "Toolchain symbols",
+            TOOLCHAIN_SYMBOLS
+                .iter()
+                .map(|(tool, label)| {
+                    controls.entry(label, Field::ToolchainSymbol(*tool), "", 90.0)
+                })
+                .collect(),
         ),
         controls.section("Colours", colors),
     ];

@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
+use perilune_config::{PromptConfig, ToolchainSegment};
+
 use crate::git::{find_program, run_with_timeout};
 
 /// How long a cached version is shown before the tool is asked again.
@@ -42,6 +44,17 @@ impl Toolchain {
         Toolchain::Python,
         Toolchain::Go,
     ];
+
+    /// Its settings in `[prompt.<name>]`.
+    pub fn settings(self, config: &PromptConfig) -> &ToolchainSegment {
+        match self {
+            Toolchain::Dotnet => &config.dotnet,
+            Toolchain::Node => &config.node,
+            Toolchain::Rust => &config.rust,
+            Toolchain::Python => &config.python,
+            Toolchain::Go => &config.go,
+        }
+    }
 
     /// Its name in formats and config.toml.
     pub fn name(self) -> &'static str {

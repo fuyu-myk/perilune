@@ -244,7 +244,7 @@ pub fn rows<'a>(app: &App, state: &'a SettingsState) -> Vec<Element<'a, Message>
         Some(problem) => text(problem.to_string()).size(12).color(danger).into(),
         None => text(
             "Segments: $user $hostname $host $directory $git $trust $status $jobs $duration $time \
-             $character. Write [text](style) to colour text, such as [╭─](bright-black). \
+             $character, and toolchain versions $dotnet $node $rust $python $go. Write [text](style) to colour text, such as [╭─](bright-black). \
              Each line here is a line of the prompt; without $character it gets a line of its own.",
         )
         .size(11)

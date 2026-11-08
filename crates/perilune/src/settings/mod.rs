@@ -14,6 +14,7 @@ mod write;
 use iced::widget::{Column, button, column, container, row, text};
 use iced::{Background, Border, Element, Fill, Length, Size, Task, window};
 use perilune_config::Config;
+use perilune_prompt::Toolchain;
 use toml_edit::Value as TomlValue;
 
 use crate::app::{App, Message};
@@ -57,6 +58,7 @@ pub enum Field {
     HomeSymbol,
     DirectorySymbol,
     GitSymbol,
+    ToolchainSymbol(Toolchain),
     DirectoryTruncate,
     TimeFormat,
     DurationMin,
@@ -114,6 +116,7 @@ impl Field {
             Field::HomeSymbol => vec!["prompt", "directory", "home_symbol"],
             Field::DirectorySymbol => vec!["prompt", "directory", "symbol"],
             Field::GitSymbol => vec!["prompt", "git", "symbol"],
+            Field::ToolchainSymbol(tool) => vec!["prompt", tool.name(), "symbol"],
             Field::DirectoryTruncate => vec!["prompt", "directory", "truncate"],
             Field::TimeFormat => vec!["prompt", "time", "format"],
             Field::DurationMin => vec!["prompt", "duration", "min"],
@@ -298,6 +301,7 @@ fn current(config: &Config, field: Field) -> Value {
         Field::HomeSymbol => Value::Text(prompt.directory.home_symbol.clone()),
         Field::DirectorySymbol => Value::Text(prompt.directory.symbol.clone()),
         Field::GitSymbol => Value::Text(prompt.git.symbol.clone()),
+        Field::ToolchainSymbol(tool) => Value::Text(tool.settings(prompt).symbol.clone()),
         Field::DirectoryTruncate => Value::Number(prompt.directory.truncate as f64),
         Field::TimeFormat => Value::Text(prompt.time.format.clone()),
         Field::DurationMin => Value::Number(prompt.duration.min.0 as f64 / 1000.0),
@@ -542,7 +546,10 @@ fn sidebar<'a>(app: &'a App, state: &SettingsState) -> Element<'a, Message> {
             text("Settings").size(13).color(muted),
             pages,
             iced::widget::Space::new().height(Fill),
-            text(path).size(10).color(muted),
+            text(path)
+                .size(10)
+                .color(muted)
+                .wrapping(text::Wrapping::WordOrGlyph),
         ]
         .spacing(12),
     )
