@@ -10,6 +10,7 @@ use crate::color::StyledText;
 use crate::format::SegmentKind;
 use crate::git::GitInfo;
 use crate::input::PromptInput;
+use crate::toolchain::Toolchain;
 
 pub use clock::{format_duration, format_time};
 pub(crate) use directory::directory_depth;
@@ -72,7 +73,35 @@ pub(crate) fn render(kind: SegmentKind, ctx: &Context<'_>) -> Vec<StyledText> {
         SegmentKind::User => single(true, &strip(&input.user), user_style(input, roles)),
         SegmentKind::Hostname => single(true, &strip(&input.hostname), roles.host),
         SegmentKind::Character => character(input, config, roles),
+        SegmentKind::Toolchain(tool) => toolchain(input, config, roles, tool),
     }
+}
+
+/// The version last asked of the project's toolchain; nothing while it is unknown.
+fn toolchain(
+    input: &PromptInput,
+    config: &PromptConfig,
+    roles: &Roles,
+    tool: Toolchain,
+) -> Vec<StyledText> {
+    let Some((_, version)) = input
+        .toolchains
+        .iter()
+        .find(|(known, version)| *known == tool && !version.is_empty())
+    else {
+        return Vec::new();
+    };
+    let (symbol, style) = match tool {
+        Toolchain::Dotnet => (&config.dotnet.symbol, roles.dotnet),
+        Toolchain::Node => (&config.node.symbol, roles.node),
+        Toolchain::Rust => (&config.rust.symbol, roles.rust),
+        Toolchain::Python => (&config.python.symbol, roles.python),
+        Toolchain::Go => (&config.go.symbol, roles.go),
+    };
+    vec![StyledText::new(
+        format!("{symbol}{}", strip(version)),
+        style,
+    )]
 }
 
 /// The prompt character after the last command succeeded or failed, behind the design

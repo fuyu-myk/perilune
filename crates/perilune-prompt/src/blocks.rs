@@ -5,6 +5,7 @@ use perilune_config::{AnsiColor, ColorRef, PromptBlocks, Roles, Style};
 
 use crate::color::StyledText;
 use crate::format::SegmentKind;
+use crate::toolchain::Toolchain;
 
 /// For segments whose own runs carry no color.
 const FALLBACK: ColorRef = ColorRef::Ansi(AnsiColor(4));
@@ -137,6 +138,13 @@ fn block_role(kind: Option<SegmentKind>, roles: &Roles) -> Style {
         Some(SegmentKind::Duration) => roles.duration_block,
         Some(SegmentKind::Time) => roles.time_block,
         Some(SegmentKind::Jobs) => roles.jobs_block,
+        Some(SegmentKind::Toolchain(tool)) => match tool {
+            Toolchain::Dotnet => roles.dotnet_block,
+            Toolchain::Node => roles.node_block,
+            Toolchain::Rust => roles.rust_block,
+            Toolchain::Python => roles.python_block,
+            Toolchain::Go => roles.go_block,
+        },
         Some(SegmentKind::Character) | None => roles.plugin_block,
     }
 }

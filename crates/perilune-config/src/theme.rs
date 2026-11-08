@@ -112,6 +112,17 @@ pub struct Roles {
     pub plugin_block: Style,
     /// Text on a block whose own style has no color: the theme's background unless set.
     pub block_text: Style,
+    /// Toolchain versions, and their blocks.
+    pub dotnet: Style,
+    pub node: Style,
+    pub rust: Style,
+    pub python: Style,
+    pub go: Style,
+    pub dotnet_block: Style,
+    pub node_block: Style,
+    pub rust_block: Style,
+    pub python_block: Style,
+    pub go_block: Style,
 }
 
 impl Roles {
@@ -150,6 +161,16 @@ impl Roles {
             "jobs_block" => self.jobs_block,
             "plugin_block" => self.plugin_block,
             "block_text" => self.block_text,
+            "dotnet" => self.dotnet,
+            "node" => self.node,
+            "rust" => self.rust,
+            "python" => self.python,
+            "go" => self.go,
+            "dotnet_block" => self.dotnet_block,
+            "node_block" => self.node_block,
+            "rust_block" => self.rust_block,
+            "python_block" => self.python_block,
+            "go_block" => self.go_block,
             _ => return None,
         })
     }
@@ -201,6 +222,16 @@ impl Default for Roles {
             jobs_block: Style::plain(),
             plugin_block: Style::plain(),
             block_text: Style::plain(),
+            dotnet: Style::ansi(MAGENTA),
+            node: Style::ansi(GREEN),
+            rust: Style::ansi(RED),
+            python: Style::ansi(YELLOW),
+            go: Style::ansi(CYAN),
+            dotnet_block: Style::plain(),
+            node_block: Style::plain(),
+            rust_block: Style::plain(),
+            python_block: Style::plain(),
+            go_block: Style::plain(),
         }
     }
 }

@@ -9,6 +9,7 @@ mod keys;
 mod paths;
 mod sections;
 mod theme;
+mod toolchain;
 mod units;
 #[cfg(feature = "watch")]
 mod watch;
@@ -28,6 +29,7 @@ pub use keys::{
 pub use paths::{PathError, Paths, ensure_private_dir, verify_private_file};
 pub use sections::*;
 pub use theme::{BUILTIN_THEMES, Palette, Roles, Theme, Variant};
+pub use toolchain::ToolchainSegment;
 pub use units::{InvalidDuration, Millis};
 #[cfg(feature = "watch")]
 pub use watch::ConfigWatcher;
@@ -227,6 +229,17 @@ mod tests {
         assert_eq!(Config::default().prompt.blocks, PromptBlocks::Off);
         let roles = blocks.prompt.colors.apply(&Roles::default());
         assert_eq!(roles.git_block.to_string(), "black on #ffeb3b");
+        let tools = Config::parse(
+            "[prompt.rust]\nsymbol = \"R \"\n[prompt.colors]\nnode = \"bold green\"\nnode_block = \"on #303030\"\n",
+            Path::new("config.toml"),
+        )
+        .unwrap();
+        assert_eq!(tools.prompt.rust.symbol, "R ");
+        assert_eq!(tools.prompt.dotnet.symbol, ".NET ");
+        let roles = tools.prompt.colors.apply(&Roles::default());
+        assert_eq!(roles.node.to_string(), "bold green");
+        assert_eq!(roles.node_block.to_string(), "on #303030");
+        assert_eq!(Roles::default().named("go"), Some(Roles::default().go));
         let unknown = Config::parse(
             "[prompt.colors]\nnope = \"red\"\n",
             Path::new("config.toml"),

@@ -5,6 +5,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::color::ColorRef;
+use crate::toolchain::ToolchainSegment;
 use crate::units::Millis;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -280,6 +281,11 @@ pub struct PromptConfig {
     pub host: HostSegment,
     pub trust: TrustSegment,
     pub jobs: JobsSegment,
+    pub dotnet: ToolchainSegment,
+    pub node: ToolchainSegment,
+    pub rust: ToolchainSegment,
+    pub python: ToolchainSegment,
+    pub go: ToolchainSegment,
     /// Styles that replace the theme's for parts of the prompt, such as `path = "bold #89b4fa"`.
     pub colors: PromptColors,
 }
@@ -346,6 +352,16 @@ prompt_colors!(
     jobs_block,
     plugin_block,
     block_text,
+    dotnet,
+    node,
+    rust,
+    python,
+    go,
+    dotnet_block,
+    node_block,
+    rust_block,
+    python_block,
+    go_block,
 );
 
 impl Default for PromptConfig {
@@ -369,6 +385,11 @@ impl Default for PromptConfig {
             host: HostSegment::default(),
             trust: TrustSegment::default(),
             jobs: JobsSegment::default(),
+            dotnet: ToolchainSegment::named(".NET "),
+            node: ToolchainSegment::named("node "),
+            rust: ToolchainSegment::named("rust "),
+            python: ToolchainSegment::named("py "),
+            go: ToolchainSegment::named("go "),
             colors: PromptColors::default(),
         }
     }

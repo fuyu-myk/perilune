@@ -1,0 +1,184 @@
+//! The toolchains a project uses, found by its files, and their versions, asked of each
+//! tool. A project can steer which program answers, through a `rust-toolchain.toml` path
+//! or a version manager's shim, so asking happens only in trusted repositories, in the
+//! background.
+
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+
+use crate::git::{find_program, run_with_timeout};
+
+/// How long a cached version is shown before the tool is asked again.
+pub const VERSION_TTL: Duration = Duration::from_secs(120);
+const MAX_VERSION_LEN: usize = 32;
+/// Folders are scanned this far for project files, so a huge one stays quick.
+const MAX_SCANNED: usize = 4096;
+
+/// Stops tools fetching or installing what a project names, and quiets first-run banners.
+const QUIET: &[(&str, &str)] = &[
+    ("RUSTUP_AUTO_INSTALL", "0"),
+    ("GOTOOLCHAIN", "local"),
+    ("DOTNET_NOLOGO", "1"),
+    ("DOTNET_CLI_TELEMETRY_OPTOUT", "1"),
+    ("DOTNET_SKIP_FIRST_TIME_EXPERIENCE", "1"),
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Toolchain {
+    Dotnet,
+    Node,
+    Rust,
+    Python,
+    Go,
+}
+
+impl Toolchain {
+    pub const ALL: [Toolchain; 5] = [
+        Toolchain::Dotnet,
+        Toolchain::Node,
+        Toolchain::Rust,
+        Toolchain::Python,
+        Toolchain::Go,
+    ];
+
+    /// Its name in formats and config.toml.
+    pub fn name(self) -> &'static str {
+        match self {
+            Toolchain::Dotnet => "dotnet",
+            Toolchain::Node => "node",
+            Toolchain::Rust => "rust",
+            Toolchain::Python => "python",
+            Toolchain::Go => "go",
+        }
+    }
+
+    /// Whether a file of this name marks a project that uses the toolchain.
+    fn marks(self, file: &str) -> bool {
+        match self {
+            Toolchain::Dotnet => {
+                matches!(file, "global.json" | "Directory.Build.props")
+                    || [".csproj", ".fsproj", ".vbproj", ".sln", ".slnx"]
+                        .iter()
+                        .any(|extension| file.ends_with(extension))
+            }
+            Toolchain::Node => matches!(file, "package.json" | ".nvmrc" | ".node-version"),
+            Toolchain::Rust => {
+                matches!(
+                    file,
+                    "Cargo.toml" | "rust-toolchain" | "rust-toolchain.toml"
+                )
+            }
+            Toolchain::Python => matches!(
+                file,
+                "pyproject.toml"
+                    | "setup.py"
+                    | "setup.cfg"
+                    | "requirements.txt"
+                    | "Pipfile"
+                    | ".python-version"
+            ),
+            Toolchain::Go => matches!(file, "go.mod" | "go.work"),
+        }
+    }
+
+    /// The programs to try, in order, and what to ask them.
+    fn asks(self) -> (&'static [&'static str], &'static [&'static str]) {
+        match self {
+            Toolchain::Dotnet => (&["dotnet"], &["--version"]),
+            Toolchain::Node => (&["node"], &["--version"]),
+            Toolchain::Rust => (&["rustc"], &["--version"]),
+            Toolchain::Python => (&["python3", "python"], &["--version"]),
+            Toolchain::Go => (&["go"], &["version"]),
+        }
+    }
+
+    /// The version in what the tool printed, if it looks like one.
+    pub fn parse(self, output: &str) -> Option<String> {
+        let mut words = output.split_whitespace();
+        let raw = match self {
+            Toolchain::Dotnet => words.next(),
+            Toolchain::Node => words
+                .next()
+                .map(|word| word.strip_prefix('v').unwrap_or(word)),
+            Toolchain::Rust | Toolchain::Python => words.nth(1),
+            Toolchain::Go => words
+                .nth(2)
+                .map(|word| word.strip_prefix("go").unwrap_or(word)),
+        }?;
+        let plain = !raw.is_empty()
+            && raw.len() <= MAX_VERSION_LEN
+            && raw
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '+' | '-'));
+        plain.then(|| raw.to_owned())
+    }
+}
+
+/// The nearest folder from `cwd` up to `root` holding each toolchain's files, in
+/// [`Toolchain::ALL`] order. Nothing above `root` counts.
+pub fn detect(cwd: &Path, root: &Path) -> Vec<(Toolchain, PathBuf)> {
+    let mut found: Vec<(Toolchain, PathBuf)> = Vec::new();
+    for dir in cwd.ancestors().take_while(|dir| dir.starts_with(root)) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            continue;
+        };
+        let names: Vec<String> = entries
+            .take(MAX_SCANNED)
+            .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+            .collect();
+        for tool in Toolchain::ALL {
+            let known = found.iter().any(|(seen, _)| *seen == tool);
+            if !known && names.iter().any(|name| tool.marks(name)) {
+                found.push((tool, dir.to_path_buf()));
+            }
+        }
+    }
+    found.sort_by_key(|(tool, _)| *tool);
+    found
+}
+
+/// What a version is asked of: a toolchain's program, run in its project.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VersionKey {
+    pub tool: Toolchain,
+    pub project: PathBuf,
+    pub program: PathBuf,
+}
+
+impl VersionKey {
+    /// The program `path` gives for `tool`, from its absolute entries only.
+    pub fn locate(tool: Toolchain, project: &Path, path: Option<&OsStr>) -> Option<Self> {
+        let (names, _) = tool.asks();
+        let program = names.iter().find_map(|name| find_program(path, name))?;
+        Some(Self {
+            tool,
+            project: project.to_path_buf(),
+            program,
+        })
+    }
+
+    /// Names the cache entry: another project or another program is another version.
+    pub(crate) fn id(&self) -> String {
+        format!(
+            "{}\0{}\0{}",
+            self.tool.name(),
+            self.project.to_string_lossy(),
+            self.program.to_string_lossy()
+        )
+    }
+}
+
+/// Asks the program for its version, stopping it after `timeout`. Blocking; `None` when
+/// it fails, takes too long or prints nothing that looks like a version.
+pub fn ask(key: &VersionKey, timeout: Duration) -> Option<String> {
+    let (_, args) = key.tool.asks();
+    let mut command = Command::new(&key.program);
+    command
+        .args(args)
+        .current_dir(&key.project)
+        .envs(QUIET.iter().copied());
+    let output = run_with_timeout(command, timeout).ok()?;
+    key.tool.parse(&String::from_utf8_lossy(&output))
+}

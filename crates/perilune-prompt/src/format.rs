@@ -1,5 +1,7 @@
 use perilune_config::{PromptConfig, Style};
 
+use crate::toolchain::Toolchain;
+
 /// A built-in segment a format string can name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SegmentKind {
@@ -15,9 +17,11 @@ pub enum SegmentKind {
     Hostname,
     /// The prompt character, placed by the format instead of on a line of its own.
     Character,
+    /// The version of a toolchain the project uses.
+    Toolchain(Toolchain),
 }
 
-const SEGMENTS: [(&str, SegmentKind); 11] = [
+const SEGMENTS: [(&str, SegmentKind); 16] = [
     ("host", SegmentKind::Host),
     ("directory", SegmentKind::Directory),
     ("git", SegmentKind::Git),
@@ -29,6 +33,11 @@ const SEGMENTS: [(&str, SegmentKind); 11] = [
     ("user", SegmentKind::User),
     ("hostname", SegmentKind::Hostname),
     ("character", SegmentKind::Character),
+    ("dotnet", SegmentKind::Toolchain(Toolchain::Dotnet)),
+    ("node", SegmentKind::Toolchain(Toolchain::Node)),
+    ("rust", SegmentKind::Toolchain(Toolchain::Rust)),
+    ("python", SegmentKind::Toolchain(Toolchain::Python)),
+    ("go", SegmentKind::Toolchain(Toolchain::Go)),
 ];
 
 impl SegmentKind {
@@ -66,7 +75,7 @@ pub enum FormatItem {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum FormatError {
     #[error(
-        "unknown segment `${name}`; use user, hostname, host, directory, git, trust, status, duration, time, jobs, character or $plugin.name"
+        "unknown segment `${name}`; use user, hostname, host, directory, git, trust, status, duration, time, jobs, character, dotnet, node, rust, python, go or $plugin.name"
     )]
     UnknownSegment { name: String },
     #[error(

@@ -10,7 +10,8 @@ use iced::widget::{
 use iced::{Background, Border, Color, Element, Fill, Font, Length, font};
 use perilune_config::{AnsiColor, ColorRef, PromptBlocks, Roles, Style};
 use perilune_prompt::{
-    Format, FormatItem, GitInfo, Head, NoPlugins, PromptInput, SegmentKind, StyledText, lay_out,
+    Format, FormatItem, GitInfo, Head, NoPlugins, PromptInput, SegmentKind, StyledText, Toolchain,
+    lay_out,
 };
 
 use super::controls::labelled;
@@ -29,6 +30,11 @@ const SEGMENTS: &[(&str, &str)] = &[
     ("jobs", "Background jobs"),
     ("duration", "Command duration"),
     ("time", "Clock"),
+    ("dotnet", ".NET version (trusted repositories)"),
+    ("node", "Node version (trusted repositories)"),
+    ("rust", "Rust version (trusted repositories)"),
+    ("python", "Python version (trusted repositories)"),
+    ("go", "Go version (trusted repositories)"),
 ];
 
 const COLOR_ROLES: &[(&str, &str)] = &[
@@ -46,6 +52,11 @@ const COLOR_ROLES: &[(&str, &str)] = &[
     ("time", "Clock"),
     ("host", "User and host"),
     ("trust_warning", "Untrusted warning"),
+    ("dotnet", ".NET version"),
+    ("node", "Node version"),
+    ("rust", "Rust version"),
+    ("python", "Python version"),
+    ("go", "Go version"),
 ];
 
 /// Colours for blocks; each `_block` role picks a background.
@@ -60,6 +71,11 @@ const BLOCK_ROLES: &[(&str, &str)] = &[
     ("time_block", "Clock"),
     ("jobs_block", "Jobs"),
     ("plugin_block", "Plugin segments"),
+    ("dotnet_block", ".NET version"),
+    ("node_block", "Node version"),
+    ("rust_block", "Rust version"),
+    ("python_block", "Python version"),
+    ("go_block", "Go version"),
 ];
 
 const PREVIEW_COLUMNS: u16 = 60;
@@ -549,6 +565,15 @@ pub(super) fn sample_input() -> PromptInput {
     input.read_only = false;
     input.trust_warning = false;
     input.final_rendering = false;
+    input.toolchains = [
+        (Toolchain::Dotnet, "8.0.100"),
+        (Toolchain::Node, "20.11.0"),
+        (Toolchain::Rust, "1.90.0"),
+        (Toolchain::Python, "3.12.1"),
+        (Toolchain::Go, "1.22.0"),
+    ]
+    .map(|(tool, version)| (tool, version.to_owned()))
+    .into();
     input
 }
 
