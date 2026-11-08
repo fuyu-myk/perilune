@@ -306,7 +306,12 @@ impl App {
             self.close_floating(window);
             return Task::none();
         }
-        let Some(peri) = sibling_binary("peri") else {
+        let peri = self
+            .binaries
+            .as_ref()
+            .map(crate::binaries::Binaries::peri)
+            .or_else(|| sibling_binary("peri"));
+        let Some(peri) = peri else {
             self.notice = Some("Could not find peri beside Perilune.".into());
             return Task::none();
         };

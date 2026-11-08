@@ -4,6 +4,7 @@
 //! exact line and column, and nothing in it is ever executed.
 
 mod color;
+mod install;
 pub mod integration;
 mod keys;
 mod paths;
@@ -22,6 +23,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 pub use color::{AnsiColor, ColorRef, InvalidColor, InvalidStyle, Rgb, Style};
+pub use install::{binaries_root, hold_lease, install_binaries, prune_binaries};
 pub use keys::{
     AppAction, Chord, InvalidChord, KeysConfig, Modifiers, ShellAction, default_app_bindings,
     default_shell_bindings,

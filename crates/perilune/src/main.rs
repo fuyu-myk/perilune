@@ -4,6 +4,7 @@ mod actions;
 mod agents;
 mod agents_sidebar;
 mod app;
+mod binaries;
 mod chrome;
 mod colors;
 mod dialog;

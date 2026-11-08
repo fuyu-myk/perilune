@@ -69,6 +69,8 @@ pub enum Message {
 
 pub struct App {
     pub paths: Paths,
+    /// The copy of perilune-host and peri that sessions start from.
+    pub binaries: Option<crate::binaries::Binaries>,
     pub config: Config,
     pub theme: Theme,
     pub palette: RenderPalette,
@@ -174,6 +176,7 @@ pub fn boot() -> (App, Task<Message>) {
         _watcher: watcher
             .map_err(|err| eprintln!("perilune: config changes will need a restart: {err}"))
             .ok(),
+        binaries: crate::binaries::Binaries::install(&paths),
         paths,
         config,
     };
@@ -516,6 +519,7 @@ impl App {
         options.cwd = cwd
             .map(Into::into)
             .or_else(|| std::env::var_os("HOME").map(Into::into));
+        options.host_binary = self.binaries.as_ref().map(crate::binaries::Binaries::host);
         options.foreground = Some(self.theme.palette.foreground.to_hex());
         options.background = Some(self.theme.palette.background.to_hex());
         options

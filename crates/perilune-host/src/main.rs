@@ -89,6 +89,8 @@ fn main() -> ExitCode {
 fn start(args: Args) -> Result<()> {
     rustix::process::setsid()
         .context("could not start a new session (is this a process group leader?)")?;
+    // Held until the host exits, so the app leaves the copy it runs from in place.
+    let _lease = own_copy_lease();
     let paths = Paths::discover()?;
     paths.private_run_dir()?;
     redirect_stderr(&paths, &args.id)?;
@@ -118,6 +120,12 @@ fn start(args: Args) -> Result<()> {
         .build()
         .context("could not start the event loop")?
         .block_on(session::run(config))
+}
+
+/// The lease on the copy of the binaries this host runs from, when it runs from one.
+fn own_copy_lease() -> Option<std::fs::File> {
+    let exe = std::fs::canonicalize(std::env::current_exe().ok()?).ok()?;
+    perilune_config::hold_lease(exe.parent()?)
 }
 
 fn notification_settings(paths: &Paths) -> (bool, u64) {

@@ -36,6 +36,8 @@ ln -sf "$PWD/target/release/peri" ~/.local/bin/peri
 
 Tab completion for `peri` loads automatically inside Perilune; elsewhere, add `peri completions zsh` (or `fish`, `bash`) to your shell's completions. Inside `peri attach`, Ctrl-\ detaches. Reattaching from a new SSH connection refreshes `SSH_AUTH_SOCK`, `DISPLAY` and similar variables in the running shell.
 
+Sessions run from a copy of `perilune-host` and `peri` in Perilune's data folder, so rebuilding, updating or deleting the app leaves running shells and new tabs working. Copies nothing runs from any more are removed when the app starts.
+
 ## In the app
 
 | Shortcut | Action |
