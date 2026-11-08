@@ -2,9 +2,10 @@
 
 mod support;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
-use support::{VirtualTerminal, sandbox, start_shell};
+use support::{VirtualTerminal, sandbox, start_shell, start_shell_with};
 
 #[test]
 fn zsh_gets_the_prompt_and_markers_without_editing_user_files() {
@@ -88,6 +89,69 @@ fn zsh_previews_destructive_commands_before_running_them() {
         !doomed.exists(),
         "confirming ran the command:\n{}",
         terminal.text()
+    );
+    terminal.type_line("exit");
+}
+
+#[test]
+fn a_shell_carries_on_as_plain_zsh_while_peri_is_gone() {
+    let (root, paths) = sandbox();
+    let doomed = root.path().join("doomed");
+    std::fs::create_dir_all(&doomed).unwrap();
+    if !support::peri_next_to_host() {
+        return;
+    }
+    // The app can be moved, replaced or deleted while its sessions run.
+    let bin = root.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let host = Path::new(env!("CARGO_BIN_EXE_perilune-host"));
+    std::fs::copy(host, bin.join("perilune-host")).unwrap();
+    std::fs::copy(host.with_file_name("peri"), bin.join("peri")).unwrap();
+    let zsh = PathBuf::from("/bin/zsh");
+    let Some(id) = start_shell_with(&paths, root.path(), zsh, bin.join("perilune-host")) else {
+        return;
+    };
+    let mut terminal = VirtualTerminal::attach(&paths, id);
+    terminal.wait_for("❯");
+
+    std::fs::remove_file(bin.join("peri")).unwrap();
+    terminal.type_line("echo first-$(echo command)");
+    terminal.wait_for("first-command\n");
+    terminal.type_line("rm -r doomed; echo second-$(echo command)");
+    terminal.wait_for("second-command\n");
+    terminal.settle(Duration::from_millis(500));
+    let screen = terminal.text();
+    assert!(
+        !doomed.exists(),
+        "commands run without the preview:\n{screen}"
+    );
+    assert_eq!(screen.matches("is gone").count(), 1, "said once:\n{screen}");
+    assert!(!screen.contains("no such file"), "no zsh errors:\n{screen}");
+    let last = screen.lines().rfind(|line| !line.trim().is_empty());
+    assert!(
+        last.is_some_and(|line| line.trim_end().ends_with('❯')),
+        "a plain prompt stands in:\n{screen}"
+    );
+
+    terminal.type_line("z nowhere");
+    terminal.settle(Duration::from_millis(500));
+    let screen = terminal.text();
+    assert_eq!(
+        screen.matches("is gone").count(),
+        2,
+        "a command you type says why it did nothing:\n{screen}"
+    );
+    assert!(!screen.contains("no such file"), "no zsh errors:\n{screen}");
+
+    std::fs::copy(host.with_file_name("peri"), bin.join("peri")).unwrap();
+    terminal.type_line("echo back-$(echo again)");
+    terminal.wait_for("back-again\n");
+    terminal.settle(Duration::from_millis(500));
+    let screen = terminal.text();
+    let last = screen.lines().rfind(|line| !line.trim().is_empty());
+    assert!(
+        last.is_some_and(|line| line.starts_with('❯')),
+        "Perilune's prompt is back once peri is:\n{screen}"
     );
     terminal.type_line("exit");
 }
