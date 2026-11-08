@@ -228,6 +228,7 @@ fn list<'a>(
             TreeRow::Hit { entry, place } => {
                 entry_row(app, panel, colors, window, entry, Shape::Hit(place))
             }
+            TreeRow::Up { entry } => entry_row(app, panel, colors, window, entry, Shape::Up),
             TreeRow::Note { depth, text: said } => {
                 let line = row![
                     guides(*depth, colors),
@@ -258,7 +259,9 @@ fn list<'a>(
 /// The path a row stands for, if it is a file or folder.
 pub fn row_path(row: &TreeRow) -> Option<&std::path::Path> {
     match row {
-        TreeRow::Entry { entry, .. } | TreeRow::Hit { entry, .. } => Some(&entry.path),
+        TreeRow::Entry { entry, .. } | TreeRow::Hit { entry, .. } | TreeRow::Up { entry } => {
+            Some(&entry.path)
+        }
         TreeRow::Note { .. } => None,
     }
 }
@@ -280,10 +283,11 @@ fn guides<'a>(depth: usize, colors: &Colors) -> Row<'a, Message> {
     line.height(ROW_HEIGHT)
 }
 
-/// Where a row sits: in the tree, or as a search match with the folder it is in.
+/// Where a row sits: in the tree, as a search match with the folder it is in, or as `..`.
 enum Shape<'s> {
     Tree { depth: usize, expanded: bool },
     Hit(&'s str),
+    Up,
 }
 
 fn entry_row<'a>(
@@ -295,12 +299,14 @@ fn entry_row<'a>(
     shape: Shape<'_>,
 ) -> Element<'a, Message> {
     let on = move |message: FilesMessage| Message::Files(window, message);
+    let up = matches!(shape, Shape::Up);
     let (depth, expanded, place) = match shape {
         Shape::Tree { depth, expanded } => (depth, expanded, None),
         Shape::Hit(place) => (0, false, Some(perilune_safety::text::strip(place))),
+        Shape::Up => (0, false, None),
     };
     let chevron: Element<'a, Message> = match (entry.kind, &place) {
-        (Kind::Dir, None) => {
+        (Kind::Dir, None) if !up => {
             let name = if expanded {
                 "ui_chevron_down"
             } else {
@@ -321,10 +327,15 @@ fn entry_row<'a>(
         None => Space::new().width(ICON).into(),
     };
     let selected = panel.selection.contains(&entry.path);
-    let change = panel.git.as_ref().and_then(|git| match entry.kind {
-        Kind::Dir => git.folder(&entry.path),
-        Kind::File => git.file(&entry.path),
-    });
+    // The folder above holds more than the sidebar shows, so it has no badge.
+    let change = panel
+        .git
+        .as_ref()
+        .filter(|_| !up)
+        .and_then(|git| match entry.kind {
+            Kind::Dir => git.folder(&entry.path),
+            Kind::File => git.file(&entry.path),
+        });
     let name_color = match change {
         Some(change) => colors.change(change),
         None if entry.ignored && !selected => colors.muted,

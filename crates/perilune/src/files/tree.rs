@@ -155,6 +155,8 @@ pub enum Row {
     Note { depth: usize, text: String },
     /// A search match, with the folder it is in relative to the root.
     Hit { entry: Entry, place: String },
+    /// The folder above the root, named `..`.
+    Up { entry: Entry },
 }
 
 #[derive(Debug, Default)]
@@ -212,6 +214,10 @@ impl Tree {
     /// Opens or closes a folder. One opened again is read again, since it was not
     /// watched while closed.
     pub fn toggle(&mut self, dir: &Path) -> Vec<PathBuf> {
+        // `..` is a folder on screen, but not one this tree can open.
+        if !dir.starts_with(&self.root) {
+            return Vec::new();
+        }
         if self.expanded.remove(dir) {
             return Vec::new();
         }

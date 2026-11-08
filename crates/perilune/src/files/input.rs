@@ -201,8 +201,7 @@ impl App {
             return Task::none();
         };
         if let Some(cursor) = press.cursor.filter(|cursor| cursor.x > WIDTH) {
-            let shown = panel.shown();
-            let paths = panel.selection.in_order(&shown.order);
+            let paths: Vec<_> = panel.chosen().into_iter().map(|(path, _)| path).collect();
             return self.drop_paths(window, cursor, &paths);
         }
         let folder = panel.kind_of(&press.path) == Some(Kind::Dir);

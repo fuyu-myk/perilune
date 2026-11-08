@@ -8,7 +8,7 @@ use iced::{Point, Task, window};
 use perilune_safety::text::reveal_line;
 
 use super::tree::Kind;
-use super::{FilesMessage, off_thread};
+use super::{FilesMessage, FilesPanel, off_thread};
 use crate::app::{App, Message};
 use crate::overlay::Overlay;
 use crate::pane::PaneId;
@@ -135,19 +135,9 @@ impl App {
     }
 
     fn selected_paths(&self, window: window::Id) -> Vec<(PathBuf, Kind)> {
-        let Some(panel) = self.files_panel(window) else {
-            return Vec::new();
-        };
-        let shown = panel.shown();
-        panel
-            .selection
-            .in_order(&shown.order)
-            .into_iter()
-            .filter_map(|path| {
-                let kind = panel.kind_of(&path)?;
-                Some((path, kind))
-            })
-            .collect()
+        self.files_panel(window)
+            .map(FilesPanel::chosen)
+            .unwrap_or_default()
     }
 
     fn say(&mut self, text: impl Into<String>) {

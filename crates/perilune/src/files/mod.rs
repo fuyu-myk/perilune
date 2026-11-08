@@ -12,6 +12,9 @@ pub mod tree;
 pub mod view;
 pub mod watch;
 
+#[cfg(test)]
+mod tests;
+
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -154,13 +157,26 @@ impl FilesPanel {
         }
         let rows = match &self.place {
             Place::Folder(root) if self.searching() => self.search_rows(root),
-            Place::Folder(_) => self.tree.rows(),
+            Place::Folder(root) => root
+                .parent()
+                .map(|parent| Row::Up {
+                    entry: Entry {
+                        name: "..".into(),
+                        path: parent.to_path_buf(),
+                        kind: Kind::Dir,
+                        link: false,
+                        ignored: false,
+                    },
+                })
+                .into_iter()
+                .chain(self.tree.rows())
+                .collect(),
             _ => Vec::new(),
         };
         let mut order = Vec::with_capacity(rows.len());
         let mut kinds = HashMap::with_capacity(rows.len());
         for row in &rows {
-            if let Row::Entry { entry, .. } | Row::Hit { entry, .. } = row {
+            if let Row::Entry { entry, .. } | Row::Hit { entry, .. } | Row::Up { entry } = row {
                 order.push(entry.path.clone());
                 kinds.insert(entry.path.clone(), entry.kind);
             }
@@ -173,6 +189,23 @@ impl FilesPanel {
     /// Whether a row on screen is a folder or a file, known without asking the disk.
     pub fn kind_of(&self, path: &Path) -> Option<Kind> {
         self.shown().kinds.get(path).copied()
+    }
+
+    /// The selected rows an action takes, in order: those inside the root, so never `..`.
+    pub fn chosen(&self) -> Vec<(PathBuf, Kind)> {
+        let Some(root) = self.root() else {
+            return Vec::new();
+        };
+        let shown = self.shown();
+        self.selection
+            .in_order(&shown.order)
+            .into_iter()
+            .filter(|path| path.starts_with(root))
+            .filter_map(|path| {
+                let kind = shown.kinds.get(&path).copied()?;
+                Some((path, kind))
+            })
+            .collect()
     }
 
     pub fn is_dragging(&self) -> bool {

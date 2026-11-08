@@ -8,6 +8,7 @@ fn names(rows: &[Row]) -> Vec<String> {
             Row::Entry { entry, depth, .. } => format!("{}{}", "  ".repeat(*depth), entry.name),
             Row::Note { depth, text } => format!("{}({text})", "  ".repeat(*depth)),
             Row::Hit { entry, place } => format!("{place}/{}", entry.name),
+            Row::Up { entry } => entry.name.clone(),
         })
         .collect()
 }
@@ -23,6 +24,13 @@ fn read_all(tree: &mut Tree) {
             tree.listed(dir, listing);
         }
     }
+}
+
+#[test]
+fn folders_outside_the_root_never_open() {
+    let mut tree = Tree::new(PathBuf::from("/a/b"), HashSet::new());
+    assert!(tree.toggle(Path::new("/a")).is_empty());
+    assert!(tree.expanded.is_empty());
 }
 
 #[test]
