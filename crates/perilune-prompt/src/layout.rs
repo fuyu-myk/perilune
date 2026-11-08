@@ -412,7 +412,8 @@ fn beside(mut left: Vec<StyledText>, right: Vec<StyledText>, gap: usize) -> Vec<
     left
 }
 
-/// Shortens the directory one component at a time, then cuts the line, to fit `max` cells.
+/// Shortens the directory one component at a time, then leaves out whole blocks from the
+/// end, then cuts the line, to fit `max` cells.
 fn fit_left(ctx: &Context<'_>, mut items: Vec<Resolved<'_>>, max: usize) -> Vec<StyledText> {
     let line = join(&items, Style::plain(), blocks(ctx, Side::Left));
     if ctx.input.columns == 0 || width(&line) <= max {
@@ -443,7 +444,37 @@ fn fit_left(ctx: &Context<'_>, mut items: Vec<Resolved<'_>>, max: usize) -> Vec<
             return line;
         }
     }
+    if blocks(ctx, Side::Left).on()
+        && let Some(line) = without_last_blocks(ctx, &items, max)
+    {
+        return line;
+    }
     clip(join(&items, Style::plain(), blocks(ctx, Side::Left)), max)
+}
+
+/// The line with the fewest blocks left out from the end that fits, keeping at least one
+/// and the prompt character. A cut block would lose its end edge.
+fn without_last_blocks(
+    ctx: &Context<'_>,
+    items: &[Resolved<'_>],
+    max: usize,
+) -> Option<Vec<StyledText>> {
+    let shown: Vec<usize> = items
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| item.is_shown_segment() && !item.is_character())
+        .map(|(index, _)| index)
+        .collect();
+    (1..shown.len()).find_map(|dropped| {
+        let hidden = &shown[shown.len() - dropped..];
+        let kept = items
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| !hidden.contains(index))
+            .map(|(_, item)| item);
+        let line = join(kept, Style::plain(), blocks(ctx, Side::Left));
+        (width(&line) <= max).then_some(line)
+    })
 }
 
 fn clip(line: Vec<StyledText>, max: usize) -> Vec<StyledText> {

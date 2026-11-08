@@ -225,6 +225,27 @@ fn a_long_line_still_fits_its_columns() {
 }
 
 #[test]
+fn blocks_that_do_not_fit_drop_whole_and_the_line_keeps_its_end() {
+    let config = blocks(PromptBlocks::Powerline, "$user$directory$git", "");
+    let laid = lay_out(&input(24), &config, &roles(), Some(&git()), &NoPlugins);
+    let line = runs(&laid.lines[0]);
+    let width: usize = laid.lines[0].iter().map(StyledText::width).sum();
+    assert!(width <= 24, "{width}: {line:?}");
+    assert!(
+        !line.iter().any(|(text, _)| text.contains("main")),
+        "{line:?}"
+    );
+    assert!(
+        line.iter().any(|(text, _)| text.contains("perilune")),
+        "{line:?}"
+    );
+    assert!(
+        line.contains(&run(ARROW, "cyan")),
+        "the end edge stays: {line:?}"
+    );
+}
+
+#[test]
 fn spaces_written_with_a_background_stay_between_blocks() {
     let config = blocks(PromptBlocks::Powerline, "$directory[ ](on red)$git", "");
     let line = first_line(&config, &roles(), &input(80));
