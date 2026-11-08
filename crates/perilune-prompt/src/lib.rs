@@ -4,6 +4,7 @@
 //! [`GitInfo`] already hold. Slow work, a full `git status`, happens elsewhere and reaches
 //! the prompt through [`PromptCache`].
 
+mod blocks;
 mod cache;
 mod color;
 mod format;

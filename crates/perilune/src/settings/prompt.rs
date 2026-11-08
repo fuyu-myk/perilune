@@ -8,7 +8,7 @@ use iced::widget::{
     Column, Row, Space, button, column, container, rich_text, row, text, text_input,
 };
 use iced::{Background, Border, Color, Element, Fill, Font, Length, font};
-use perilune_config::{AnsiColor, ColorRef, Roles, Style};
+use perilune_config::{AnsiColor, ColorRef, PromptBlocks, Roles, Style};
 use perilune_prompt::{
     Format, FormatItem, GitInfo, Head, NoPlugins, PromptInput, SegmentKind, StyledText, lay_out,
 };
@@ -48,6 +48,20 @@ const COLOR_ROLES: &[(&str, &str)] = &[
     ("trust_warning", "Untrusted warning"),
 ];
 
+/// Colours for blocks; each `_block` role picks a background.
+const BLOCK_ROLES: &[(&str, &str)] = &[
+    ("block_text", "Text on blocks"),
+    ("host_block", "User and host"),
+    ("directory_block", "Directory"),
+    ("git_block", "Git"),
+    ("trust_block", "Untrusted warning"),
+    ("status_block", "Exit status"),
+    ("duration_block", "Duration"),
+    ("time_block", "Clock"),
+    ("jobs_block", "Jobs"),
+    ("plugin_block", "Plugin segments"),
+];
+
 const PREVIEW_COLUMNS: u16 = 60;
 const SWATCH: f32 = 14.0;
 
@@ -74,12 +88,17 @@ pub fn page<'a>(
         .iter()
         .map(|(role, label)| color_row(app, state, controls, role, label))
         .collect();
-    vec![
+    let mut sections = vec![
         preview(app, state),
         controls.section(
             "Layout",
             vec![
                 controls.choice("Layout", Field::PromptLayout, &["two-line", "single-line"]),
+                controls.choice(
+                    "Blocks",
+                    Field::PromptBlocks,
+                    &["off", "powerline", "round", "slant"],
+                ),
                 controls.switch("Collapse old prompts", Field::PromptTransient),
                 controls.switch("Git change counts (trusted repositories)", Field::GitCounts),
                 controls.choice(
@@ -118,6 +137,7 @@ pub fn page<'a>(
             "Symbols",
             vec![
                 controls.entry("Home directory", Field::HomeSymbol, "~", 90.0),
+                controls.entry("Before the directory", Field::DirectorySymbol, "", 90.0),
                 controls.entry("Git branch", Field::GitSymbol, "", 90.0),
                 controls.number(
                     "Directory depth (0 shows all)",
@@ -135,7 +155,19 @@ pub fn page<'a>(
             ],
         ),
         controls.section("Colours", colors),
-    ]
+    ];
+    if state.draft.prompt.blocks != PromptBlocks::Off {
+        let mut block_colors = vec![controls.note(
+            "A block without a colour of its own takes its segment's. The terminal draws the edges between blocks itself; icons in symbols, and the edges in the preview above, come from a Nerd Font when one is installed.",
+        )];
+        block_colors.extend(
+            BLOCK_ROLES
+                .iter()
+                .map(|(role, label)| color_row(app, state, controls, role, label)),
+        );
+        sections.push(controls.section("Block colours", block_colors));
+    }
+    sections
 }
 
 /// Both formats as parsed items. Segments are rearranged in place, so text written
@@ -413,20 +445,27 @@ fn preview<'a>(app: &App, state: &SettingsState) -> Element<'a, Message> {
 }
 
 fn styled<'a>(line: &[StyledText], palette: &RenderPalette) -> Element<'a, Message> {
+    let icons = perilune_render::icon_widget_font().unwrap_or(Font::MONOSPACE);
     let spans: Vec<Span<'a, (), Font>> = line
         .iter()
-        .map(|piece| {
+        .flat_map(|piece| {
             let weight = if piece.style.bold {
                 font::Weight::Bold
             } else {
                 font::Weight::Normal
             };
-            Span::new(piece.text.clone())
-                .color(style_color(&piece.style, palette))
-                .font(Font {
-                    weight,
-                    ..Font::MONOSPACE
-                })
+            let color = style_color(&piece.style, palette);
+            let background = piece
+                .style
+                .background
+                .map(|color| to_iced(ansi(palette, color)));
+            icon_runs(&piece.text).into_iter().map(move |(text, icon)| {
+                let family = if icon { icons } else { Font::MONOSPACE };
+                Span::new(text.to_owned())
+                    .color(color)
+                    .background_maybe(background)
+                    .font(Font { weight, ..family })
+            })
         })
         .collect();
     // Lines touch, as in the terminal, so frames drawn with box characters join up.
@@ -449,6 +488,45 @@ fn style_color(style: &Style, palette: &RenderPalette) -> Color {
     } else {
         base
     })
+}
+
+/// `text` split into runs of icons, private-use characters drawn from the icon font, and
+/// the rest.
+fn icon_runs(text: &str) -> Vec<(&str, bool)> {
+    let mut runs: Vec<(&str, bool)> = Vec::new();
+    let mut start = 0;
+    let mut current = None;
+    for (index, ch) in text.char_indices() {
+        let icon = perilune_render::private_use(ch);
+        if current.is_some_and(|was| was != icon) {
+            runs.push((&text[start..index], !icon));
+            start = index;
+        }
+        current = Some(icon);
+    }
+    if let Some(icon) = current {
+        runs.push((&text[start..], icon));
+    }
+    runs
+}
+
+/// `base` with `color` picked for `role`: the background of a block, else the text.
+pub(super) fn colored(base: Style, role: &str, color: ColorRef) -> Style {
+    if paints_background(role) {
+        Style {
+            background: Some(color),
+            ..base
+        }
+    } else {
+        Style {
+            color: Some(color),
+            ..base
+        }
+    }
+}
+
+fn paints_background(role: &str) -> bool {
+    role.ends_with("_block")
 }
 
 /// The theme's style for a role, read by its config name.
@@ -487,12 +565,16 @@ fn color_row<'a>(
     let palette = &app.palette;
     let foreground = to_iced(palette.foreground);
     let set = move |color: ColorRef| {
-        let style = Style {
-            color: Some(color),
-            ..base
-        };
+        let style = colored(base, role, color);
         send(SettingsMessage::Set(field, Value::Text(style.to_string())))
     };
+    let picked = chosen.and_then(|style| {
+        if paints_background(role) {
+            style.background
+        } else {
+            style.color
+        }
+    });
     let theme_chip = button(text("Theme").size(11))
         .padding([2, 7])
         .on_press_maybe(
@@ -523,7 +605,7 @@ fn color_row<'a>(
     for index in 0..16u8 {
         let color = ColorRef::Ansi(AnsiColor(index));
         let fill = to_iced(ansi(palette, color));
-        let selected = chosen.and_then(|style| style.color) == Some(color);
+        let selected = picked == Some(color);
         swatches = swatches.push(
             button(Space::new().width(SWATCH).height(SWATCH))
                 .padding(0)
@@ -543,10 +625,7 @@ fn color_row<'a>(
                 }),
         );
     }
-    let custom = match (
-        controls.pending(field),
-        chosen.and_then(|style| style.color),
-    ) {
+    let custom = match (controls.pending(field), picked) {
         (Some(Value::Text(typed)), _) => typed,
         (_, Some(ColorRef::Rgb(rgb))) => format!("#{:02x}{:02x}{:02x}", rgb.0, rgb.1, rgb.2),
         _ => String::new(),
@@ -567,6 +646,17 @@ fn color_row<'a>(
             ..Font::MONOSPACE
         })
         .color(style_color(&base, palette));
+    // Text on blocks shows on a block, as the accent, since alone it is the background.
+    let behind = base
+        .background
+        .or((role == "block_text").then_some(ColorRef::Ansi(AnsiColor(4))))
+        .map(|color| Background::Color(to_iced(ansi(palette, color))));
+    let sample = container(sample)
+        .padding([0, 4])
+        .style(move |_| container::Style {
+            background: behind,
+            ..container::Style::default()
+        });
     column![
         row![text(label).size(13).width(Fill), sample].align_y(iced::Center),
         row![swatches, Space::new().width(Fill), hex].align_y(iced::Center),
@@ -595,6 +685,28 @@ mod tests {
             other => panic!("{other:?}"),
         };
         (text(0), text(1))
+    }
+
+    #[test]
+    fn icons_are_split_from_the_text_around_them() {
+        assert_eq!(
+            icon_runs("\u{f07c} ~/src\u{e0b0}"),
+            [("\u{f07c}", true), (" ~/src", false), ("\u{e0b0}", true)]
+        );
+        assert_eq!(icon_runs("plain"), [("plain", false)]);
+        assert!(icon_runs("").is_empty());
+    }
+
+    #[test]
+    fn a_colour_picked_for_a_block_fills_its_background() {
+        let red = ColorRef::Ansi(AnsiColor(1));
+        let base: Style = "bold white".parse().unwrap();
+        assert_eq!(
+            colored(base, "git_block", red).to_string(),
+            "bold white on red"
+        );
+        assert_eq!(colored(base, "path", red).to_string(), "bold red");
+        assert_eq!(colored(base, "block_text", red).to_string(), "bold red");
     }
 
     #[test]

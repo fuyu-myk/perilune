@@ -3,7 +3,7 @@ use std::path::Path;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::color::{Rgb, Style};
+use crate::color::{AnsiColor, ColorRef, Rgb, Style};
 use crate::{ConfigError, parse_toml};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -99,6 +99,19 @@ pub struct Roles {
     pub danger: Style,
     pub muted: Style,
     pub accent: Style,
+    /// A segment's block when blocks are on. One without a background takes the
+    /// segment's own color.
+    pub host_block: Style,
+    pub directory_block: Style,
+    pub git_block: Style,
+    pub trust_block: Style,
+    pub status_block: Style,
+    pub duration_block: Style,
+    pub time_block: Style,
+    pub jobs_block: Style,
+    pub plugin_block: Style,
+    /// Text on a block whose own style has no color: the theme's background unless set.
+    pub block_text: Style,
 }
 
 impl Roles {
@@ -127,6 +140,16 @@ impl Roles {
             "danger" => self.danger,
             "muted" => self.muted,
             "accent" => self.accent,
+            "host_block" => self.host_block,
+            "directory_block" => self.directory_block,
+            "git_block" => self.git_block,
+            "trust_block" => self.trust_block,
+            "status_block" => self.status_block,
+            "duration_block" => self.duration_block,
+            "time_block" => self.time_block,
+            "jobs_block" => self.jobs_block,
+            "plugin_block" => self.plugin_block,
+            "block_text" => self.block_text,
             _ => return None,
         })
     }
@@ -164,6 +187,20 @@ impl Default for Roles {
             danger: Style::ansi(RED).bold(),
             muted: Style::ansi(BRIGHT_BLACK),
             accent: Style::ansi(BLUE),
+            host_block: Style::plain(),
+            directory_block: Style::plain(),
+            git_block: Style::plain(),
+            trust_block: Style::plain(),
+            status_block: Style::plain(),
+            duration_block: Style::plain(),
+            // The clock's own color is muted, too dark to hold text.
+            time_block: Style {
+                background: Some(ColorRef::Ansi(AnsiColor(BLUE))),
+                ..Style::plain()
+            },
+            jobs_block: Style::plain(),
+            plugin_block: Style::plain(),
+            block_text: Style::plain(),
         }
     }
 }
@@ -196,7 +233,16 @@ builtin_themes!(
 impl Theme {
     pub fn builtin(id: &str) -> Option<Theme> {
         let source = builtin_source(id)?;
-        Some(parse_toml(source, Path::new(id)).expect("built-in themes are valid"))
+        let theme: Theme = parse_toml(source, Path::new(id)).expect("built-in themes are valid");
+        Some(theme.completed())
+    }
+
+    /// Fills in what a theme may leave out because it follows from the palette.
+    fn completed(mut self) -> Self {
+        if self.roles.block_text.color.is_none() {
+            self.roles.block_text.color = Some(ColorRef::Rgb(self.palette.background));
+        }
+        self
     }
 
     /// Looks the theme up in the user's themes directory first, then among the built-ins.
@@ -212,7 +258,7 @@ impl Theme {
         }
         let file = themes_dir.join(format!("{id}.toml"));
         match std::fs::read_to_string(&file) {
-            Ok(text) => parse_toml(&text, &file),
+            Ok(text) => parse_toml(&text, &file).map(Theme::completed),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => Theme::builtin(id)
                 .ok_or_else(|| {
                     ConfigError::message(format!(
@@ -244,6 +290,24 @@ mod tests {
             let light = theme.palette.background.luminance() > 0.5;
             assert_eq!(light, theme.variant == Variant::Light, "{id}");
         }
+    }
+
+    #[test]
+    fn block_text_is_the_background_unless_a_theme_says_otherwise() {
+        for id in BUILTIN_THEMES {
+            let theme = Theme::builtin(id).unwrap();
+            assert_eq!(
+                theme.roles.block_text.color,
+                Some(ColorRef::Rgb(theme.palette.background)),
+                "{id}"
+            );
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let mut custom = std::fs::read_to_string("themes/perilune-dark.toml").unwrap();
+        custom.push_str("\n[roles]\nblock_text = \"bold white\"\n");
+        std::fs::write(dir.path().join("mine.toml"), custom).unwrap();
+        let theme = Theme::resolve("mine", dir.path()).unwrap();
+        assert_eq!(theme.roles.block_text.to_string(), "bold white");
     }
 
     #[test]

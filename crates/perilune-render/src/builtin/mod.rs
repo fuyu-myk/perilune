@@ -1,8 +1,10 @@
 //! Box drawing and block elements drawn to fill the cell exactly, so neighbours join
-//! across columns and rows whatever the font and line height; and the black circle,
-//! drawn on the middle of those lines, since graphs set it between them.
+//! across columns and rows whatever the font and line height; the black circle, drawn
+//! on the middle of those lines, since graphs set it between them; and the edges of
+//! prompt blocks.
 
 mod blocks;
+mod edges;
 mod lines;
 mod shapes;
 #[cfg(test)]
@@ -12,7 +14,7 @@ use crate::font::{CellMetrics, GlyphImage, MAX_GLYPH_EXTENT};
 
 /// Whether `ch` is drawn here rather than taken from a font.
 pub(crate) fn covers(ch: char) -> bool {
-    matches!(ch, '\u{2500}'..='\u{259f}' | shapes::DOT)
+    matches!(ch, '\u{2500}'..='\u{259f}' | shapes::DOT) || edges::covers(ch)
 }
 
 /// Draws `ch` across `columns` cells. The pipeline places the image at the cell's
@@ -31,6 +33,7 @@ pub(crate) fn glyph(ch: char, metrics: CellMetrics, columns: u32) -> Option<Glyp
     match ch {
         '\u{2500}'..='\u{257f}' => lines::draw(&mut canvas, ch, whole(metrics.stroke)),
         shapes::DOT => shapes::dot(&mut canvas, whole(metrics.stroke)),
+        _ if edges::covers(ch) => edges::draw(&mut canvas, ch),
         _ => blocks::draw(&mut canvas, ch),
     }
     Some(canvas.into_glyph(metrics.baseline.round() as i32))

@@ -234,10 +234,28 @@ pub enum PromptLayout {
     SingleLine,
 }
 
+/// Segments drawn as colored blocks, and the shape where one block meets the next.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum PromptBlocks {
+    #[default]
+    Off,
+    /// Arrows.
+    Powerline,
+    /// Rounded ends.
+    Round,
+    /// Slanted edges.
+    Slant,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, default)]
 pub struct PromptConfig {
     pub layout: PromptLayout,
+    /// Draws segments that sit side by side as colored blocks, joined by `powerline`
+    /// arrows, `round` ends or `slant` edges. Each block's colors are its `_block` role
+    /// under [prompt.colors], such as `git_block = "black on #ffeb3b"`.
+    pub blocks: PromptBlocks,
     /// Segments on the left, written as `$name`. Plugin segments are `$plugin.segment`,
     /// for example `$project-info.project`.
     pub format: String,
@@ -318,12 +336,23 @@ prompt_colors!(
     root,
     jobs,
     trust_warning,
+    host_block,
+    directory_block,
+    git_block,
+    trust_block,
+    status_block,
+    duration_block,
+    time_block,
+    jobs_block,
+    plugin_block,
+    block_text,
 );
 
 impl Default for PromptConfig {
     fn default() -> Self {
         Self {
             layout: PromptLayout::TwoLine,
+            blocks: PromptBlocks::Off,
             format: "$host$directory$git$trust$status".into(),
             right_format: "$duration$time".into(),
             character: "❯".into(),
@@ -348,6 +377,8 @@ impl Default for PromptConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, default)]
 pub struct DirectorySegment {
+    /// Shown before the path, such as a folder icon.
+    pub symbol: String,
     /// Keep at most this many trailing path components; 0 keeps the whole path.
     pub truncate: usize,
     /// Show the repository root name in place of the leading path inside git repositories.
@@ -359,6 +390,7 @@ pub struct DirectorySegment {
 impl Default for DirectorySegment {
     fn default() -> Self {
         Self {
+            symbol: String::new(),
             truncate: 4,
             repo_relative: false,
             home_symbol: "~".into(),

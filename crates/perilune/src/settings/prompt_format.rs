@@ -3,9 +3,10 @@
 
 use iced::widget::{Row, button, column, text, text_editor};
 use iced::{Element, Font, Length, Task};
-use perilune_config::PromptConfig;
+use perilune_config::{PromptBlocks, PromptConfig};
 use perilune_prompt::Format;
 
+use super::erased::Named;
 use super::{Field, SettingsMessage, SettingsState, Value};
 use crate::app::{App, Message};
 use crate::colors::{mix, to_iced};
@@ -13,6 +14,7 @@ use crate::colors::{mix, to_iced};
 /// A complete look: the formats, and the prompt character and marks that go with it.
 struct Preset {
     name: &'static str,
+    blocks: PromptBlocks,
     format: &'static str,
     right_format: &'static str,
     character_prefix: &'static str,
@@ -26,6 +28,7 @@ struct Preset {
 const PRESETS: &[Preset] = &[
     Preset {
         name: "Classic",
+        blocks: PromptBlocks::Off,
         format: "$host$directory$git$trust$status",
         right_format: "$duration$time",
         character_prefix: "",
@@ -37,6 +40,7 @@ const PRESETS: &[Preset] = &[
     },
     Preset {
         name: "Framed",
+        blocks: PromptBlocks::Off,
         format: "[╭ ](bright-black)$user[ @ ](bright-black)$directory $git$trust\n[╰─ ](bright-black)$character",
         right_format: "$duration$time",
         character_prefix: "ᓚ₍⑅^•⩊•^₎ ",
@@ -48,8 +52,21 @@ const PRESETS: &[Preset] = &[
     },
     Preset {
         name: "Minimal",
+        blocks: PromptBlocks::Off,
         format: "$directory $character",
         right_format: "$git$status",
+        character_prefix: "",
+        character_status: false,
+        character: "❯",
+        error_character: "❯",
+        success_symbol: "",
+        error_symbol: "✘",
+    },
+    Preset {
+        name: "Powerline",
+        blocks: PromptBlocks::Powerline,
+        format: "$host$directory$git$trust$status",
+        right_format: "$duration$time",
         character_prefix: "",
         character_status: false,
         character: "❯",
@@ -75,7 +92,13 @@ impl Preset {
         } else {
             Value::Bool(self.character_status)
         };
+        let blocks = if self.blocks == defaults.blocks {
+            Value::Remove
+        } else {
+            Value::Text(self.blocks.name())
+        };
         vec![
+            (Field::PromptBlocks, blocks),
             (Field::PromptFormat, value(self.format, &defaults.format)),
             (
                 Field::PromptRightFormat,
@@ -246,6 +269,12 @@ mod tests {
             Field::PromptCharacterPrefix,
             Value::Text("ᓚ₍⑅^•⩊•^₎ ".into())
         )));
+        let blocks = PRESETS
+            .iter()
+            .find(|preset| preset.name == "Powerline")
+            .expect("a powerline preset")
+            .edits();
+        assert!(blocks.contains(&(Field::PromptBlocks, Value::Text("powerline".into()))));
         for preset in PRESETS {
             Format::parse(preset.format).unwrap();
             Format::parse(preset.right_format).unwrap();

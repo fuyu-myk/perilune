@@ -161,7 +161,28 @@ prompt_prefix = "magenta"
 
 That prints `╰─ ᓚ₍⑅^•⩊•^₎ ✓ ❯` after a success and `╰─ ᓚ₍⑅^•⩊•^₎ ✗ 1 ❯` after a failure. A pipeline that fails part way shows every stage, then the result: `[ ✓ | ✗ 1 ] => ✗ 1`. The same status can go anywhere else as `$status`.
 
-Box-drawing and block characters are drawn to fill their cells, so frames join up whatever the font and line height, and characters from fallback fonts that are wider than a cell shrink to fit it.
+`blocks` draws segments that sit side by side as coloured blocks, joined by `powerline` arrows, `round` ends or `slant` edges:
+
+```toml
+[prompt]
+blocks = "powerline"                 # off, powerline, round or slant
+format = "$directory$git$status"
+
+[prompt.directory]
+symbol = "\uf07c "                   # a folder icon
+truncate = 1
+
+[prompt.git]
+symbol = "\ue0a0 "
+
+[prompt.colors]
+directory_block = "white on #e91e63"
+git_block = "black on #ffeb3b"
+```
+
+A block takes its segment's colour unless its `_block` style names one after `on`; text on it is the theme's background unless the style or `block_text` sets one. Text written between segments ends a run of blocks. Any style takes `on` a colour for a background, `[text](style)` included.
+
+Box-drawing and block characters, and the edges of prompt blocks, are drawn to fill their cells, so frames join up whatever the font and line height, and characters from fallback fonts that are wider than a cell shrink to fit it. Icons your font lacks, such as those above, come from an installed Nerd Font.
 
 Built-in themes are `perilune-dark`, `perilune-light`, `catppuccin-mocha`, `catppuccin-latte`, `tokyo-night`, `gruvbox-dark`, `solarized-dark` and `solarized-light`. A file in `~/.config/perilune/themes/NAME.toml` adds or overrides one; `peri config theme-schema` describes the format. `peri theme import FILE` turns an iTerm2 `.itermcolors` file or a kitty theme into one, light or dark by its background, and Settings then offers it.
 

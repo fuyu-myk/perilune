@@ -469,3 +469,14 @@ fn the_status_can_sit_between_the_design_and_the_character() {
         prompt.left
     );
 }
+
+#[test]
+fn a_directory_symbol_comes_before_the_path() {
+    let mut config = PromptConfig::default();
+    config.directory.symbol = "\u{f07c} ".into();
+    let prompt = draw(&input(80), &config, ColorMode::None);
+    assert!(
+        info_line(&prompt).starts_with("\u{f07c} ~/Coding/perilune main"),
+        "{prompt:?}"
+    );
+}

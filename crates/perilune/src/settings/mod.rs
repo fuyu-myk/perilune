@@ -42,6 +42,7 @@ pub enum Field {
     CopyOnSelect,
     TabSuggestion,
     PromptLayout,
+    PromptBlocks,
     PromptTransient,
     PromptFormat,
     PromptRightFormat,
@@ -52,6 +53,7 @@ pub enum Field {
     StatusSymbol,
     StatusSuccessSymbol,
     HomeSymbol,
+    DirectorySymbol,
     GitSymbol,
     DirectoryTruncate,
     TimeFormat,
@@ -97,6 +99,7 @@ impl Field {
             Field::CopyOnSelect => vec!["app", "copy_on_select"],
             Field::TabSuggestion => vec!["keys", "tab_accepts_suggestion"],
             Field::PromptLayout => vec!["prompt", "layout"],
+            Field::PromptBlocks => vec!["prompt", "blocks"],
             Field::PromptTransient => vec!["prompt", "transient"],
             Field::PromptFormat => vec!["prompt", "format"],
             Field::PromptRightFormat => vec!["prompt", "right_format"],
@@ -107,6 +110,7 @@ impl Field {
             Field::StatusSymbol => vec!["prompt", "status", "symbol"],
             Field::StatusSuccessSymbol => vec!["prompt", "status", "success_symbol"],
             Field::HomeSymbol => vec!["prompt", "directory", "home_symbol"],
+            Field::DirectorySymbol => vec!["prompt", "directory", "symbol"],
             Field::GitSymbol => vec!["prompt", "git", "symbol"],
             Field::DirectoryTruncate => vec!["prompt", "directory", "truncate"],
             Field::TimeFormat => vec!["prompt", "time", "format"],
@@ -279,6 +283,7 @@ fn current(config: &Config, field: Field) -> Value {
         Field::CopyOnSelect => Value::Bool(config.app.copy_on_select),
         Field::TabSuggestion => Value::Bool(config.keys.tab_accepts_suggestion),
         Field::PromptLayout => enum_text(&prompt.layout),
+        Field::PromptBlocks => enum_text(&prompt.blocks),
         Field::PromptTransient => Value::Bool(prompt.transient),
         Field::PromptFormat => Value::Text(prompt.format.clone()),
         Field::PromptRightFormat => Value::Text(prompt.right_format.clone()),
@@ -289,6 +294,7 @@ fn current(config: &Config, field: Field) -> Value {
         Field::StatusSymbol => Value::Text(prompt.status.symbol.clone()),
         Field::StatusSuccessSymbol => Value::Text(prompt.status.success_symbol.clone()),
         Field::HomeSymbol => Value::Text(prompt.directory.home_symbol.clone()),
+        Field::DirectorySymbol => Value::Text(prompt.directory.symbol.clone()),
         Field::GitSymbol => Value::Text(prompt.git.symbol.clone()),
         Field::DirectoryTruncate => Value::Number(prompt.directory.truncate as f64),
         Field::TimeFormat => Value::Text(prompt.time.format.clone()),
@@ -495,13 +501,7 @@ fn stored_form(
                         .colors
                         .get(role)
                         .unwrap_or_else(|| prompt::theme_role(roles, role));
-                    Value::Text(
-                        perilune_config::Style {
-                            color: Some(color),
-                            ..base
-                        }
-                        .to_string(),
-                    )
+                    Value::Text(prompt::colored(base, role, color).to_string())
                 }
                 Err(_) => Value::Text(typed),
             }
@@ -909,6 +909,10 @@ mod tests {
         assert_eq!(
             current(&Config::default(), Field::PromptLayout),
             Value::Text("two-line".into())
+        );
+        assert_eq!(
+            current(&Config::default(), Field::PromptBlocks),
+            Value::Text("off".into())
         );
         assert_eq!(
             current(&Config::default(), Field::Close),

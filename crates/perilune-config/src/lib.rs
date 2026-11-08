@@ -218,6 +218,15 @@ mod tests {
         let roles = config.prompt.colors.apply(&Roles::default());
         assert_eq!(roles.path.to_string(), "bold #89b4fa");
         assert_eq!(roles.time, Roles::default().time);
+        let blocks = Config::parse(
+            "[prompt]\nblocks = \"powerline\"\n[prompt.colors]\ngit_block = \"black on #ffeb3b\"\n",
+            Path::new("config.toml"),
+        )
+        .unwrap();
+        assert_eq!(blocks.prompt.blocks, PromptBlocks::Powerline);
+        assert_eq!(Config::default().prompt.blocks, PromptBlocks::Off);
+        let roles = blocks.prompt.colors.apply(&Roles::default());
+        assert_eq!(roles.git_block.to_string(), "black on #ffeb3b");
         let unknown = Config::parse(
             "[prompt.colors]\nnope = \"red\"\n",
             Path::new("config.toml"),
