@@ -181,6 +181,8 @@ pub fn boot() -> (App, Task<Message>) {
         config,
     };
     app.load_layout();
+    #[cfg(debug_assertions)]
+    crate::drive::listen();
     let open = app.open_window();
     (
         app,

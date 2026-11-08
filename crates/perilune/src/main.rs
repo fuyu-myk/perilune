@@ -9,6 +9,8 @@ mod chrome;
 mod colors;
 mod dialog;
 mod dividers;
+#[cfg(debug_assertions)]
+mod drive;
 mod events;
 mod files;
 mod glass;

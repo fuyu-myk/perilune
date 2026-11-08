@@ -194,6 +194,19 @@ impl App {
                 self.notice = Some(format!("Kept the previous settings: {err}").into())
             }
             AppEvent::Menu(id) => return self.on_menu(&id),
+            #[cfg(debug_assertions)]
+            AppEvent::Drive(crate::drive::Step::Action(action)) => {
+                return self.on_menu(action.id());
+            }
+            #[cfg(debug_assertions)]
+            AppEvent::Drive(crate::drive::Step::Page(page)) => {
+                return self.on_settings(crate::settings::SettingsMessage::Page(page));
+            }
+            #[cfg(debug_assertions)]
+            AppEvent::Drive(crate::drive::Step::Scroll(y)) => {
+                let offset = iced::widget::operation::RelativeOffset { x: 0.0, y };
+                return iced::widget::operation::snap_to(crate::settings::PAGE_ID, offset);
+            }
             AppEvent::FilesChanged(paths) => return self.files_changed(&paths),
         }
         Task::none()

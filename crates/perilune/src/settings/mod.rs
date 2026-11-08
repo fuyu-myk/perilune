@@ -359,6 +359,8 @@ const INTEGER_FIELDS: &[Field] = &[
     Field::FetchGap,
     Field::SubagentMinutes,
 ];
+/// The scrollable that holds a page's sections.
+pub const PAGE_ID: &str = "perilune-settings-page";
 /// A solid background would hide the glass entirely, so turning glass on lowers it.
 const GLASS_OPACITY: f64 = 0.75;
 const SIDEBAR_WIDTH: f32 = 180.0;
@@ -494,7 +496,7 @@ pub fn window_view<'a>(app: &'a App, state: &'a SettingsState) -> Element<'a, Me
     if let Some(error) = &state.error {
         content = content.push(text(error).size(12).style(text::danger));
     }
-    content = content.push(crate::chrome::quiet_scroll(body).height(Fill));
+    content = content.push(crate::chrome::quiet_scroll(body).id(PAGE_ID).height(Fill));
     let background = to_iced(app.palette.background);
     row![
         sidebar(app, state),

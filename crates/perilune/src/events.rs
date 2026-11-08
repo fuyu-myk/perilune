@@ -60,6 +60,9 @@ pub enum AppEvent {
     Tui(PaneId),
     ConfigChanged(Result<Box<Config>, String>),
     Menu(String),
+    /// A step from the FIFO that drives debug builds.
+    #[cfg(debug_assertions)]
+    Drive(crate::drive::Step),
     /// Folders a files sidebar watches, or their entries, changed on disk.
     FilesChanged(Vec<std::path::PathBuf>),
 }
@@ -84,6 +87,8 @@ impl fmt::Debug for AppEvent {
             Self::ConfigChanged(result) => write!(f, "ConfigChanged(ok: {})", result.is_ok()),
             Self::FilesChanged(paths) => write!(f, "FilesChanged({})", paths.len()),
             Self::Menu(id) => write!(f, "Menu({id})"),
+            #[cfg(debug_assertions)]
+            Self::Drive(step) => write!(f, "Drive({step:?})"),
         }
     }
 }
