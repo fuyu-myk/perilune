@@ -22,6 +22,28 @@ else
     return
 end
 
+# The app can be moved, replaced or deleted while its shells run. Without peri the shell
+# goes on as plain fish. It says so before the next prompt, where nothing paints over
+# it, and again for each command you type that needs peri.
+function __perilune_present
+    test -x "$__perilune_peri"; and return 0
+    contains -- --say $argv; and __perilune_say_gone
+    return 1
+end
+
+function __perilune_say_gone
+    printf "perilune: %s is gone, so Perilune's prompt, checks and history are off in this shell\n" $__perilune_peri >&2
+end
+
+function __perilune_notice_gone --on-event fish_prompt
+    if __perilune_present
+        set -e __perilune_said_gone
+    else if not set -q __perilune_said_gone
+        set -g __perilune_said_gone 1
+        __perilune_say_gone
+    end
+end
+
 # Settings derived from config.toml: fixed variable names and validated key chords only.
 command $__perilune_peri init fish | source
 
@@ -60,6 +82,10 @@ function fish_prompt
     set -q CMD_DURATION; and set duration $CMD_DURATION
     set -l final
     contains -- --final-rendering $argv; and set final --final
+    if not __perilune_present
+        printf '%s ❯ ' (prompt_pwd)
+        return
+    end
     command $__perilune_peri prompt --status $last_status --pipestatus "$last_pipestatus" \
         --duration $duration --jobs (count (jobs -p)) --columns $COLUMNS \
         --appearance (__perilune_appearance) $final
@@ -70,6 +96,7 @@ function fish_right_prompt
     set -l last_status $status
     set -l last_pipestatus $pipestatus
     contains -- --final-rendering $argv; and return
+    __perilune_present; or return
     set -l duration 0
     set -q CMD_DURATION; and set duration $CMD_DURATION
     command $__perilune_peri prompt --right --status $last_status --pipestatus "$last_pipestatus" \
@@ -82,6 +109,7 @@ end
 
 # Slow prompt segments are computed in the background, then the prompt repaints.
 function __perilune_refresh_prompt --on-event fish_prompt
+    __perilune_present; or return
     command $__perilune_peri prompt --refresh --notify $fish_pid &>/dev/null &
     disown 2>/dev/null
 end
@@ -109,16 +137,19 @@ end
 
 # Frecent directories for `z` and Alt-C.
 function __perilune_track_directory --on-variable PWD
+    __perilune_present; or return
     command $__perilune_peri dir add -- $PWD &>/dev/null &
     disown 2>/dev/null
 end
 
 function z --description 'Jump to a frecent directory'
+    __perilune_present --say; or return 1
     set -l target (command $__perilune_peri z $argv)
     and cd -- $target
 end
 
 function __perilune_files_widget
+    __perilune_present; or return
     set -l token (commandline -t)
     set -l choice (command $__perilune_peri pick files --query "$token")
     and commandline -t -- (string escape -- $choice)
@@ -126,12 +157,14 @@ function __perilune_files_widget
 end
 
 function __perilune_dirs_widget
+    __perilune_present; or return
     set -l choice (command $__perilune_peri pick dirs)
     and cd -- $choice
     commandline -f repaint
 end
 
 function __perilune_history_widget
+    __perilune_present; or return
     set -l choice (command $__perilune_peri pick history --query (commandline | string collect))
     and commandline -r -- $choice
     commandline -f repaint
@@ -146,6 +179,7 @@ set -g __perilune_risky '(rm|mv|cp|chmod|chown|dd|mkfs|newfs|diskutil|find|trunc
 function __perilune_execute
     set -l line (commandline | string collect)
     if test "$__perilune_safety" != 1
+        or not __perilune_present
         or not commandline --is-valid >/dev/null 2>&1
         or not string match -rq -- $__perilune_risky (string replace -ra -- '[\\\\"\']' '' $line)
         commandline -f execute
@@ -171,6 +205,7 @@ function __perilune_execute
 end
 
 function trash --description 'Move files to the system trash'
+    __perilune_present --say; or return 1
     command $__perilune_peri trash $argv
 end
 
@@ -182,9 +217,11 @@ end
 # The files sidebar asks for a cd with Ctrl-Alt-Shift-F12, which no keyboard sends by
 # accident. The folder waits in a private file; the typed line is left as it was.
 function __perilune_cd
-    set -l dir (command $__perilune_peri files take-cd $fish_pid 2>/dev/null)
-    and test -n "$dir"
-    and cd -- $dir
+    if __perilune_present
+        set -l dir (command $__perilune_peri files take-cd $fish_pid 2>/dev/null)
+        and test -n "$dir"
+        and cd -- $dir
+    end
     commandline -f repaint
 end
 
@@ -203,16 +240,19 @@ function __perilune_tab
     end
 end
 
-# History: secret-looking commands never reach fish's history or Perilune's store.
+# History: secret-looking commands never reach fish's history or Perilune's store, so
+# without peri to tell them apart nothing is kept.
 function fish_should_add_to_history
     string match -q -- ' *' $argv[1]; and return 1
     test "$__perilune_history" = 1; or return 0
+    __perilune_present; or return 1
     printf '%s' $argv[1] | command $__perilune_peri history check
 end
 
 function __perilune_record_history --on-event fish_postexec
     set -l last_status $status
     test "$__perilune_history" = 1; or return
+    __perilune_present; or return
     string match -q -- ' *' $argv[1]; and return
     test -n (string trim -- $argv[1]); or return
     set -l duration 0
@@ -224,7 +264,7 @@ end
 # event, tested without starting a process. Hooks run in the background, so a slow
 # plugin never holds up the prompt.
 function __perilune_wants_hook
-    set -q __perilune_hooks; and test -e $__perilune_hooks/$argv[1]
+    __perilune_present; and set -q __perilune_hooks; and test -e $__perilune_hooks/$argv[1]
 end
 
 function __perilune_hook_preexec --on-event fish_preexec
@@ -256,34 +296,41 @@ function __perilune_hook_chdir --on-variable PWD
 end
 
 function forget-last --description 'Remove the previous command from history'
+    __perilune_present --say; or return 1
     command $__perilune_peri history forget-last
 end
 
 # Project settings from a trusted .perilune.toml, undone when you leave the directory.
 set -g __perilune_env_keys
 function __perilune_apply_env --on-variable PWD
+    __perilune_present; or return
     command $__perilune_peri env --shell fish --applied $__perilune_env_keys | source
 end
 __perilune_apply_env
 
 function trust --description 'Trust project settings and repositories'
+    __perilune_present --say; or return 1
     command $__perilune_peri trust $argv
     and __perilune_apply_env
 end
 
 function fish_command_not_found
     __fish_default_command_not_found_handler $argv
+    __perilune_present; or return
     command $__perilune_peri suggest -- $argv[1] (functions --all --names) 2>/dev/null
 end
 
 function session --description 'Manage Perilune sessions' --wraps peri
+    __perilune_present --say; or return 1
     command $__perilune_peri $argv
 end
 
 function last-output --description 'Print the output of the last command'
+    __perilune_present --say; or return 1
     command $__perilune_peri last-output
 end
 
 function with-secret --description 'Run a command with a keychain secret in its environment'
+    __perilune_present --say; or return 1
     command $__perilune_peri with-secret $argv
 end

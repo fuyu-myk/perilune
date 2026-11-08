@@ -75,6 +75,8 @@ Fish and zsh sessions load Perilune's plugin automatically, without touching you
 | `last-output` | Print the previous command's output |
 | `session ...` | Any `peri` command, for example `session list` |
 
+If Perilune.app is moved or deleted while sessions run, fish says so once and goes on as plain fish, keeping nothing in history, until `peri` is back where it was.
+
 A trusted `.perilune.toml` can set environment variables for its directory; they are restored when you leave:
 
 ```toml
