@@ -7,6 +7,7 @@ mod fetch_labels;
 mod pages;
 mod prompt;
 mod prompt_format;
+mod prompt_preview;
 mod themes;
 mod write;
 
