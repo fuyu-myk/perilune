@@ -24,6 +24,11 @@ jobs:
       - name: Install fish
         run: |
           if [ "$RUNNER_OS" = macOS ]; then brew install fish; else sudo apt-add-repository -y ppa:fish-shell/release-4 && sudo apt-get update && sudo apt-get install -y fish; fi
+      - name: Install a Nerd Font for the icon fallback test
+        if: runner.os == 'macOS'
+        run: |
+          brew install --cask font-jetbrains-mono-nerd-font
+          echo PERILUNE_REQUIRE_NERD_FONT=1 >> "$GITHUB_ENV"
       - name: Install Linux build dependencies
         if: runner.os == 'Linux'
         run: sudo apt-get install -y libxkbcommon-dev libwayland-dev

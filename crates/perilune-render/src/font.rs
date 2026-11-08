@@ -655,7 +655,14 @@ mod tests {
     #[test]
     fn icons_the_font_lacks_come_from_a_nerd_font_when_one_is_installed() {
         let rasterizer = configured();
+        // CI installs one and sets this, so there the test cannot pass by skipping.
+        let required = std::env::var_os("PERILUNE_REQUIRE_NERD_FONT").is_some_and(|v| v == "1");
         let Some(icons) = rasterizer.icons.clone() else {
+            assert!(
+                !required,
+                "PERILUNE_REQUIRE_NERD_FONT is set but none is installed"
+            );
+            eprintln!("skipping: no Nerd Font installed");
             return;
         };
         let (spec, scale) = rasterizer.spec.clone().expect("configured");
