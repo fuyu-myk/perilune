@@ -277,3 +277,5 @@ cargo run -p perilune-render --example render_png -- grid.png
 ```
 
 The fish integration tests drive a real fish through a session and need `cargo build -p perilune-cli` first so `peri` sits next to the host binary.
+
+On macOS, `scripts/smoke-macos.sh` runs a debug app in a throwaway sandbox and drives it through splits, tabs, both sidebars, a full-screen program and the settings window, failing if the app quits or sessions don't come and go with their panes. It saves a screenshot of each step in `target/smoke`, and the terminal running it needs Screen Recording permission. Debug builds take these steps from the FIFO named by `PERILUNE_DRIVE`, one per line: an action id from the key bindings such as `split-right`, `page prompt`, or `scroll 0.5`.
