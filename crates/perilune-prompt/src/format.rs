@@ -21,7 +21,7 @@ pub enum SegmentKind {
     Toolchain(Toolchain),
 }
 
-const SEGMENTS: [(&str, SegmentKind); 16] = [
+const SEGMENTS: [(&str, SegmentKind); 21] = [
     ("host", SegmentKind::Host),
     ("directory", SegmentKind::Directory),
     ("git", SegmentKind::Git),
@@ -38,6 +38,11 @@ const SEGMENTS: [(&str, SegmentKind); 16] = [
     ("rust", SegmentKind::Toolchain(Toolchain::Rust)),
     ("python", SegmentKind::Toolchain(Toolchain::Python)),
     ("go", SegmentKind::Toolchain(Toolchain::Go)),
+    ("java", SegmentKind::Toolchain(Toolchain::Java)),
+    ("ruby", SegmentKind::Toolchain(Toolchain::Ruby)),
+    ("php", SegmentKind::Toolchain(Toolchain::Php)),
+    ("deno", SegmentKind::Toolchain(Toolchain::Deno)),
+    ("bun", SegmentKind::Toolchain(Toolchain::Bun)),
 ];
 
 impl SegmentKind {
@@ -75,7 +80,7 @@ pub enum FormatItem {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum FormatError {
     #[error(
-        "unknown segment `${name}`; use user, hostname, host, directory, git, trust, status, duration, time, jobs, character, dotnet, node, rust, python, go or $plugin.name"
+        "unknown segment `${name}`; use user, hostname, host, directory, git, trust, status, duration, time, jobs, character, dotnet, node, rust, python, go, java, ruby, php, deno, bun or $plugin.name"
     )]
     UnknownSegment { name: String },
     #[error(

@@ -54,6 +54,24 @@ fn the_nearest_project_files_up_to_the_repository_win() {
 }
 
 #[test]
+fn java_ruby_php_deno_and_bun_projects_are_found_by_their_files() {
+    for (file, tool) in [
+        ("pom.xml", Toolchain::Java),
+        ("build.gradle.kts", Toolchain::Java),
+        ("Gemfile", Toolchain::Ruby),
+        ("app.gemspec", Toolchain::Ruby),
+        ("composer.json", Toolchain::Php),
+        ("deno.json", Toolchain::Deno),
+        ("bun.lock", Toolchain::Bun),
+    ] {
+        let project = tempfile::tempdir().unwrap();
+        touch(project.path().join(file));
+        let root = project.path();
+        assert_eq!(detect(root, root), [(tool, root.to_path_buf())], "{file}");
+    }
+}
+
+#[test]
 fn versions_are_read_from_what_each_tool_prints() {
     let cases = [
         (Toolchain::Dotnet, "8.0.100\n", Some("8.0.100")),
@@ -69,6 +87,32 @@ fn versions_are_read_from_what_each_tool_prints() {
             "go version go1.22.0 darwin/arm64\n",
             Some("1.22.0"),
         ),
+        (
+            Toolchain::Java,
+            "openjdk 21.0.2 2024-01-16\nOpenJDK Runtime Environment\n",
+            Some("21.0.2"),
+        ),
+        (
+            Toolchain::Ruby,
+            "ruby 3.3.0 (2023-12-25 revision 5124f9ac75) [arm64-darwin23]\n",
+            Some("3.3.0"),
+        ),
+        (
+            Toolchain::Ruby,
+            "ruby 2.6.10p210 (2022-04-12 revision 67958)\n",
+            Some("2.6.10"),
+        ),
+        (
+            Toolchain::Php,
+            "PHP 8.3.1 (cli) (built: Dec 20 2023 12:00:00) (NTS)\n",
+            Some("8.3.1"),
+        ),
+        (
+            Toolchain::Deno,
+            "deno 2.1.4 (stable, release, aarch64-apple-darwin)\nv8 13.0\n",
+            Some("2.1.4"),
+        ),
+        (Toolchain::Bun, "1.1.38\n", Some("1.1.38")),
         (Toolchain::Node, "\x1b[31mv1.0\n", None),
         (Toolchain::Dotnet, "", None),
         (Toolchain::Dotnet, &"9".repeat(40), None),

@@ -98,6 +98,11 @@ fn toolchain(
         Toolchain::Rust => roles.rust,
         Toolchain::Python => roles.python,
         Toolchain::Go => roles.go,
+        Toolchain::Java => roles.java,
+        Toolchain::Ruby => roles.ruby,
+        Toolchain::Php => roles.php,
+        Toolchain::Deno => roles.deno,
+        Toolchain::Bun => roles.bun,
     };
     vec![StyledText::new(
         format!("{symbol}{}", strip(version)),

@@ -144,6 +144,11 @@ fn block_role(kind: Option<SegmentKind>, roles: &Roles) -> Style {
             Toolchain::Rust => roles.rust_block,
             Toolchain::Python => roles.python_block,
             Toolchain::Go => roles.go_block,
+            Toolchain::Java => roles.java_block,
+            Toolchain::Ruby => roles.ruby_block,
+            Toolchain::Php => roles.php_block,
+            Toolchain::Deno => roles.deno_block,
+            Toolchain::Bun => roles.bun_block,
         },
         Some(SegmentKind::Character) | None => roles.plugin_block,
     }

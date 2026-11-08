@@ -30,6 +30,11 @@ const SEGMENTS: &[(&str, &str)] = &[
     ("rust", "Rust version (trusted repositories)"),
     ("python", "Python version (trusted repositories)"),
     ("go", "Go version (trusted repositories)"),
+    ("java", "Java version (trusted repositories)"),
+    ("ruby", "Ruby version (trusted repositories)"),
+    ("php", "PHP version (trusted repositories)"),
+    ("deno", "Deno version (trusted repositories)"),
+    ("bun", "Bun version (trusted repositories)"),
 ];
 
 const TOOLCHAIN_SYMBOLS: &[(Toolchain, &str)] = &[
@@ -38,6 +43,11 @@ const TOOLCHAIN_SYMBOLS: &[(Toolchain, &str)] = &[
     (Toolchain::Rust, "Before the Rust version"),
     (Toolchain::Python, "Before the Python version"),
     (Toolchain::Go, "Before the Go version"),
+    (Toolchain::Java, "Before the Java version"),
+    (Toolchain::Ruby, "Before the Ruby version"),
+    (Toolchain::Php, "Before the PHP version"),
+    (Toolchain::Deno, "Before the Deno version"),
+    (Toolchain::Bun, "Before the Bun version"),
 ];
 
 const COLOR_ROLES: &[(&str, &str)] = &[
@@ -60,6 +70,11 @@ const COLOR_ROLES: &[(&str, &str)] = &[
     ("rust", "Rust version"),
     ("python", "Python version"),
     ("go", "Go version"),
+    ("java", "Java version"),
+    ("ruby", "Ruby version"),
+    ("php", "PHP version"),
+    ("deno", "Deno version"),
+    ("bun", "Bun version"),
 ];
 
 /// Colours for blocks; each `_block` role picks a background.
@@ -79,6 +94,11 @@ const BLOCK_ROLES: &[(&str, &str)] = &[
     ("rust_block", "Rust version"),
     ("python_block", "Python version"),
     ("go_block", "Go version"),
+    ("java_block", "Java version"),
+    ("ruby_block", "Ruby version"),
+    ("php_block", "PHP version"),
+    ("deno_block", "Deno version"),
+    ("bun_block", "Bun version"),
 ];
 
 const PREVIEW_COLUMNS: u16 = 60;
@@ -441,6 +461,11 @@ pub(super) fn sample_input() -> PromptInput {
         (Toolchain::Rust, "1.90.0"),
         (Toolchain::Python, "3.12.1"),
         (Toolchain::Go, "1.22.0"),
+        (Toolchain::Java, "21.0.2"),
+        (Toolchain::Ruby, "3.3.0"),
+        (Toolchain::Php, "8.3.1"),
+        (Toolchain::Deno, "2.1.4"),
+        (Toolchain::Bun, "1.1.38"),
     ]
     .map(|(tool, version)| (tool, version.to_owned()))
     .into();

@@ -143,7 +143,7 @@ git_force_push = "warn"
 "cmd-e" = "split-right"
 ```
 
-Prompt formats name segments with `$`: `$user`, `$hostname`, `$host` (user@host, over SSH by default), `$directory`, `$git`, `$trust`, `$status`, `$jobs`, `$duration`, `$time`, `$character`, and the toolchain versions `$dotnet`, `$node`, `$rust`, `$python` and `$go`. Text in between is shown as written; `[text](style)` colours it, and `$$` is a dollar sign. Each line of `format` is a line of the prompt. Without `$character` the prompt character gets a line of its own; place it to end a line with it:
+Prompt formats name segments with `$`: `$user`, `$hostname`, `$host` (user@host, over SSH by default), `$directory`, `$git`, `$trust`, `$status`, `$jobs`, `$duration`, `$time`, `$character`, and the toolchain versions `$dotnet`, `$node`, `$rust`, `$python`, `$go`, `$java`, `$ruby`, `$php`, `$deno` and `$bun`. Text in between is shown as written; `[text](style)` colours it, and `$$` is a dollar sign. Each line of `format` is a line of the prompt. Without `$character` the prompt character gets a line of its own; place it to end a line with it:
 
 ```toml
 [prompt]
@@ -186,7 +186,7 @@ git_block = "black on #ffeb3b"
 
 A block takes its segment's colour unless its `_block` style names one after `on`; text on it is the theme's background unless the style or `block_text` sets one. Text written between segments ends a run of blocks. Any style takes `on` a colour for a background, `[text](style)` included.
 
-A toolchain segment shows the version a project uses when the nearest folder up to the repository's root holds its files: a `global.json`, `.csproj` or `.sln` for .NET, `package.json` for Node, `Cargo.toml` for Rust, `pyproject.toml` or `requirements.txt` for Python and `go.mod` for Go. Asking for a version runs a program the project can steer, through a toolchain file or a version manager, so it only happens in repositories you trust, as with git counts, and in the background; versions are kept for two minutes. Each has a symbol, by default its name:
+A toolchain segment shows the version a project uses when the nearest folder up to the repository's root holds its files: a `global.json`, `.csproj` or `.sln` for .NET, `package.json` for Node, `Cargo.toml` for Rust, `pyproject.toml` or `requirements.txt` for Python, `go.mod` for Go, `pom.xml` or `build.gradle` for Java, a `Gemfile` for Ruby, `composer.json` for PHP, `deno.json` for Deno and `bun.lock` for Bun. Asking for a version runs a program the project can steer, through a toolchain file or a version manager, so it only happens in repositories you trust, as with git counts, and in the background; versions are kept for two minutes. Each has a symbol, by default its name:
 
 ```toml
 [prompt]

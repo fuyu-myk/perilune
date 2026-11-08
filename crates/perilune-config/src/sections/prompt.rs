@@ -62,6 +62,11 @@ pub struct PromptConfig {
     pub rust: ToolchainSegment,
     pub python: ToolchainSegment,
     pub go: ToolchainSegment,
+    pub java: ToolchainSegment,
+    pub ruby: ToolchainSegment,
+    pub php: ToolchainSegment,
+    pub deno: ToolchainSegment,
+    pub bun: ToolchainSegment,
     /// Styles that replace the theme's for parts of the prompt, such as `path = "bold #89b4fa"`.
     pub colors: PromptColors,
 }
@@ -133,11 +138,21 @@ prompt_colors!(
     rust,
     python,
     go,
+    java,
+    ruby,
+    php,
+    deno,
+    bun,
     dotnet_block,
     node_block,
     rust_block,
     python_block,
     go_block,
+    java_block,
+    ruby_block,
+    php_block,
+    deno_block,
+    bun_block,
 );
 
 impl Default for PromptConfig {
@@ -166,6 +181,11 @@ impl Default for PromptConfig {
             rust: ToolchainSegment::named("rust "),
             python: ToolchainSegment::named("py "),
             go: ToolchainSegment::named("go "),
+            java: ToolchainSegment::named("java "),
+            ruby: ToolchainSegment::named("ruby "),
+            php: ToolchainSegment::named("php "),
+            deno: ToolchainSegment::named("deno "),
+            bun: ToolchainSegment::named("bun "),
             colors: PromptColors::default(),
         }
     }
