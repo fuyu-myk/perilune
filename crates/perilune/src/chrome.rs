@@ -467,7 +467,10 @@ fn overlay_view<'a>(
             cancel: "Keep it",
             hint: "Return ends it · Esc keeps it",
         },
-        Overlay::Trash { paths } => {
+        Overlay::Trash {
+            paths,
+            outside_home,
+        } => {
             let mut names: Vec<String> = paths
                 .iter()
                 .take(PREVIEW_LINES)
@@ -483,14 +486,57 @@ fn overlay_view<'a>(
                 ),
                 many => format!("Move {} items to the trash?", many.len()),
             };
+            let (detail, hint) = if *outside_home {
+                (
+                    "Outside your home folder. You can put them back from the Trash in Finder.",
+                    "Click Move to Trash to move them · Esc keeps them",
+                )
+            } else {
+                (
+                    "You can put them back from the Trash in Finder.",
+                    "Return moves them · Esc keeps them",
+                )
+            };
             Dialog {
                 title,
-                detail: "You can put them back from the Trash in Finder.".to_owned(),
+                detail: detail.to_owned(),
                 preview: Some(names.join("\n")),
                 confirm: "Move to Trash",
                 tone: Tone::Danger,
                 cancel: "Keep",
-                hint: "Return moves them · Esc keeps them",
+                hint,
+            }
+        }
+        Overlay::Open { paths, programs } => {
+            let mut names: Vec<String> = programs
+                .iter()
+                .take(PREVIEW_LINES)
+                .map(|path| reveal_line(&path.display().to_string()))
+                .collect();
+            if programs.len() > PREVIEW_LINES {
+                names.push("…".to_owned());
+            }
+            let (title, detail) = match paths.as_slice() {
+                [one] => (
+                    format!(
+                        "Run {}?",
+                        reveal_line(&one.file_name().unwrap_or_default().to_string_lossy())
+                    ),
+                    "Opening it runs it as a program.",
+                ),
+                many => (
+                    format!("Open {} items?", many.len()),
+                    "These run as programs when opened.",
+                ),
+            };
+            Dialog {
+                title,
+                detail: detail.to_owned(),
+                preview: Some(names.join("\n")),
+                confirm: "Open",
+                tone: Tone::Accent,
+                cancel: "Don't Open",
+                hint: "Return opens · Esc doesn't",
             }
         }
         Overlay::Palette(state) => {

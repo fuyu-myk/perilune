@@ -4,6 +4,7 @@
 
 pub mod actions;
 pub mod git;
+pub mod guard;
 pub mod icons;
 mod input;
 pub mod search;
@@ -118,6 +119,10 @@ pub enum FilesMessage {
     Trashed(Result<usize, String>, Vec<PathBuf>),
     /// Whether a cd request was still waiting when the shell had had time to take it.
     CdUntaken(bool),
+    /// The paths chosen to trash, and what trashing them needs first.
+    TrashChecked(Option<(Vec<PathBuf>, guard::TrashCheck)>),
+    /// The paths chosen to open, and those of them that run as programs.
+    OpenChecked(Option<(Vec<PathBuf>, Vec<PathBuf>)>),
 }
 
 impl FilesPanel {

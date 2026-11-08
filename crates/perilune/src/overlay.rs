@@ -1,5 +1,6 @@
 //! Modal prompts drawn over a window: paste and clipboard confirmations, ending
-//! a busy session, the command palette and scrollback search.
+//! a busy session, the files sidebar's trash and open, the command palette and
+//! scrollback search.
 
 use iced::keyboard::Key;
 use iced::keyboard::key::Named;
@@ -32,7 +33,29 @@ pub enum Overlay {
     /// Files chosen in the sidebar, to move to the trash once confirmed.
     Trash {
         paths: Vec<std::path::PathBuf>,
+        outside_home: bool,
     },
+    /// Files chosen in the sidebar to open, some of which run as programs.
+    Open {
+        paths: Vec<std::path::PathBuf>,
+        programs: Vec<std::path::PathBuf>,
+    },
+}
+
+impl Overlay {
+    /// Whether Return confirms. Search takes Return itself; the clipboard and trashing
+    /// outside the home folder want a click.
+    pub fn enter_confirms(&self) -> bool {
+        !matches!(
+            self,
+            Overlay::Search(_)
+                | Overlay::Clipboard { .. }
+                | Overlay::Trash {
+                    outside_home: true,
+                    ..
+                }
+        )
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -69,7 +92,11 @@ impl App {
                 iced::clipboard::write(text)
             }
             Some(Overlay::ConfirmEnd { pane, .. }) => self.close_pane(pane, Closing::End),
-            Some(Overlay::Trash { paths }) => self.trash_paths(window, paths),
+            Some(Overlay::Trash { paths, .. }) => self.trash_paths(window, paths),
+            Some(Overlay::Open { paths, .. }) => {
+                self.open_paths(&paths, false);
+                Task::none()
+            }
             Some(Overlay::Palette(state)) => self.run_palette_choice(window, state),
             Some(other @ (Overlay::Search(_) | Overlay::Hints(_))) => {
                 self.overlays.insert(window, other);
@@ -93,10 +120,10 @@ impl App {
                 Task::none()
             }
             Key::Named(Named::Enter)
-                if !matches!(
-                    self.overlays.get(&window),
-                    Some(Overlay::Search(_) | Overlay::Clipboard { .. })
-                ) =>
+                if self
+                    .overlays
+                    .get(&window)
+                    .is_some_and(Overlay::enter_confirms) =>
             {
                 self.confirm_overlay(window)
             }
@@ -124,5 +151,32 @@ impl App {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::Overlay;
+
+    #[test]
+    fn return_does_not_trash_outside_the_home_folder() {
+        let paths = vec![PathBuf::from("/opt/thing")];
+        let inside = Overlay::Trash {
+            paths: paths.clone(),
+            outside_home: false,
+        };
+        let outside = Overlay::Trash {
+            paths: paths.clone(),
+            outside_home: true,
+        };
+        let open = Overlay::Open {
+            programs: paths.clone(),
+            paths,
+        };
+        assert!(inside.enter_confirms());
+        assert!(!outside.enter_confirms());
+        assert!(open.enter_confirms());
     }
 }

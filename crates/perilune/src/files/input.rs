@@ -187,6 +187,8 @@ impl App {
                 );
             }
             FilesMessage::CdUntaken(false) => {}
+            FilesMessage::TrashChecked(checked) => self.ask_to_trash(window, checked),
+            FilesMessage::OpenChecked(checked) => self.ask_to_open(window, checked),
         }
         Task::none()
     }

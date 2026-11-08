@@ -7,6 +7,7 @@ use std::time::Duration;
 use iced::{Point, Task, window};
 use perilune_safety::text::reveal_line;
 
+use super::guard::{self, TrashCheck};
 use super::tree::Kind;
 use super::{FilesMessage, FilesPanel, off_thread};
 use crate::app::{App, Message};
@@ -257,14 +258,16 @@ impl App {
                 }
                 self.save_layout();
             }
-            MenuOp::Open | MenuOp::Reveal => {
-                for path in &plain {
-                    if let Err(err) = open(path, op == MenuOp::Reveal) {
-                        let shown = reveal_line(&path.display().to_string());
-                        self.say(format!("Could not open {shown}: {err}"));
-                    }
-                }
+            MenuOp::Open => {
+                let check = off_thread(move || {
+                    let programs = guard::programs(&plain);
+                    (plain, programs)
+                });
+                return Task::perform(check, move |checked| {
+                    Message::Files(window, FilesMessage::OpenChecked(checked))
+                });
             }
+            MenuOp::Reveal => self.open_paths(&plain, true),
             MenuOp::CopyPath | MenuOp::CopyRelative => {
                 let root = self
                     .files_panel(window)
@@ -289,11 +292,68 @@ impl App {
                 }
             }
             MenuOp::Trash => {
-                self.overlays
-                    .insert(window, Overlay::Trash { paths: plain });
+                let home = std::env::var_os("HOME").map(PathBuf::from);
+                let check = off_thread(move || {
+                    let verdict = guard::check_trash(&plain, home.as_deref());
+                    (plain, verdict)
+                });
+                return Task::perform(check, move |checked| {
+                    Message::Files(window, FilesMessage::TrashChecked(checked))
+                });
             }
         }
         Task::none()
+    }
+
+    /// Asks before trashing what the checks allow, or says why not.
+    pub fn ask_to_trash(
+        &mut self,
+        window: window::Id,
+        checked: Option<(Vec<PathBuf>, TrashCheck)>,
+    ) {
+        match checked {
+            Some((paths, TrashCheck::Ask { outside_home })) => {
+                self.overlays.insert(
+                    window,
+                    Overlay::Trash {
+                        paths,
+                        outside_home,
+                    },
+                );
+            }
+            Some((_, TrashCheck::Refused(path))) => self.say(format!(
+                "Not moving {} to the trash: the sidebar leaves system folders and home \
+                 folders alone.",
+                reveal_line(&path.display().to_string())
+            )),
+            None => self.say("Could not check what would go to the trash."),
+        }
+    }
+
+    /// Opens the paths, asking first when some of them run as programs.
+    pub fn ask_to_open(
+        &mut self,
+        window: window::Id,
+        checked: Option<(Vec<PathBuf>, Vec<PathBuf>)>,
+    ) {
+        match checked {
+            Some((paths, programs)) if programs.is_empty() => self.open_paths(&paths, false),
+            Some((paths, programs)) => {
+                self.overlays
+                    .insert(window, Overlay::Open { paths, programs });
+            }
+            None => self.say("Could not check what opening would run."),
+        }
+    }
+
+    /// Opens each path with its app, or shows it in Finder.
+    pub fn open_paths(&mut self, paths: &[PathBuf], reveal: bool) {
+        for path in paths {
+            if let Err(err) = open(path, reveal) {
+                let shown = reveal_line(&path.display().to_string());
+                self.say(format!("Could not open {shown}: {err}"));
+            }
+        }
     }
 
     /// Copies the selected rows' paths, one per line; `None` when none is selected.
