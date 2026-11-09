@@ -30,6 +30,7 @@ perilune-fuzzy = { path = "crates/perilune-fuzzy" }
 perilune-prompt = { path = "crates/perilune-prompt" }
 perilune-plugin = { path = "crates/perilune-plugin" }
 perilune-fetch = { path = "crates/perilune-fetch" }
+perilune-bench = { path = "crates/perilune-bench" }
 
 anyhow = "1"
 thiserror = "2"

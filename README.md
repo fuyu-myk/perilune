@@ -38,6 +38,8 @@ cargo build --release
 
 This builds three binaries in `target/release`: `perilune` (the app), `peri` (the CLI) and `perilune-host` (started by the other two, never by hand). Keep them in the same directory. On macOS, `scripts/bundle-macos.sh` assembles `Perilune.app`. Pushing a `v*` tag builds a universal macOS app and Linux binaries and publishes them, with checksums, as a GitHub release.
 
+CI checks startup, typing, reattach, prompt and throughput speed against their targets on every push. To run the same with fish installed: `cargo build --release -p perilune-cli && cargo bench --bench '*'`.
+
 To run `peri` from any shell, symlink it into a directory on your PATH that you own; `/usr/local/bin` belongs to root on macOS.
 
 ```bash

@@ -3764,6 +3764,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "perilune-bench"
+version = "0.1.0"
+
+[[package]]
 name = "perilune-cli"
 version = "0.1.0"
 dependencies = [
@@ -3865,6 +3869,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "perilune-bench",
  "perilune-client",
  "perilune-config",
  "perilune-prompt",
@@ -3912,6 +3917,7 @@ name = "perilune-prompt"
 version = "0.1.0"
 dependencies = [
  "jiff",
+ "perilune-bench",
  "perilune-config",
  "perilune-safety",
  "rustix 1.1.6",
@@ -3967,6 +3973,7 @@ dependencies = [
  "alacritty_terminal",
  "base64",
  "memchr",
+ "perilune-bench",
  "png 0.18.1",
 ]
 

@@ -52,6 +52,24 @@ jobs:
       - run: cargo build --workspace
       - run: cargo test --workspace
 
+  speed:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable
+      - name: Install fish
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then brew install fish; else sudo apt-add-repository -y ppa:fish-shell/release-4 && sudo apt-get update && sudo apt-get install -y fish; fi
+      - run: cargo build --release -p perilune-cli
+      - name: Measure against the speed targets
+        run: cargo bench --bench '*' --no-fail-fast
+
   fuzz:
     runs-on: ubuntu-24.04
     steps:

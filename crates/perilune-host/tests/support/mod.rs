@@ -39,11 +39,15 @@ pub struct VirtualTerminal {
     incoming: mpsc::Receiver<HostMessage>,
     paths: Paths,
     id: SessionId,
+    detached: bool,
 }
 
 /// Sessions outlive their clients by design, so a failing test must end its own.
 impl Drop for VirtualTerminal {
     fn drop(&mut self) {
+        if self.detached {
+            return;
+        }
         if let Ok(connection) = Connection::open(&self.paths, self.id) {
             connection.kill().ok();
         }
@@ -92,38 +96,62 @@ impl VirtualTerminal {
             incoming,
             paths: paths.clone(),
             id,
+            detached: false,
         }
     }
 
     pub fn pump(&mut self, timeout: Duration) {
-        let Ok(message) = self.incoming.recv_timeout(timeout) else {
-            return;
-        };
+        if let Ok(message) = self.incoming.recv_timeout(timeout) {
+            self.handle(message);
+        }
+    }
+
+    /// Feeds output until `quiet` passes without any, and says when the last of it came.
+    pub fn last_output_before(&mut self, quiet: Duration) -> Option<Instant> {
+        let deadline = Instant::now() + WAIT;
+        let mut last = None;
+        while let Ok(message) = self.incoming.recv_timeout(quiet) {
+            assert!(
+                Instant::now() < deadline,
+                "never went quiet; screen:\n{}",
+                self.text()
+            );
+            if self.handle(message) {
+                last = Some(Instant::now());
+            }
+        }
+        last
+    }
+
+    /// Feeds output to the screen and answers the queries in it; true when it was output.
+    fn handle(&mut self, message: HostMessage) -> bool {
         if std::env::var_os("PERILUNE_TEST_TRACE").is_some() {
             eprintln!("received {message:?}");
         }
-        if let HostMessage::Output(bytes) | HostMessage::Snapshot(bytes) = message {
-            self.screen.feed(&bytes, |_, _, _| {});
-            let events = std::mem::take(&mut *self.replies.0.lock().unwrap());
-            for event in events {
-                let reply = match event {
-                    Event::PtyWrite(text) => text,
-                    Event::TextAreaSizeRequest(format) => format(WindowSize {
-                        num_lines: ROWS,
-                        num_cols: COLUMNS,
-                        cell_width: CELL_WIDTH,
-                        cell_height: CELL_HEIGHT,
-                    }),
-                    Event::ColorRequest(_, format) => format(Rgb {
-                        r: 0x14,
-                        g: 0x15,
-                        b: 0x1f,
-                    }),
-                    _ => continue,
-                };
-                self.sender.input(reply.as_bytes()).unwrap();
-            }
+        let (HostMessage::Output(bytes) | HostMessage::Snapshot(bytes)) = message else {
+            return false;
+        };
+        self.screen.feed(&bytes, |_, _, _| {});
+        let events = std::mem::take(&mut *self.replies.0.lock().unwrap());
+        for event in events {
+            let reply = match event {
+                Event::PtyWrite(text) => text,
+                Event::TextAreaSizeRequest(format) => format(WindowSize {
+                    num_lines: ROWS,
+                    num_cols: COLUMNS,
+                    cell_width: CELL_WIDTH,
+                    cell_height: CELL_HEIGHT,
+                }),
+                Event::ColorRequest(_, format) => format(Rgb {
+                    r: 0x14,
+                    g: 0x15,
+                    b: 0x1f,
+                }),
+                _ => continue,
+            };
+            self.sender.input(reply.as_bytes()).unwrap();
         }
+        true
     }
 
     pub fn text(&self) -> String {
@@ -186,6 +214,12 @@ impl VirtualTerminal {
                 (id, shown)
             })
             .collect()
+    }
+
+    /// Detaches as closing a pane does, leaving the session running.
+    pub fn detach(mut self) {
+        self.sender.detach().unwrap();
+        self.detached = true;
     }
 
     pub fn send(&mut self, bytes: &[u8]) {

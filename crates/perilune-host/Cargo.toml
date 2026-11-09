@@ -27,3 +27,8 @@ workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+perilune-bench.workspace = true
+
+[[bench]]
+name = "sessions"
+harness = false
