@@ -7,7 +7,7 @@ use perilune_proto::SessionId;
 
 use crate::app::{App, Message};
 use crate::events::AppEvent;
-use crate::layout::{PaneSeed, SavedLayout, capture};
+use crate::layout::{PaneSeed, SavedLayout, SavedWindow, capture};
 use crate::overlay::Overlay;
 use crate::pane::{ClipboardPermission, PaneId, PaneState};
 use crate::workspace::WindowState;
@@ -29,6 +29,23 @@ impl App {
             return Task::none();
         }
         let saved = self.pending_restore.pop_front();
+        let live = self.live_at_launch.clone();
+        self.fill_window(window, saved, &live);
+        if self.pending_restore.is_empty() {
+            Task::none()
+        } else {
+            self.open_window()
+        }
+    }
+
+    /// Gives a new window the tabs it was saved with, or else a new session. Saved
+    /// sessions reattach when they are `attachable`, and start afresh otherwise.
+    pub fn fill_window(
+        &mut self,
+        window: window::Id,
+        saved: Option<SavedWindow>,
+        attachable: &[SessionId],
+    ) {
         let mut tabs = Vec::new();
         let mut active = 0;
         if let Some(saved) = saved {
@@ -40,7 +57,7 @@ impl App {
                 state.files = Some(crate::files::FilesPanel::new(false));
             }
             for node in saved.tabs {
-                let mut start = |seed: PaneSeed| self.pane_from_seed(window, seed);
+                let mut start = |seed: PaneSeed| self.pane_from_seed(window, seed, attachable);
                 if let Some(tab) = node.into_tab(&mut start) {
                     tabs.push(tab);
                 }
@@ -54,15 +71,15 @@ impl App {
             state.tabs = tabs;
             state.active = active.min(state.tabs.len() - 1);
         }
-        if self.pending_restore.is_empty() {
-            Task::none()
-        } else {
-            self.open_window()
-        }
     }
 
-    fn pane_from_seed(&mut self, window: window::Id, seed: PaneSeed) -> PaneId {
-        match seed.session.filter(|id| self.live_at_launch.contains(id)) {
+    fn pane_from_seed(
+        &mut self,
+        window: window::Id,
+        seed: PaneSeed,
+        attachable: &[SessionId],
+    ) -> PaneId {
+        match seed.session.filter(|id| attachable.contains(id)) {
             Some(session) => self.attach_pane(window, session),
             None => self.new_session_pane(window, seed.cwd),
         }
@@ -73,7 +90,10 @@ impl App {
         let live = live_sessions(&self.paths).unwrap_or_default();
         self.live_at_launch = live.iter().map(|info| info.id).collect();
         if let Some(layout) = SavedLayout::load(&self.paths.layout_file()) {
-            let restored: Vec<SessionId> = layout.sessions().collect();
+            // The quick terminal's sessions wait for it, unless it is off.
+            let restored: Vec<SessionId> = layout
+                .sessions(self.config.quick_terminal.enabled)
+                .collect();
             let others = live
                 .iter()
                 .filter(|info| !info.attached && !restored.contains(&info.id))
@@ -88,26 +108,42 @@ impl App {
                 });
             }
             self.pending_restore = layout.windows.into();
+            self.pending_quick = layout.quick;
+        }
+    }
+
+    /// What a pane needs to come back after a relaunch.
+    pub fn pane_seed(&self, id: PaneId) -> PaneSeed {
+        let pane = self.panes.get(&id);
+        PaneSeed {
+            session: pane.and_then(|pane| pane.session_id()),
+            cwd: pane.and_then(|pane| pane.cwd.clone()),
         }
     }
 
     pub fn save_layout(&self) {
-        let seed = |id: PaneId| {
-            let pane = self.panes.get(&id);
-            PaneSeed {
-                session: pane.and_then(|pane| pane.session_id()),
-                cwd: pane.and_then(|pane| pane.cwd.clone()),
-            }
+        let seed = |id: PaneId| self.pane_seed(id);
+        let filled = |id: &window::Id| {
+            self.windows
+                .get(id)
+                .filter(|window| !window.tabs.is_empty())
         };
         let windows = self
-            .windows
-            .values()
-            .filter(|window| !window.tabs.is_empty())
+            .regular_windows()
+            .filter_map(|id| filled(&id))
             .map(|window| capture(window, &seed))
             .collect();
+        // Kept as it was until the quick terminal first opens.
+        let quick = self
+            .quick
+            .window()
+            .and_then(|id| filled(&id))
+            .map(|window| capture(window, &seed))
+            .or_else(|| self.pending_quick.clone());
         let layout = SavedLayout {
             version: 1,
             windows,
+            quick,
         };
         if let Err(err) = self
             .paths
@@ -203,6 +239,7 @@ impl App {
                 self.notice = Some(format!("Kept the previous settings: {err}").into())
             }
             AppEvent::Menu(id) => return self.on_menu(&id),
+            AppEvent::Shortcut(id) => return self.on_shortcut(id),
             #[cfg(debug_assertions)]
             AppEvent::Drive(crate::drive::Step::Action(action)) => {
                 return self.on_menu(action.id());
@@ -280,14 +317,17 @@ impl App {
         {
             return self.close_settings();
         }
+        // A hidden quick terminal is out of sight, so it is no target.
         let target = self
             .last_focused
-            .filter(|window| self.windows.contains_key(window))
-            .or_else(|| self.windows.keys().next().copied());
-        match target {
-            Some(window) => self.perform(window, action),
-            None if action == perilune_config::AppAction::Settings => self.open_settings(),
-            None => Task::none(),
+            .filter(|window| self.windows.contains_key(window) && !self.quick.hidden(*window))
+            .or_else(|| self.regular_windows().next());
+        match (target, action) {
+            (Some(window), _) => self.perform(window, action),
+            (None, perilune_config::AppAction::Settings) => self.open_settings(),
+            (None, perilune_config::AppAction::NewWindow) => self.open_window(),
+            (None, perilune_config::AppAction::Quit) => self.quit(),
+            (None, _) => Task::none(),
         }
     }
 
@@ -318,6 +358,7 @@ impl App {
                 }
                 self.blink_on = true;
                 self.report_focus(window, focused);
+                return self.quick_focus(window, focused);
             }
             window::Event::Resized(size) => {
                 if let Some(state) = self.windows.get_mut(&window) {
@@ -487,9 +528,11 @@ impl App {
             }
         }
         self.overlays.remove(&window);
+        self.quick_closed(window);
         self.save_layout();
-        if self.windows.is_empty() {
-            return Task::batch([window::close(window), iced::exit()]);
+        if self.regular_windows().next().is_none() && !self.runs_without_windows() {
+            // Detaches the quick terminal too, keeping it for the next launch.
+            return Task::batch([window::close(window), self.quit()]);
         }
         window::close(window)
     }

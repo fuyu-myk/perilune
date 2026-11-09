@@ -80,6 +80,9 @@ pub enum Field {
     FetchColor(&'static str),
     FetchFields,
     FetchGap,
+    QuickTerminal,
+    QuickTerminalHotkey,
+    QuickTerminalHeight,
 }
 
 impl Field {
@@ -138,6 +141,9 @@ impl Field {
             Field::FetchColor(part) => vec!["fetch", "colors", part],
             Field::FetchFields => vec!["fetch", "fields"],
             Field::FetchGap => vec!["fetch", "gap"],
+            Field::QuickTerminal => vec!["quick_terminal", "enabled"],
+            Field::QuickTerminalHotkey => vec!["quick_terminal", "hotkey"],
+            Field::QuickTerminalHeight => vec!["quick_terminal", "height"],
         }
     }
 }
@@ -335,6 +341,9 @@ fn current(config: &Config, field: Field) -> Value {
                 .collect(),
         ),
         Field::FetchGap => Value::Number(f64::from(config.fetch.gap)),
+        Field::QuickTerminal => Value::Bool(config.quick_terminal.enabled),
+        Field::QuickTerminalHotkey => Value::Text(config.quick_terminal.hotkey.to_string()),
+        Field::QuickTerminalHeight => Value::Number(f64::from(config.quick_terminal.height)),
     }
 }
 
@@ -606,6 +615,27 @@ mod tests {
     }
 
     #[test]
+    fn the_quick_terminal_is_set_from_the_window_page() {
+        let (_dir, paths) = sandbox(None);
+        let on = write_setting(&paths, Field::QuickTerminal, &Value::Bool(true)).unwrap();
+        assert_eq!(current(&on, Field::QuickTerminal), Value::Bool(true));
+        let typed = Value::Text("cmd-shift-space".into());
+        let config = write_setting(&paths, Field::QuickTerminalHotkey, &typed).unwrap();
+        assert_eq!(current(&config, Field::QuickTerminalHotkey), typed);
+        let taller = write_setting(&paths, Field::QuickTerminalHeight, &Value::Number(0.55));
+        assert_eq!(taller.unwrap().quick_terminal.height, 0.55);
+        let bare = Value::Text("t".into());
+        let err = write_setting(&paths, Field::QuickTerminalHotkey, &bare).unwrap_err();
+        assert!(err.contains("ctrl, alt or cmd"), "{err}");
+        let text = std::fs::read_to_string(&paths.config_file).unwrap();
+        assert!(text.contains("[quick_terminal]"), "{text}");
+        assert!(
+            text.contains("hotkey = \"cmd-shift-space\""),
+            "the rejected shortcut left the file alone: {text}"
+        );
+    }
+
+    #[test]
     fn current_values_use_config_names() {
         assert_eq!(
             current(&Config::default(), Field::PromptLayout),
@@ -618,6 +648,10 @@ mod tests {
         assert_eq!(
             current(&Config::default(), Field::Close),
             Value::Text("detach".into())
+        );
+        assert_eq!(
+            current(&Config::default(), Field::QuickTerminalHotkey),
+            Value::Text("ctrl-`".into())
         );
     }
 }

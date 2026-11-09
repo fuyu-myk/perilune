@@ -67,6 +67,21 @@ Settings opens in its own window, with a page each for appearance, the window, t
 
 Images shown with the Kitty graphics protocol (including its Unicode placeholders) or iTerm2's inline images scroll with the text and come back when a session is reattached. Images are only ever read from the escape sequence itself, never from files a program names.
 
+## Quick terminal
+
+A global shortcut brings a terminal down from the top of the screen over whichever app is in front, and the same shortcut, or clicking anywhere else, puts it away again and hands the keyboard back. Turn it on under Settings, Window, or in `config.toml`:
+
+```toml
+[quick_terminal]
+enabled = true
+hotkey = "ctrl-`"           # works while any app is in front
+height = 0.4                # share of the screen's height, from 0.1 to 1
+```
+
+It holds tabs and splits like any window, and its sessions are ordinary ones: `peri list` shows them, they keep running when Perilune quits, and the shortcut reattaches them next time. While it is on, closing the last window on macOS leaves Perilune running so the shortcut keeps working; New Window in the menu bar opens another, and Cmd-Q quits. Turning it off closes it, and its sessions wait detached until it is back on.
+
+The shortcut names keys rather than the characters they type, so write `ctrl-shift-1` rather than `ctrl-!`, and it needs ctrl, alt or cmd unless it is F1 to F12. While set, it is taken from every other app. On Linux it needs X11, and drops down on the first screen.
+
 ## Shell integration
 
 Fish and zsh sessions load Perilune's plugin automatically, without touching your shell config. It adds the prompt, Ctrl-R history, Ctrl-T files and Alt-C directories pickers, `z` for frecent directories, destructive-command previews on Enter, history with secret filtering, typo suggestions and Tab to accept the grey suggestion (both fish; turn Tab off with `tab_accepts_suggestion = false` under `[keys]`) and these commands:

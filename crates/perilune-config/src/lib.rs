@@ -52,6 +52,7 @@ pub struct Config {
     pub plugins: PluginsConfig,
     pub fetch: FetchConfig,
     pub agents: AgentsConfig,
+    pub quick_terminal: QuickTerminalConfig,
 }
 
 impl Config {
@@ -121,6 +122,9 @@ impl Config {
         }
         // The art itself is checked by perilune-fetch, which depends on this crate.
         if let Err(message) = self.fetch.check() {
+            return problem(message);
+        }
+        if let Err(message) = self.quick_terminal.check() {
             return problem(message);
         }
         Ok(())
@@ -451,6 +455,7 @@ mod tests {
             "trust",
             "plugins",
             "fetch",
+            "quick_terminal",
         ] {
             assert!(schema.contains(&format!("\"{section}\"")), "{section}");
         }
@@ -519,6 +524,25 @@ mod tests {
             parse("[fetch]\ngap = 41\n").unwrap_err().message,
             "fetch.gap must be at most 40, got 41"
         );
+    }
+
+    #[test]
+    fn the_quick_terminal_is_set_in_its_own_section_and_checked() {
+        let config =
+            parse("[quick_terminal]\nenabled = true\nhotkey = \"cmd-shift-t\"\nheight = 0.5\n")
+                .unwrap();
+        assert!(config.quick_terminal.enabled);
+        assert_eq!(config.quick_terminal.hotkey.to_string(), "cmd-shift-t");
+        assert_eq!(config.quick_terminal.height, 0.5);
+        let bare = parse("[quick_terminal]\nhotkey = \"t\"\n").unwrap_err();
+        assert!(
+            bare.message.starts_with("quick_terminal.hotkey: "),
+            "{bare}"
+        );
+        let tall = parse("[quick_terminal]\nheight = 2\n").unwrap_err();
+        assert!(tall.message.starts_with("quick_terminal.height "), "{tall}");
+        assert!(parse("[quick_terminal]\nhotkey = \"hyper-x\"\n").is_err());
+        assert!(parse("[quick_terminal]\nwidth = 1\n").is_err());
     }
 
     #[test]

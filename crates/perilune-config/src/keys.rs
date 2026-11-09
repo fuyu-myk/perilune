@@ -92,6 +92,85 @@ impl FromStr for Chord {
     }
 }
 
+impl Chord {
+    /// The physical key this chord's key sits on, by its W3C `KeyboardEvent.code` name,
+    /// for global shortcuts, which see keys rather than the characters they type.
+    /// Characters typed with Shift, such as `+` or `!`, have none.
+    pub fn key_code(&self) -> Option<&'static str> {
+        let mut chars = self.key.chars();
+        if let (Some(single), None) = (chars.next(), chars.next()) {
+            return character_code(single);
+        }
+        Some(match self.key.as_str() {
+            "enter" => "Enter",
+            "tab" => "Tab",
+            "space" => "Space",
+            "backspace" => "Backspace",
+            "delete" => "Delete",
+            "escape" => "Escape",
+            "up" => "ArrowUp",
+            "down" => "ArrowDown",
+            "left" => "ArrowLeft",
+            "right" => "ArrowRight",
+            "home" => "Home",
+            "end" => "End",
+            "pageup" => "PageUp",
+            "pagedown" => "PageDown",
+            "insert" => "Insert",
+            "minus" => "Minus",
+            "f1" => "F1",
+            "f2" => "F2",
+            "f3" => "F3",
+            "f4" => "F4",
+            "f5" => "F5",
+            "f6" => "F6",
+            "f7" => "F7",
+            "f8" => "F8",
+            "f9" => "F9",
+            "f10" => "F10",
+            "f11" => "F11",
+            "f12" => "F12",
+            _ => return None,
+        })
+    }
+
+    /// F1 to F12, which global shortcuts may use without a modifier.
+    pub fn is_function_key(&self) -> bool {
+        self.key
+            .strip_prefix('f')
+            .and_then(|number| number.parse::<u8>().ok())
+            .is_some_and(|number| (1..=12).contains(&number))
+    }
+}
+
+/// Keys as a US layout prints them, which global shortcuts name by position.
+fn character_code(key: char) -> Option<&'static str> {
+    const LETTERS: [&str; 26] = [
+        "KeyA", "KeyB", "KeyC", "KeyD", "KeyE", "KeyF", "KeyG", "KeyH", "KeyI", "KeyJ", "KeyK",
+        "KeyL", "KeyM", "KeyN", "KeyO", "KeyP", "KeyQ", "KeyR", "KeyS", "KeyT", "KeyU", "KeyV",
+        "KeyW", "KeyX", "KeyY", "KeyZ",
+    ];
+    const DIGITS: [&str; 10] = [
+        "Digit0", "Digit1", "Digit2", "Digit3", "Digit4", "Digit5", "Digit6", "Digit7", "Digit8",
+        "Digit9",
+    ];
+    Some(match key {
+        'a'..='z' => LETTERS[usize::from(key as u8 - b'a')],
+        '0'..='9' => DIGITS[usize::from(key as u8 - b'0')],
+        '`' => "Backquote",
+        '=' => "Equal",
+        '[' => "BracketLeft",
+        ']' => "BracketRight",
+        '\\' => "Backslash",
+        ';' => "Semicolon",
+        '\'' => "Quote",
+        ',' => "Comma",
+        '.' => "Period",
+        '/' => "Slash",
+        _ => return None,
+    })
+}
+
 impl fmt::Display for Chord {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let Modifiers {
@@ -368,6 +447,22 @@ mod tests {
         assert!(!merged.contains_key(&"cmd-t".parse().unwrap()));
         assert_eq!(merged[&"cmd-e".parse().unwrap()], AppAction::SplitRight);
         assert_eq!(merged[&"cmd-d".parse().unwrap()], AppAction::SplitRight);
+    }
+
+    #[test]
+    fn chords_name_the_physical_key_global_shortcuts_need() {
+        let code = |text: &str| text.parse::<Chord>().unwrap().key_code();
+        assert_eq!(code("ctrl-`"), Some("Backquote"));
+        assert_eq!(code("cmd-shift-t"), Some("KeyT"));
+        assert_eq!(code("alt-7"), Some("Digit7"));
+        assert_eq!(code("cmd--"), Some("Minus"));
+        assert_eq!(code("ctrl-]"), Some("BracketRight"));
+        assert_eq!(code("ctrl-space"), Some("Space"));
+        assert_eq!(code("f12"), Some("F12"));
+        assert_eq!(code("cmd-pagedown"), Some("PageDown"));
+        for typed_with_shift in ["ctrl-!", "cmd-plus", "alt-~"] {
+            assert_eq!(code(typed_with_shift), None, "{typed_with_shift}");
+        }
     }
 
     #[test]
