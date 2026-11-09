@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use perilune_client::claude;
 use perilune_config::AgentsConfig;
 use perilune_prompt::Head;
 use perilune_proto::AgentRun;
@@ -100,6 +101,9 @@ impl Session {
         self.agents.ticking = false;
         let at = now();
         let mut changed = self.check_foreground(at, true);
+        self.agents
+            .tracker
+            .conversation(|program, pid| conversation_of(claude::home().as_deref(), program, pid));
         let Self { agents, screen, .. } = self;
         let (settled, finished) = agents.tracker.tick(at, || screen.visible_lines());
         changed |= settled;
@@ -172,6 +176,7 @@ impl Session {
             ended_unix: finished.ended_unix,
             exit_code: finished.exit_code,
             last_lines: finished.last_lines,
+            conversation: finished.conversation,
         };
         let keep = Duration::from_secs(u64::from(self.agents.config.history_hours) * 3600);
         let recorded = self
@@ -225,10 +230,39 @@ impl Session {
     }
 }
 
+/// The conversation a running Claude Code process is in, from the session file it keeps.
+fn conversation_of(home: Option<&Path>, program: &str, pid: i32) -> Option<String> {
+    if program != claude::PROGRAM {
+        return None;
+    }
+    claude::session_of(home?, pid, 0).map(|session| session.id)
+}
+
 /// The branch, or the commit when detached, of the repository holding `cwd`.
 fn branch_of(cwd: &str) -> Option<String> {
     let repo = perilune_prompt::find_repo(Path::new(cwd))?;
     match perilune_prompt::read_head(&repo.git_dir).ok()? {
         Head::Branch(name) | Head::Unborn(name) | Head::Detached(name) => Some(name),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_claude_code_is_asked_which_conversation_it_is_in() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir(home.path().join("sessions")).unwrap();
+        std::fs::write(
+            home.path().join("sessions/42.json"),
+            r#"{"pid":42,"sessionId":"abc-123"}"#,
+        )
+        .unwrap();
+        let asked = |program, pid| conversation_of(Some(home.path()), program, pid);
+        assert_eq!(asked("claude", 42).as_deref(), Some("abc-123"));
+        assert_eq!(asked("codex", 42), None);
+        assert_eq!(asked("claude", 7), None);
+        assert_eq!(conversation_of(None, "claude", 42), None);
     }
 }

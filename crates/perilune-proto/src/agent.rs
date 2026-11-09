@@ -48,4 +48,7 @@ pub struct AgentRun {
     pub exit_code: Option<i32>,
     /// The last lines on screen while the agent was at rest.
     pub last_lines: Vec<String>,
+    /// The Claude Code conversation it was last in. Hosts that predate it leave it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation: Option<String>,
 }

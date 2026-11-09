@@ -9,7 +9,7 @@ use perilune_proto::{AgentRun, AgentStatus};
 /// A subagent whose transcript changed this recently counts as working.
 const BUSY_SECS: u64 = 30;
 /// The only harness whose conversations are read, and resumed by id.
-const CLAUDE: &str = "claude";
+const CLAUDE: &str = claude::PROGRAM;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Conversation {
@@ -137,13 +137,18 @@ pub fn of_elsewhere(
     Conversation::at(session.id.clone(), cwd.as_deref(), home, known)
 }
 
-/// The conversation an ended Claude Code run last wrote, found by its folder and times.
+/// The conversation an ended Claude Code run was last in, as its host recorded it.
 pub fn of_finished(home: Option<&Path>, run: &AgentRun) -> Option<Conversation> {
     if run.program != CLAUDE {
         return None;
     }
+    let home = home?;
+    if let Some(id) = &run.conversation {
+        return Conversation::at(id.clone(), run.cwd.as_deref(), home, None);
+    }
+    // Older hosts leave only the folder and times, which another agent there may share.
     let (id, transcript) =
-        claude::ended_in(home?, run.cwd.as_deref()?, run.started_unix, run.ended_unix)?;
+        claude::ended_in(home, run.cwd.as_deref()?, run.started_unix, run.ended_unix)?;
     Some(Conversation {
         subagents: claude::subagents(&transcript),
         id,
@@ -157,7 +162,44 @@ pub fn resumable(program: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, UNIX_EPOCH};
+
     use super::*;
+    use crate::agents::{Entry, fixtures};
+
+    #[test]
+    fn an_ended_run_opens_the_conversation_its_host_saw() {
+        let home = tempfile::tempdir().unwrap();
+        let project = claude::project_dir(home.path(), "/work/perilune");
+        std::fs::create_dir_all(&project).unwrap();
+        // Both written while the run lasted, and another agent in the folder wrote last.
+        for (id, at) in [("mine", 30), ("theirs", 50)] {
+            let file = std::fs::File::create(project.join(format!("{id}.jsonl"))).unwrap();
+            file.set_modified(UNIX_EPOCH + Duration::from_secs(at))
+                .unwrap();
+        }
+        let found = |conversation: Option<&str>| {
+            let Entry::Finished(run) = fixtures::finished(CLAUDE) else {
+                unreachable!("the fixture is a finished run")
+            };
+            let run = AgentRun {
+                conversation: conversation.map(str::to_owned),
+                ..run
+            };
+            of_finished(Some(home.path()), &run).map(|found| found.id)
+        };
+        assert_eq!(found(Some("mine")).as_deref(), Some("mine"));
+        assert_eq!(
+            found(None).as_deref(),
+            Some("theirs"),
+            "older hosts leave only the folder and times to go by"
+        );
+        assert_eq!(
+            found(Some("deleted")),
+            None,
+            "a conversation that is gone is not guessed at"
+        );
+    }
 
     fn agent(id: &str, parent: Option<&str>, finished: bool, active_unix: u64) -> Subagent {
         Subagent {

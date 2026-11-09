@@ -15,6 +15,9 @@ use serde_json::Value;
 pub use subagents::{Subagent, subagents, subagents_after};
 pub use transcript::{Item, Output, ToolCall, Transcript};
 
+/// The program name Claude Code runs as.
+pub const PROGRAM: &str = "claude";
+
 /// A session file written within this long before its process started still belongs to it:
 /// the two clocks are read at different moments and rounded differently.
 const START_SLACK_SECS: u64 = 2;

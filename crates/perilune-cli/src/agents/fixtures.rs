@@ -53,6 +53,7 @@ pub fn finished(program: &str) -> Entry {
         ended_unix: 60,
         exit_code: Some(0),
         last_lines: Vec::new(),
+        conversation: None,
     })
 }
 

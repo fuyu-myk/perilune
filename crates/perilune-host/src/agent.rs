@@ -30,6 +30,7 @@ pub struct Finished {
     pub ended_unix: u64,
     pub exit_code: Option<i32>,
     pub last_lines: Vec<String>,
+    pub conversation: Option<String>,
 }
 
 #[derive(Debug)]
@@ -49,6 +50,7 @@ struct Running {
     last_lines: Vec<String>,
     /// When the agent left the foreground, while the exit code is awaited.
     left: Option<Instant>,
+    conversation: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -116,8 +118,20 @@ impl Tracker {
             message: None,
             last_lines: Vec::new(),
             left: None,
+            conversation: None,
         });
         true
+    }
+
+    /// Notes the conversation the agent is in, which `find` names from its program and
+    /// pid, so the history can name it once the agent has gone. The last one found is
+    /// kept, as the agent may move to another or remove its record as it exits.
+    pub fn conversation(&mut self, find: impl FnOnce(&str, i32) -> Option<String>) {
+        if let Some(running) = self.running.as_mut()
+            && let Some(id) = find(&running.program, running.group)
+        {
+            running.conversation = Some(id);
+        }
     }
 
     pub fn output(&mut self, at: At) -> bool {
@@ -224,6 +238,7 @@ impl Tracker {
             ended_unix: at.unix,
             exit_code,
             last_lines: running.last_lines,
+            conversation: running.conversation,
         })
     }
 }
@@ -370,5 +385,19 @@ mod tests {
         );
         assert!(tracker.title(Some("claude")));
         assert_eq!(tracker.status().unwrap().task, None);
+    }
+
+    #[test]
+    fn the_last_conversation_seen_goes_into_the_history() {
+        let (mut tracker, clock) = started();
+        tracker.conversation(|program, pid| {
+            assert_eq!((program, pid), ("claude", 42));
+            None
+        });
+        tracker.conversation(|_, _| Some("first".into()));
+        tracker.conversation(|_, _| Some("second".into()));
+        tracker.conversation(|_, _| None);
+        let finished = tracker.command_ended(Some(0), clock.at(3_000)).unwrap();
+        assert_eq!(finished.conversation.as_deref(), Some("second"));
     }
 }

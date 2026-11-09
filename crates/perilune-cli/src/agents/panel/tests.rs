@@ -19,6 +19,7 @@ fn run(ended_unix: u64) -> Entry {
         ended_unix,
         exit_code: Some(0),
         last_lines: Vec::new(),
+        conversation: None,
     })
 }
 

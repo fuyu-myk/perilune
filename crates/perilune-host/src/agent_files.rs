@@ -80,6 +80,7 @@ mod tests {
             ended_unix,
             exit_code: Some(0),
             last_lines: vec!["done".into()],
+            conversation: None,
         }
     }
 

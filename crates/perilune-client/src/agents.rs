@@ -353,6 +353,7 @@ mod history_tests {
             ended_unix,
             exit_code: Some(0),
             last_lines: Vec::new(),
+            conversation: None,
         };
         let lines: Vec<String> = [
             run(100, "old"),
