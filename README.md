@@ -318,7 +318,7 @@ cargo run -p perilune-render --example render_png -- grid.png
 
 The fish integration tests drive a real fish through a session and need `cargo build -p perilune-cli` first so `peri` sits next to the host binary.
 
-The code that reads untrusted bytes (program output, pastes and socket frames) has fuzz targets in `fuzz/`: `markers`, `graphics`, `frame` and `safety`. They need nightly Rust and [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz), and CI runs each for a minute. A crash leaves its input in `fuzz/artifacts/<target>/`, and `cargo +nightly fuzz run <target> <file>` replays it.
+The code that reads untrusted bytes (program output, pastes and socket frames) has fuzz targets in `fuzz/`: `markers`, `graphics`, `frame` and `safety`. They need nightly Rust and [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz). CI runs each for a minute on every push, and for half an hour every week, keeping the weekly corpus from run to run and opening an issue when an input fails a target. A crash leaves its input in `fuzz/artifacts/<target>/`, and `cargo +nightly fuzz run <target> <file>` replays it.
 
 ```bash
 cargo install cargo-fuzz

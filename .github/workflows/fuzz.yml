@@ -1,0 +1,104 @@
+name: Fuzz
+
+# Each target runs for half an hour every week, on top of CI's minute per push. The
+# corpus carries over between weekly runs, and an input that fails a target opens an
+# issue, or adds to the one already open for it.
+on:
+  schedule:
+    - cron: "0 6 * * 1" # Monday 06:00 UTC
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: Minutes per target, up to 60
+        type: number
+        default: 30
+  # A change to this file runs every target briefly, so the pull request shows it works.
+  pull_request:
+    paths: [.github/workflows/fuzz.yml]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fuzz-${{ github.ref }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  targets:
+    runs-on: ubuntu-24.04
+    outputs:
+      names: ${{ steps.list.outputs.names }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: list
+        run: echo "names=$(ls fuzz/fuzz_targets | sed -n 's/\.rs$//p' | jq -Rnc '[inputs]')" >> "$GITHUB_OUTPUT"
+
+  fuzz:
+    needs: targets
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(needs.targets.outputs.names) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      issues: write
+    env:
+      TARGET: ${{ matrix.target }}
+      MINUTES: ${{ github.event_name == 'pull_request' && 1 || inputs.minutes || 30 }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly
+      - run: cargo install cargo-fuzz --locked
+      - name: Restore the corpus from earlier runs
+        uses: actions/cache/restore@v6
+        with:
+          path: fuzz/corpus/${{ matrix.target }}
+          key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
+          restore-keys: fuzz-corpus-${{ matrix.target }}-
+      - name: Fuzz
+        id: fuzz
+        run: |
+          mkdir -p "fuzz/corpus/$TARGET"
+          cargo fuzz run "$TARGET" "fuzz/corpus/$TARGET" "fuzz/seeds/$TARGET" -- -max_total_time=$((MINUTES * 60)) -timeout=10
+      - name: Keep only the inputs that add coverage
+        run: cargo fuzz cmin "$TARGET" "fuzz/corpus/$TARGET"
+      - name: Save the corpus
+        if: always() && github.event_name != 'pull_request'
+        uses: actions/cache/save@v6
+        with:
+          path: fuzz/corpus/${{ matrix.target }}
+          key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
+      - if: failure() && steps.fuzz.outcome == 'failure'
+        uses: actions/upload-artifact@v7
+        with:
+          name: fuzz-${{ matrix.target }}
+          path: fuzz/artifacts/${{ matrix.target }}
+          if-no-files-found: ignore
+      - name: Report the failing input
+        if: failure() && steps.fuzz.outcome == 'failure' && github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          # A build failure leaves no input behind; the failed run already shows it.
+          if [ -z "$(ls -A "fuzz/artifacts/$TARGET" 2>/dev/null)" ]; then
+            echo "No failing input was saved, so no issue is filed."
+            exit 0
+          fi
+          title="Fuzz target $TARGET failed on an input"
+          body="The fuzz run failed on \`$TARGET\`: $RUN
+
+          The input is in that run's \`fuzz-$TARGET\` artifact. To replay it, run \`cargo +nightly fuzz run $TARGET <file>\`."
+          gh label create fuzz --color B60205 --description "Found by the weekly fuzz run" --force
+          open=$(gh issue list --label fuzz --state open --search "\"$title\" in:title" --json number --jq '.[0].number // empty')
+          if [ -n "$open" ]; then
+            gh issue comment "$open" --body "$body"
+          else
+            gh issue create --title "$title" --label fuzz --body "$body"
+          fi
