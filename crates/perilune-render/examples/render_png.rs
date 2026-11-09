@@ -1,19 +1,28 @@
 //! Renders a sample grid offscreen and writes it to a PNG, for checking the renderer by eye.
 //!
-//! cargo run -p perilune-render --example render_png -- out.png
+//! cargo run -p perilune-render --example render_png -- out.png [family]
+//!
+//! Without a family it uses the first installed font with ligatures, and Menlo otherwise.
 
 use std::sync::Arc;
 
 use iced::widget::shader::{Pipeline, Primitive, Viewport};
-use iced::{Point, Rectangle, Size, wgpu};
+use iced::{Font, Point, Rectangle, Size, wgpu};
 use perilune_render::{
     CellStyle, CursorFrame, CursorShape, FontSpec, FrameCell, FrameImage, GridFrame, GridPipeline,
-    ImageSpan, TerminalPrimitive, Underline,
+    ImageSpan, TerminalPrimitive, Underline, widget_font,
 };
 
 const SCALE: f32 = 2.0;
 const WIDTH: u32 = 1200;
-const HEIGHT: u32 = 360;
+const HEIGHT: u32 = 420;
+const LIGATURE_FONTS: [&str; 5] = [
+    "Fira Code",
+    "JetBrains Mono",
+    "JetBrainsMono Nerd Font",
+    "Cascadia Code",
+    "CaskaydiaCove Nerd Font Mono",
+];
 
 fn style(fg: [u8; 3]) -> CellStyle {
     CellStyle {
@@ -29,7 +38,11 @@ fn style(fg: [u8; 3]) -> CellStyle {
 }
 
 fn line(row: u16, text: &str, base: CellStyle, cells: &mut Vec<FrameCell>) {
-    let mut column = 0;
+    line_from(row, 0, text, base, cells);
+}
+
+fn line_from(row: u16, start: u16, text: &str, base: CellStyle, cells: &mut Vec<FrameCell>) {
+    let mut column = start;
     for ch in text.chars() {
         let wide = unicode_wide(ch);
         cells.push(FrameCell {
@@ -110,21 +123,33 @@ fn sample() -> GridFrame {
         combining: Some("\u{301}".into()),
         style: style([0xd6, 0xd9, 0xe8]),
     });
+    let code = style([0xa9, 0xb1, 0xd6]);
+    line(
+        8,
+        "x -> y => z != w <= v >= u == t === s |> r :: q",
+        code,
+        &mut cells,
+    );
+    // The cursor splits the arrow it sits in, and colours that differ do not join.
+    line(9, "cursor -> split", code, &mut cells);
+    line_from(9, 17, "!", style([0xf7, 0x76, 0x8e]), &mut cells);
+    line_from(9, 18, "= mixed", code, &mut cells);
     GridFrame {
         columns: 60,
-        rows: 8,
+        rows: 10,
         background: [0x14, 0x15, 0x1f],
         opacity: 1.0,
         padding: 8.0,
         cells,
         cursor: Some(CursorFrame {
-            row: 1,
-            column: 24,
+            row: 9,
+            column: 8,
             shape: CursorShape::Block,
             color: [0xf2, 0xd4, 0x8f],
             text_color: [0x14, 0x15, 0x1f],
             wide: false,
         }),
+        cursor_cell: None,
         images: vec![gradient_image()],
     }
 }
@@ -158,6 +183,15 @@ fn gradient_image() -> FrameImage {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let output = std::env::args().nth(1).unwrap_or_else(|| "grid.png".into());
+    let family = std::env::args()
+        .nth(2)
+        .or_else(|| {
+            LIGATURE_FONTS
+                .into_iter()
+                .find(|family| widget_font(family) != Font::MONOSPACE)
+                .map(str::to_owned)
+        })
+        .unwrap_or_else(|| "Menlo".into());
     let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
     let adapter =
         pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))?;
@@ -167,9 +201,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut pipeline = GridPipeline::new(&device, &queue, format);
 
     let font = FontSpec {
-        family: "Menlo".into(),
+        family: family.clone(),
         size: 14.0,
         line_height: 1.25,
+        ligatures: true,
     };
     let primitive = TerminalPrimitive {
         id: 1,
@@ -260,6 +295,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     encoder.set_color(png::ColorType::Rgba);
     encoder.set_depth(png::BitDepth::Eight);
     encoder.write_header()?.write_image_data(&pixels)?;
-    println!("wrote {output}");
+    println!("wrote {output} in {family}");
     Ok(())
 }

@@ -80,6 +80,21 @@ Settings opens in its own window, with a page each for appearance, the window, t
 
 Images shown with the Kitty graphics protocol (including its Unicode placeholders) or iTerm2's inline images scroll with the text and come back when a session is reattached. Images are only ever read from the escape sequence itself, never from files a program names.
 
+## Quick terminal
+
+A global shortcut brings a terminal down from the top of the screen over whichever app is in front, and the same shortcut, or clicking anywhere else, puts it away again and hands the keyboard back. Turn it on under Settings, Window, or in `config.toml`:
+
+```toml
+[quick_terminal]
+enabled = true
+hotkey = "ctrl-`"           # works while any app is in front
+height = 0.4                # share of the screen's height, from 0.1 to 1
+```
+
+It holds tabs and splits like any window, and its sessions are ordinary ones: `peri list` shows them, they keep running when Perilune quits, and the shortcut reattaches them next time. While it is on, closing the last window on macOS leaves Perilune running so the shortcut keeps working; New Window in the menu bar opens another, and Cmd-Q quits. Turning it off closes it, and its sessions wait detached until it is back on.
+
+The shortcut names keys rather than the characters they type, so write `ctrl-shift-1` rather than `ctrl-!`, and it needs ctrl, alt or cmd unless it is F1 to F12. While set, it is taken from every other app. On Linux it needs X11, and drops down on the first screen.
+
 ## Shell integration
 
 Fish and zsh sessions load Perilune's plugin automatically, without touching your shell config. It adds the prompt, Ctrl-R history, Ctrl-T files and Alt-C directories pickers, `z` for frecent directories, destructive-command previews on Enter, history with secret filtering, typo suggestions and Tab to accept the grey suggestion (both fish; turn Tab off with `tab_accepts_suggestion = false` under `[keys]`) and these commands:
@@ -129,6 +144,7 @@ Settings live in `~/.config/perilune/config.toml` (or `$XDG_CONFIG_HOME`, or `$P
 [app]
 font_family = "JetBrains Mono"
 font_size = 14
+ligatures = false           # true joins ->, != and => when the font has ligatures
 close = "detach"            # or "end"
 glass = false               # a blurred glass backdrop behind the window on macOS
 opacity = 1.0               # lower it to let the glass show through
@@ -155,6 +171,8 @@ git_force_push = "warn"
 [keys.app]
 "cmd-e" = "split-right"
 ```
+
+`ligatures` (also under Settings, Appearance) shapes runs of same-style text together, so a font such as Fira Code, JetBrains Mono or Cascadia Code draws `->` as an arrow across both cells. It is off by default. A ligature splits where the cursor sits and where colours or styles change, as when only part of it is selected.
 
 Prompt formats name segments with `$`: `$user`, `$hostname`, `$host` (user@host, over SSH by default), `$directory`, `$git`, `$trust`, `$status`, `$jobs`, `$duration`, `$time`, `$character`, and the toolchain versions `$dotnet`, `$node`, `$rust`, `$python`, `$go`, `$java`, `$ruby`, `$php`, `$deno` and `$bun`. Text in between is shown as written; `[text](style)` colours it, and `$$` is a dollar sign. Each line of `format` is a line of the prompt. Without `$character` the prompt character gets a line of its own; place it to end a line with it:
 
@@ -290,6 +308,14 @@ cargo run -p perilune-render --example render_png -- grid.png
 ```
 
 The fish integration tests drive a real fish through a session and need `cargo build -p perilune-cli` first so `peri` sits next to the host binary.
+
+The code that reads untrusted bytes (program output, pastes and socket frames) has fuzz targets in `fuzz/`: `markers`, `graphics`, `frame` and `safety`. They need nightly Rust and [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz), and CI runs each for a minute. A crash leaves its input in `fuzz/artifacts/<target>/`, and `cargo +nightly fuzz run <target> <file>` replays it.
+
+```bash
+cargo install cargo-fuzz
+mkdir -p fuzz/corpus/graphics
+cargo +nightly fuzz run graphics fuzz/corpus/graphics fuzz/seeds/graphics
+```
 
 On macOS, `scripts/smoke-macos.sh` runs a debug app in a throwaway sandbox and drives it through splits, tabs, both sidebars, a full-screen program and the settings window, failing if the app quits or sessions don't come and go with their panes. It saves a screenshot of each step in `target/smoke`, and the terminal running it needs Screen Recording permission. Debug builds take these steps from the FIFO named by `PERILUNE_DRIVE`, one per line: an action id from the key bindings such as `split-right`, `page prompt`, or `scroll 0.5`.
 

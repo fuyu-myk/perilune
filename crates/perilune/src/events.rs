@@ -64,6 +64,8 @@ pub enum AppEvent {
     Tui(PaneId),
     ConfigChanged(Result<Box<Config>, String>),
     Menu(String),
+    /// A global shortcut, by its id, was pressed.
+    Shortcut(u32),
     /// A step from the FIFO that drives debug builds.
     #[cfg(debug_assertions)]
     Drive(crate::drive::Step),
@@ -93,6 +95,7 @@ impl fmt::Debug for AppEvent {
             Self::ConfigChanged(result) => write!(f, "ConfigChanged(ok: {})", result.is_ok()),
             Self::FilesChanged(paths) => write!(f, "FilesChanged({})", paths.len()),
             Self::Menu(id) => write!(f, "Menu({id})"),
+            Self::Shortcut(id) => write!(f, "Shortcut({id})"),
             #[cfg(debug_assertions)]
             Self::Drive(step) => write!(f, "Drive({step:?})"),
         }

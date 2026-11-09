@@ -24,7 +24,7 @@ jobs:
       - name: Install fish
         run: |
           if [ "$RUNNER_OS" = macOS ]; then brew install fish; else sudo apt-add-repository -y ppa:fish-shell/release-4 && sudo apt-get update && sudo apt-get install -y fish; fi
-      - name: Install a Nerd Font for the icon fallback test
+      - name: Install a Nerd Font for the icon fallback and ligature tests
         if: runner.os == 'macOS'
         run: |
           # The font comes from GitHub's release downloads, which sometimes time out.
@@ -34,10 +34,12 @@ jobs:
             sleep 30
           done
           echo PERILUNE_REQUIRE_NERD_FONT=1 >> "$GITHUB_ENV"
-      - name: Install Linux build dependencies and zsh
+          echo PERILUNE_REQUIRE_LIGATURE_FONT=1 >> "$GITHUB_ENV"
+      - name: Install Linux build dependencies, zsh and a ligature font
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get install -y libxkbcommon-dev libwayland-dev zsh
+          sudo apt-get install -y libxkbcommon-dev libwayland-dev zsh fonts-firacode
+          echo PERILUNE_REQUIRE_LIGATURE_FONT=1 >> "$GITHUB_ENV"
           # Ubuntu's zshrc runs compinit, which stops to ask about the completion folders
           # the runner leaves group-writable.
           insecure=$(zsh -c 'autoload -U compaudit && compaudit' 2>/dev/null) || true
@@ -49,6 +51,27 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo build --workspace
       - run: cargo test --workspace
+
+  fuzz:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly
+      - run: cargo install cargo-fuzz --locked
+      - name: Fuzz each target for a minute
+        run: |
+          targets=$(cargo fuzz list)
+          for target in $targets; do
+            mkdir -p "fuzz/corpus/$target"
+            cargo fuzz run "$target" "fuzz/corpus/$target" "fuzz/seeds/$target" -- -max_total_time=60 -timeout=10
+          done
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-artifacts
+          path: fuzz/artifacts
 
   deny:
     runs-on: ubuntu-24.04

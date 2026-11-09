@@ -1,5 +1,6 @@
 //! AppKit calls the window toolkit does not expose: a translucent backdrop behind a
-//! window's content, the window's light or dark appearance, and its title bar height.
+//! window's content, the window's light or dark appearance, its title bar height, and
+//! what a drop-down window needs to appear over whatever app is in front.
 
 use raw_window_handle::{HandleError, HasWindowHandle};
 
@@ -35,6 +36,56 @@ pub fn titlebar_height(window: &impl HasWindowHandle) -> Result<f64, WindowError
     platform::titlebar_height(window)
 }
 
+/// A rectangle in points, measured from the top left of the display with the menu bar.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Area {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+impl Area {
+    /// Converts an AppKit frame, measured up from the bottom of the display with the
+    /// menu bar, which is `primary_height` points tall.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    fn from_appkit(x: f64, y: f64, width: f64, height: f64, primary_height: f64) -> Self {
+        Self {
+            x,
+            y: primary_height - y - height,
+            width,
+            height,
+        }
+    }
+}
+
+/// The part of the screen the user is working on that the menu bar and Dock leave free.
+pub fn work_area(window: &impl HasWindowHandle) -> Result<Area, WindowError> {
+    platform::work_area(window)
+}
+
+/// Lets the window show on whichever Space is active, over full-screen apps too, rather
+/// than switching back to the Space it opened on.
+pub fn follow_active_space(window: &impl HasWindowHandle) -> Result<(), WindowError> {
+    platform::follow_active_space(window)
+}
+
+/// An app that was in front, to give the keyboard back to later.
+#[derive(Debug, Clone)]
+pub struct ForegroundApp(platform::RunningApp);
+
+/// The app in front, unless it is this one.
+pub fn frontmost_other_app() -> Option<ForegroundApp> {
+    platform::frontmost_other_app().map(ForegroundApp)
+}
+
+impl ForegroundApp {
+    /// Brings the app forward again; false when it has quit meanwhile.
+    pub fn activate(&self) -> bool {
+        platform::activate(&self.0)
+    }
+}
+
 /// Pops `menu` up at the pointer over the window, returning once it closes. A choice
 /// arrives through muda's menu events like any other.
 #[cfg(target_os = "macos")]
@@ -53,12 +104,16 @@ mod platform {
     use objc2::{ClassType, MainThreadMarker};
     use objc2_app_kit::{
         NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
-        NSAutoresizingMaskOptions, NSView, NSVisualEffectBlendingMode, NSVisualEffectMaterial,
-        NSVisualEffectState, NSVisualEffectView, NSWindow, NSWindowOrderingMode,
+        NSApplicationActivationOptions, NSAutoresizingMaskOptions, NSRunningApplication, NSScreen,
+        NSView, NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState,
+        NSVisualEffectView, NSWindow, NSWindowCollectionBehavior, NSWindowOrderingMode,
+        NSWorkspace,
     };
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
-    use super::WindowError;
+    use super::{Area, WindowError};
+
+    pub type RunningApp = Retained<NSRunningApplication>;
 
     /// Below the Metal layer the window's content view renders into, which is a
     /// sibling of the layers of its subviews.
@@ -158,6 +213,47 @@ mod platform {
         })?
     }
 
+    /// The screen AppKit calls main is the one holding the window that has the keyboard,
+    /// in whichever app that is.
+    pub fn work_area(window: &impl HasWindowHandle) -> Result<Area, WindowError> {
+        with_view(window, |main, view| {
+            let primary = NSScreen::screens(main)
+                .firstObject()
+                .ok_or(WindowError::Unsupported)?;
+            let screen = NSScreen::mainScreen(main)
+                .or_else(|| window_of(view).ok()?.screen())
+                .unwrap_or_else(|| primary.clone());
+            let free = screen.visibleFrame();
+            Ok(Area::from_appkit(
+                free.origin.x,
+                free.origin.y,
+                free.size.width,
+                free.size.height,
+                primary.frame().size.height,
+            ))
+        })?
+    }
+
+    pub fn follow_active_space(window: &impl HasWindowHandle) -> Result<(), WindowError> {
+        with_view(window, |_, view| {
+            window_of(view)?.setCollectionBehavior(
+                NSWindowCollectionBehavior::MoveToActiveSpace
+                    | NSWindowCollectionBehavior::FullScreenAuxiliary,
+            );
+            Ok(())
+        })?
+    }
+
+    pub fn frontmost_other_app() -> Option<RunningApp> {
+        let front = NSWorkspace::sharedWorkspace().frontmostApplication()?;
+        let this = NSRunningApplication::currentApplication();
+        (front.processIdentifier() != this.processIdentifier()).then_some(front)
+    }
+
+    pub fn activate(app: &RunningApp) -> bool {
+        app.activateWithOptions(NSApplicationActivationOptions::empty())
+    }
+
     pub fn show_context_menu(
         window: &impl HasWindowHandle,
         menu: &dyn muda::ContextMenu,
@@ -175,7 +271,27 @@ mod platform {
 mod platform {
     use raw_window_handle::HasWindowHandle;
 
-    use super::WindowError;
+    use super::{Area, WindowError};
+
+    /// No app is ever found in front elsewhere, so none is held.
+    #[derive(Debug, Clone)]
+    pub enum RunningApp {}
+
+    pub fn work_area(_window: &impl HasWindowHandle) -> Result<Area, WindowError> {
+        Err(WindowError::Unsupported)
+    }
+
+    pub fn follow_active_space(_window: &impl HasWindowHandle) -> Result<(), WindowError> {
+        Ok(())
+    }
+
+    pub fn frontmost_other_app() -> Option<RunningApp> {
+        None
+    }
+
+    pub fn activate(app: &RunningApp) -> bool {
+        match *app {}
+    }
 
     pub fn set_glass(
         _window: &impl HasWindowHandle,
@@ -197,5 +313,28 @@ mod platform {
 
     pub fn titlebar_height(_window: &impl HasWindowHandle) -> Result<f64, WindowError> {
         Ok(0.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn appkit_frames_are_measured_from_the_top_instead() {
+        let menu_bar_display = Area::from_appkit(0.0, 80.0, 1512.0, 862.0, 982.0);
+        assert_eq!(
+            menu_bar_display,
+            Area {
+                x: 0.0,
+                y: 40.0,
+                width: 1512.0,
+                height: 862.0
+            },
+            "the menu bar keeps the top 40 points and the Dock the bottom 80"
+        );
+        let above = Area::from_appkit(-200.0, 982.0, 1920.0, 1055.0, 982.0);
+        assert_eq!(above.y, -1055.0, "a display above sits at negative y");
+        assert_eq!(above.x, -200.0);
     }
 }

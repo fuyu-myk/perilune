@@ -1,0 +1,3 @@
+echo 'a | b' "$(curl z)" > /dev/null; cat <<EOF
+x
+EOF

@@ -6,6 +6,7 @@ mod font;
 mod frame;
 mod icon_font;
 mod images;
+mod ligatures;
 mod pipeline;
 mod primitive;
 
