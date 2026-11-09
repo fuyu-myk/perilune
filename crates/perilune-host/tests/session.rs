@@ -8,7 +8,7 @@ use perilune_client::{
     live_sessions, prune_stale, spawn_host,
 };
 use perilune_config::Paths;
-use perilune_proto::{AttachRequest, HostMessage, SessionId, WinSize};
+use perilune_proto::{AgentStatus, AttachRequest, HostMessage, SessionId, WinSize};
 
 const WAIT: Duration = Duration::from_secs(10);
 
@@ -321,4 +321,26 @@ fn sockets_that_answer_badly_are_never_pruned() {
     );
     assert!(prune_stale(&sandbox.paths).unwrap().is_empty());
     assert!(socket.exists());
+}
+
+/// Output too soon after the last look at the foreground job is looked at again once the
+/// gap has passed, so an agent that prints as it starts and then waits is still found.
+#[test]
+fn an_agent_that_starts_and_goes_quiet_is_found() {
+    let sandbox = Sandbox::new();
+    let id = sandbox.spawn(&["/bin/bash", "--norc", "--noprofile"]);
+    let (sender, messages) = sandbox.attach(id);
+    sender.input(b"echo answer=$((6*7))\n").unwrap();
+    read_until(&messages, "answer=42");
+    // Named claude by its argv[0], as a copy of bash would be killed on macOS.
+    let agent = "(exec -a claude /bin/bash -c 'echo agent=$((6*7)); read -r line')\n";
+    sender.input(agent.as_bytes()).unwrap();
+    read_until(&messages, "agent=42");
+    let status = sandbox.paths.agent_status_path(id.as_str());
+    wait_until(|| {
+        std::fs::read(&status)
+            .ok()
+            .and_then(|json| serde_json::from_slice::<AgentStatus>(&json).ok())
+            .is_some_and(|status| status.program == "claude")
+    });
 }
