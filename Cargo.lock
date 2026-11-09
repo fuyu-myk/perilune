@@ -3731,7 +3731,7 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
 name = "perilune"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "global-hotkey",
@@ -3765,11 +3765,11 @@ dependencies = [
 
 [[package]]
 name = "perilune-bench"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "perilune-cli"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -3798,7 +3798,7 @@ dependencies = [
 
 [[package]]
 name = "perilune-client"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "perilune-config",
  "perilune-proto",
@@ -3810,7 +3810,7 @@ dependencies = [
 
 [[package]]
 name = "perilune-config"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "notify",
  "rustix 1.1.6",
@@ -3824,7 +3824,7 @@ dependencies = [
 
 [[package]]
 name = "perilune-fetch"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "perilune-config",
  "perilune-safety",
@@ -3838,7 +3838,7 @@ dependencies = [
 
 [[package]]
 name = "perilune-fuzzy"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "crossterm",
  "ignore",
@@ -3853,7 +3853,7 @@ dependencies = [
 
 [[package]]
 name = "perilune-history"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "perilune-config",
  "perilune-safety",
@@ -3865,7 +3865,7 @@ dependencies = [
 
 [[package]]
 name = "perilune-host"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -3885,7 +3885,7 @@ dependencies = [
 
 [[package]]
 name = "perilune-macos"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "muda",
  "objc2 0.6.5",
@@ -3898,7 +3898,7 @@ dependencies = [
 
 [[package]]
 name = "perilune-plugin"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "blake3",
  "perilune-config",
@@ -3914,7 +3914,7 @@ dependencies = [
 
 [[package]]
 name = "perilune-prompt"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "jiff",
  "perilune-bench",
@@ -3930,7 +3930,7 @@ dependencies = [
 
 [[package]]
 name = "perilune-proto"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "getrandom 0.4.3",
  "postcard",
@@ -3941,14 +3941,14 @@ dependencies = [
 
 [[package]]
 name = "perilune-pty"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "rustix 1.1.6",
 ]
 
 [[package]]
 name = "perilune-render"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bytemuck",
  "etagere",
@@ -3959,7 +3959,7 @@ dependencies = [
 
 [[package]]
 name = "perilune-safety"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "perilune-config",
  "tempfile",
@@ -3968,7 +3968,7 @@ dependencies = [
 
 [[package]]
 name = "perilune-term"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "alacritty_terminal",
  "base64",
@@ -3979,7 +3979,7 @@ dependencies = [
 
 [[package]]
 name = "perilune-trust"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "blake3",
  "perilune-config",
