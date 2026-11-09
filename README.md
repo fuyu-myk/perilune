@@ -123,7 +123,7 @@ The shells report events to plugins in the background, and only the events an in
 
 ## Configuration
 
-Settings live in `~/.config/perilune/config.toml` (or `$XDG_CONFIG_HOME`, or `$PERILUNE_CONFIG`). Every key is optional, unknown keys are errors that point at their line, and `peri config schema` prints a JSON Schema for editor completion. `peri config init` writes every setting at its default as a starting point, and `peri history import zsh` (or `fish`, `bash`) brings your old history along, minus anything that looks like a secret.
+Settings live in `~/.config/perilune/config.toml` (or `$XDG_CONFIG_HOME`, or `$PERILUNE_CONFIG`). Every key is optional, unknown keys are errors that point at their line, and `peri config schema` prints a JSON Schema for editor completion. Saving it reloads the app at once. Running fish shells pick up the safety, history and Tab settings at their next prompt, or for Tab at the next press; key bindings, and zsh's settings, reach shells started afterwards. `peri config init` writes every setting at its default as a starting point, and `peri history import zsh` (or `fish`, `bash`) brings your old history along, minus anything that looks like a secret.
 
 ```toml
 [app]
