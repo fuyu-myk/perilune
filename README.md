@@ -144,6 +144,7 @@ Settings live in `~/.config/perilune/config.toml` (or `$XDG_CONFIG_HOME`, or `$P
 [app]
 font_family = "JetBrains Mono"
 font_size = 14
+ligatures = false           # true joins ->, != and => when the font has ligatures
 close = "detach"            # or "end"
 glass = false               # a blurred glass backdrop behind the window on macOS
 opacity = 1.0               # lower it to let the glass show through
@@ -170,6 +171,8 @@ git_force_push = "warn"
 [keys.app]
 "cmd-e" = "split-right"
 ```
+
+`ligatures` (also under Settings, Appearance) shapes runs of same-style text together, so a font such as Fira Code, JetBrains Mono or Cascadia Code draws `->` as an arrow across both cells. It is off by default. A ligature splits where the cursor sits and where colours or styles change, as when only part of it is selected.
 
 Prompt formats name segments with `$`: `$user`, `$hostname`, `$host` (user@host, over SSH by default), `$directory`, `$git`, `$trust`, `$status`, `$jobs`, `$duration`, `$time`, `$character`, and the toolchain versions `$dotnet`, `$node`, `$rust`, `$python`, `$go`, `$java`, `$ruby`, `$php`, `$deno` and `$bun`. Text in between is shown as written; `[text](style)` colours it, and `$$` is a dollar sign. Each line of `format` is a line of the prompt. Without `$character` the prompt character gets a line of its own; place it to end a line with it:
 

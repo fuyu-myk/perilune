@@ -91,6 +91,7 @@ pub fn build_frame<L: EventListener>(
         opacity: options.opacity,
         padding: options.padding,
         cursor: cursor_frame(term, &content.cursor, offset, options, content.colors),
+        cursor_cell: cursor_cell(term, &content.cursor, offset),
         cells,
         images: spans.into_images(images),
     }
@@ -253,6 +254,19 @@ fn style_of(
     }
 }
 
+/// The cursor's cell on screen while the program shows it, blinking or not.
+fn cursor_cell<L>(
+    term: &Term<L>,
+    cursor: &perilune_term::alacritty_terminal::term::RenderableCursor,
+    offset: i32,
+) -> Option<(u16, u16)> {
+    let row = cursor.point.line.0 + offset;
+    if row < 0 || row >= term.screen_lines() as i32 || cursor.shape == TermCursorShape::Hidden {
+        return None;
+    }
+    Some((row as u16, cursor.point.column.0 as u16))
+}
+
 fn cursor_frame<L>(
     term: &Term<L>,
     cursor: &perilune_term::alacritty_terminal::term::RenderableCursor,
@@ -260,10 +274,7 @@ fn cursor_frame<L>(
     options: &FrameOptions<'_>,
     overrides: &perilune_term::alacritty_terminal::term::color::Colors,
 ) -> Option<CursorFrame> {
-    let row = cursor.point.line.0 + offset;
-    if row < 0 || row >= term.screen_lines() as i32 || cursor.shape == TermCursorShape::Hidden {
-        return None;
-    }
+    let (row, column) = cursor_cell(term, cursor, offset)?;
     if options.focused && !options.cursor_visible {
         return None;
     }
@@ -282,8 +293,8 @@ fn cursor_frame<L>(
         .map(|rgb| [rgb.r, rgb.g, rgb.b])
         .unwrap_or(options.palette.cursor);
     Some(CursorFrame {
-        row: row as u16,
-        column: cursor.point.column.0 as u16,
+        row,
+        column,
         shape,
         color,
         text_color: options.palette.cursor_text,
@@ -301,6 +312,10 @@ mod tests {
     use super::*;
 
     fn frame_for(bytes: &[u8]) -> GridFrame {
+        frame_blinking(bytes, true)
+    }
+
+    fn frame_blinking(bytes: &[u8], cursor_visible: bool) -> GridFrame {
         let mut screen = Screen::new(
             TermSize::new(10, 3),
             Config::default(),
@@ -311,7 +326,7 @@ mod tests {
         let options = FrameOptions {
             palette: &palette,
             focused: true,
-            cursor_visible: true,
+            cursor_visible,
             padding: 0.0,
             opacity: 1.0,
             search_matches: &[],
@@ -339,6 +354,14 @@ mod tests {
     #[test]
     fn hidden_cursor_is_not_drawn() {
         assert!(frame_for(b"\x1b[?25l").cursor.is_none());
+        assert_eq!(frame_for(b"\x1b[?25l").cursor_cell, None);
+    }
+
+    #[test]
+    fn the_cursor_cell_outlasts_a_blink() {
+        let off = frame_blinking(b"a->", false);
+        assert!(off.cursor.is_none());
+        assert_eq!(off.cursor_cell, Some((0, 3)), "ligatures stay split");
     }
 
     #[test]

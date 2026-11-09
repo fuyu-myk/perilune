@@ -26,6 +26,7 @@ pub fn appearance<'a>(controls: &Controls<'a>) -> Vec<Element<'a, Message>> {
                 ),
                 controls.number("Font size", Field::FontSize, 8.0..=32.0, 0.5),
                 controls.number("Line height", Field::LineHeight, 0.9..=2.0, 0.05),
+                controls.switch("Ligatures", Field::Ligatures),
             ],
         ),
         controls.section(

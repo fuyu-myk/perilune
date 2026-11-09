@@ -11,12 +11,18 @@ use iced::advanced::graphics::text::font_system;
 
 use crate::{builtin, icon_font};
 
+mod shaping;
+
+pub use shaping::{Shaped, ShapedKey};
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct FontSpec {
     pub family: String,
     /// Size in logical points.
     pub size: f32,
     pub line_height: f32,
+    /// Words of like cells are shaped together, so the font can join `->` or `!=`.
+    pub ligatures: bool,
 }
 
 /// Cell geometry in physical pixels, rounded so the grid lands on whole pixels.
@@ -166,6 +172,7 @@ pub struct Rasterizer {
     primary: HashSet<fontdb::ID>,
     /// The Nerd Font that private-use characters fall back to.
     icons: Option<String>,
+    words: shaping::Words,
 }
 
 impl Default for Rasterizer {
@@ -177,6 +184,7 @@ impl Default for Rasterizer {
             metrics: None,
             primary: HashSet::new(),
             icons: None,
+            words: shaping::Words::default(),
         }
     }
 }
@@ -206,6 +214,7 @@ impl Rasterizer {
             self.family = resolve_family(system, &spec.family);
             self.primary = primary_faces(system, spec, scale, self.family.as_deref());
             self.icons = icon_font::family(system.db());
+            self.words.clear();
         }
         self.metrics = Some(measure(system, spec, scale));
         self.spec = Some((spec.clone(), scale));
@@ -214,6 +223,10 @@ impl Rasterizer {
 
     pub fn metrics(&self) -> Option<CellMetrics> {
         self.metrics
+    }
+
+    pub fn ligatures(&self) -> bool {
+        self.spec.as_ref().is_some_and(|(spec, _)| spec.ligatures)
     }
 
     /// Rasterizes one cell, two columns wide when `wide`. Box drawing and block elements
@@ -553,6 +566,7 @@ mod tests {
             family: "Menlo".into(),
             size: 13.0,
             line_height: 1.2,
+            ligatures: false,
         }
     }
 
