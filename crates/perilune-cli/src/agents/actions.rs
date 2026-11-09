@@ -5,8 +5,8 @@
 use std::thread;
 use std::time::Duration;
 
-use perilune_client::Connection;
 use perilune_client::claude::Subagent;
+use perilune_client::{Connection, ResumeCommand};
 use perilune_config::Paths;
 use perilune_proto::SessionId;
 use perilune_safety::text::strip;
@@ -103,7 +103,7 @@ pub enum Op {
     /// A conversation resumed in a new session in `cwd`, by typing `command` there.
     Resume {
         cwd: String,
-        command: String,
+        command: ResumeCommand,
     },
     Open,
 }
@@ -471,13 +471,10 @@ fn signal(pid: i32, group: bool) -> rustix::io::Result<()> {
 /// A new session in `cwd` whose shell is given the harness's resume command, so the
 /// session stays once the agent exits. The command holds only a plain id, so needs no
 /// quoting.
-fn resume(paths: &Paths, cwd: &str, command: &str) -> anyhow::Result<SessionId> {
-    anyhow::ensure!(
-        !command.contains(['\r', '\n']),
-        "the resume command is not one line"
-    );
+fn resume(paths: &Paths, cwd: &str, command: &ResumeCommand) -> anyhow::Result<SessionId> {
     let session = crate::sessions::spawn_shell(paths, Some(cwd.into()))?;
-    Connection::open(paths, session)?.type_bytes(None, format!("{command}\r").as_bytes())?;
+    let typed = format!("{}\r", command.as_str());
+    Connection::open(paths, session)?.type_bytes(None, typed.as_bytes())?;
     Ok(session)
 }
 

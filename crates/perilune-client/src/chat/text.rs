@@ -66,10 +66,15 @@ pub(crate) fn cap(text: &str) -> String {
     format!("{}{CUT}", &text[..end])
 }
 
-/// Session and agent ids name files, so only plain ones are accepted.
+/// Session and agent ids name files and go into resume commands, so only plain ones are
+/// accepted: letters, digits, dashes and underscores, starting with a letter or digit so
+/// that one can never read as an option.
 pub(crate) fn is_plain_id(id: &str) -> bool {
-    !id.is_empty()
-        && id.len() <= MAX_ID_LEN
+    id.len() <= MAX_ID_LEN
+        && id
+            .bytes()
+            .next()
+            .is_some_and(|first| first.is_ascii_alphanumeric())
         && id
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')

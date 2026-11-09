@@ -43,12 +43,24 @@ impl Harness {
     }
 
     /// The shell command that resumes conversation `id`, typed in the folder it was in.
-    pub fn resume_command(self, id: &str) -> Option<String> {
-        match self {
+    pub fn resume_command(self, id: &str) -> Option<ResumeCommand> {
+        let command = match self {
             Self::Claude => is_plain_id(id).then(|| format!("{} --resume {id}", claude::PROGRAM)),
             Self::Codex => codex::resume_command(id),
             Self::Gemini => gemini::resume_command(id),
-        }
+        }?;
+        Some(ResumeCommand(command))
+    }
+}
+
+/// A command that resumes a conversation: a harness's program and a plain id, so it can
+/// be typed into a shell as it is. Only [`Harness::resume_command`] makes one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResumeCommand(String);
+
+impl ResumeCommand {
+    pub fn as_str(&self) -> &str {
+        &self.0
     }
 }
 
@@ -90,6 +102,7 @@ mod tests {
             .map(|harness| harness.resume_command(id))
             .into_iter()
             .flatten()
+            .map(|command| command.as_str().to_owned())
             .collect();
         assert_eq!(
             commands,
@@ -100,6 +113,20 @@ mod tests {
             ]
         );
         assert_eq!(Harness::Claude.resume_command("a b"), None);
+    }
+
+    #[test]
+    fn an_id_that_reads_as_an_option_never_resumes() {
+        for harness in [Harness::Claude, Harness::Codex, Harness::Gemini] {
+            for id in [
+                "--yolo",
+                "-x",
+                "--dangerously-bypass-approvals-and-sandbox",
+                "_x",
+            ] {
+                assert_eq!(harness.resume_command(id), None, "{harness:?} {id}");
+            }
+        }
     }
 
     #[test]

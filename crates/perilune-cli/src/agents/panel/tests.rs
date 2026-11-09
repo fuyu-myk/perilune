@@ -374,3 +374,26 @@ fn subagents_are_rows_of_their_own_that_point_at_them() {
         "subagents have no screen of their own"
     );
 }
+
+#[test]
+fn a_conversation_found_while_its_agent_is_shown_opens_in_the_pane() {
+    let homes = perilune_client::Homes::default();
+    let mut panel = Panel::new(section(vec![in_session(AgentState::Working)]), NOW);
+    panel.sync(&homes);
+    assert!(panel.detail.transcript.is_none(), "nothing written yet");
+    let Entry::Session(agent) = in_session(AgentState::Working) else {
+        unreachable!("the fixture is an agent in a session")
+    };
+    let found = Entry::Session(crate::agents::InSession {
+        conversation: Some(conversation(Vec::new())),
+        ..agent
+    });
+    panel.replace(section(vec![found]), NOW);
+    panel.sync(&homes);
+    let shown = panel
+        .detail
+        .transcript
+        .as_ref()
+        .map(|transcript| transcript.path());
+    assert_eq!(shown, Some(std::path::Path::new("/nowhere/cb5c-37.jsonl")));
+}

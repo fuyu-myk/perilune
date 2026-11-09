@@ -240,7 +240,9 @@ fn finished_conversations_resume_by_id_in_their_folder() {
         op,
         Op::Resume {
             cwd: "/work/perilune".into(),
-            command: "claude --resume cb5c-37".into(),
+            command: perilune_client::Harness::Claude
+                .resume_command("cb5c-37")
+                .expect("a plain id"),
         }
     );
 }
@@ -263,7 +265,9 @@ fn a_codex_conversation_resumes_with_codex() {
         op,
         Op::Resume {
             cwd: "/work/perilune".into(),
-            command: "codex resume cb5c-37".into(),
+            command: perilune_client::Harness::Codex
+                .resume_command("cb5c-37")
+                .expect("a plain id"),
         }
     );
 }

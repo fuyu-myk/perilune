@@ -250,11 +250,29 @@ impl Panel {
         if let Some((key, found)) = unknown {
             self.ended.insert(key, found);
         }
+        let transcript = self.transcript();
         if self.detail_for == self.chosen {
+            // The conversation can turn up, or move, while it is shown: Codex writes none
+            // until the first prompt.
+            let shown = self
+                .detail
+                .transcript
+                .as_ref()
+                .map(|shown| (shown.path(), shown.format()));
+            let wanted = transcript
+                .as_ref()
+                .map(|(path, format)| (path.as_path(), *format));
+            if shown == wanted {
+                return;
+            }
+            let tab = self.detail.tab;
+            self.detail = Detail::new(transcript, self.has_screen());
+            if self.tabs().contains(&tab) {
+                self.detail.tab = tab;
+            }
             return;
         }
         self.detail_for = self.chosen.clone();
-        let transcript = self.transcript();
         self.detail = Detail::new(transcript, self.has_screen());
     }
 

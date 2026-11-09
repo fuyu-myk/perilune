@@ -121,6 +121,10 @@ impl Transcript {
         &self.path
     }
 
+    pub fn format(&self) -> Format {
+        self.format
+    }
+
     pub fn items(&self) -> &[Item] {
         &self.items
     }

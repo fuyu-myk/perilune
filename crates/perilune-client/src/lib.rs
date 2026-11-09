@@ -25,7 +25,7 @@ pub use agents::{
     status_of, still_running,
 };
 pub use discovery::{SessionEntry, list_sessions, live_sessions, prune_stale};
-pub use harness::{Harness, Homes};
+pub use harness::{Harness, Homes, ResumeCommand};
 pub use spawn::{SpawnOptions, default_shell, sibling_binary, spawn_host};
 
 const QUERY_TIMEOUT: Duration = Duration::from_secs(3);
