@@ -14,14 +14,15 @@ use crate::dialog::{Dialog, Tone};
 use crate::overlay::Overlay;
 use crate::pane::{Pane, PaneId, PaneState};
 use crate::terminal_view::TerminalView;
-use crate::workspace::WindowState;
+use crate::workspace::{WindowState, input_targets};
 
 pub const TAB_BAR_HEIGHT: f32 = 32.0;
 const TAB_WIDTH: f32 = 190.0;
 const PREVIEW_LINES: usize = 8;
 const LINK_PREVIEW_CHARS: usize = 160;
-/// The theme's ANSI yellow, which marks the panes of a broadcasting tab.
-const BROADCAST_COLOR: usize = 3;
+/// The 256-colour orange that marks the panes of a broadcasting tab, the one the agents
+/// sidebar shows waiting agents in.
+const BROADCAST_COLOR: usize = 208;
 
 pub fn iced_theme(theme: &Theme) -> IcedTheme {
     let p = &theme.palette;
@@ -269,12 +270,9 @@ fn pane_body<'a>(
         (None, link) => link,
     };
     let badge = broadcast.then(|| broadcast_badge(app));
-    match (over, badge) {
-        (None, None) => view.into(),
-        (over, badge) => {
-            Stack::with_children([Some(view.into()), over, badge].into_iter().flatten()).into()
-        }
-    }
+    // Always a stack with the terminal first, so a banner or badge coming and going keeps
+    // the terminal's own state.
+    Stack::with_children([Some(view.into()), over, badge].into_iter().flatten()).into()
 }
 
 /// "Broadcasting" in the top right corner of each pane of a broadcasting tab.
@@ -446,21 +444,24 @@ fn overlay_view<'a>(
 ) -> Element<'a, Message> {
     let dialog = match overlay {
         Overlay::Paste {
+            pane,
             text: pasted,
             summary,
             ..
         } => {
             let lines = pasted.lines().count().max(1);
+            let panes = input_targets(app.windows.iter(), *pane).len();
             let preview: Vec<&str> = pasted.lines().take(PREVIEW_LINES).collect();
             let mut shown = reveal(&preview.join("\n"));
             if lines > PREVIEW_LINES {
                 shown.push_str("\n…");
             }
             Dialog {
-                title: if lines == 1 {
-                    "Paste this text?".to_owned()
-                } else {
-                    format!("Paste {lines} lines?")
+                title: match (lines, panes) {
+                    (1, 1) => "Paste this text?".to_owned(),
+                    (_, 1) => format!("Paste {lines} lines?"),
+                    (1, _) => format!("Paste this text into all {panes} panes?"),
+                    _ => format!("Paste {lines} lines into all {panes} panes?"),
                 },
                 detail: summary.clone(),
                 preview: Some(shown),
