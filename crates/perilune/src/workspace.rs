@@ -237,6 +237,15 @@ impl WindowState {
             .position(|tab| tab.handle_of(pane).is_some())
     }
 
+    /// The panes input meant for `pane` goes to: every pane of its tab while that tab
+    /// broadcasts, otherwise `pane` alone. Nothing broadcasts while a pane floats.
+    pub fn input_targets(&self, pane: PaneId) -> Vec<PaneId> {
+        self.locate(pane)
+            .and_then(|index| self.tabs.get(index))
+            .filter(|tab| tab.broadcast && self.floating.is_none())
+            .map_or_else(|| vec![pane], |tab| tab.panes().collect())
+    }
+
     pub fn add_tab(&mut self, pane: PaneId) {
         let at = (self.active + 1).min(self.tabs.len());
         self.tabs.insert(at, Tab::new(pane));
@@ -370,6 +379,17 @@ pub fn window_of<'a>(
         .into_iter()
         .find(|(_, state)| state.floating == Some(pane) || state.locate(pane).is_some())
         .map(|(id, _)| *id)
+}
+
+/// The panes input meant for `pane` goes to, in whichever window holds it.
+pub fn input_targets<'a>(
+    windows: impl Iterator<Item = (&'a window::Id, &'a WindowState)>,
+    pane: PaneId,
+) -> Vec<PaneId> {
+    windows
+        .into_iter()
+        .find(|(_, state)| state.locate(pane).is_some())
+        .map_or_else(|| vec![pane], |(_, state)| state.input_targets(pane))
 }
 
 #[cfg(test)]
@@ -525,6 +545,47 @@ mod tests {
         window.close_tab(0);
         assert_eq!(window.active, 0);
         assert_eq!(window.focused_pane(), Some(2));
+    }
+
+    fn sorted(mut panes: Vec<PaneId>) -> Vec<PaneId> {
+        panes.sort_unstable();
+        panes
+    }
+
+    #[test]
+    fn input_reaches_every_pane_of_a_broadcasting_tab_and_no_other() {
+        let mut window = WindowState::new();
+        window.add_tab(1);
+        window.tabs[0].split(axis_for_split_right(), 2).unwrap();
+        window.add_tab(3);
+        assert_eq!(window.input_targets(1), [1], "broadcast off");
+        window.select(0);
+        window.toggle_broadcast();
+        assert_eq!(sorted(window.input_targets(1)), [1, 2]);
+        assert_eq!(sorted(window.input_targets(2)), [1, 2]);
+        assert_eq!(window.input_targets(3), [3], "another tab");
+        window.floating = Some(9);
+        assert_eq!(window.input_targets(9), [9], "the floating pane");
+        assert_eq!(window.input_targets(1), [1], "behind the floating pane");
+    }
+
+    #[test]
+    fn input_finds_the_window_of_its_pane() {
+        let mut first = WindowState::new();
+        first.add_tab(1);
+        first.tabs[0].split(axis_for_split_down(), 2).unwrap();
+        first.toggle_broadcast();
+        let mut second = WindowState::new();
+        second.add_tab(3);
+        second.tabs[0].split(axis_for_split_down(), 4).unwrap();
+        let windows = [
+            (window::Id::unique(), first),
+            (window::Id::unique(), second),
+        ];
+        let all = || windows.iter().map(|(id, state)| (id, state));
+        assert_eq!(sorted(input_targets(all(), 2)), [1, 2]);
+        assert_eq!(input_targets(all(), 4), [4], "a window not broadcasting");
+        assert_eq!(input_targets(all(), 7), [7], "a pane in no window");
     }
 
     #[test]

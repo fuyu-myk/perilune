@@ -15,8 +15,9 @@ use crate::app::{App, Message};
 use crate::keys::{KeyPress, encode};
 use crate::mouse;
 use crate::overlay::Overlay;
-use crate::pane::{PaneId, SelectionAnchor};
+use crate::pane::{Pane, PaneId, SelectionAnchor};
 use crate::terminal_view::{Pointer, PointerButton, PointerKind};
+use crate::workspace::input_targets;
 
 const WEB_SCHEMES: &[&str] = &["http://", "https://"];
 const FILE_SCHEME: &str = "file://";
@@ -121,41 +122,31 @@ impl App {
         if self.composing == Some(pane_id) {
             return;
         }
-        let alt_is_meta = self.alt_is_meta();
-        let Some(pane) = self.panes.get(&pane_id) else {
-            return;
+        let press = KeyPress {
+            key,
+            text,
+            modifiers,
+            alt_is_meta: self.alt_is_meta(),
+            repeat,
         };
-        let bytes = {
-            let mut screen = pane.screen();
-            let mode = *screen.term().mode();
-            let bytes = encode(
-                &KeyPress {
-                    key,
-                    text,
-                    modifiers,
-                    alt_is_meta,
-                    repeat,
-                },
-                mode,
-            );
-            if bytes.is_some() {
-                let term = screen.term_mut();
-                term.scroll_display(Scroll::Bottom);
-                term.selection = None;
+        let mut typed = false;
+        for target in input_targets(self.windows.iter(), pane_id) {
+            if let Some(pane) = self.panes.get(&target) {
+                typed |= type_into(pane, &press);
             }
-            bytes
-        };
-        if let Some(bytes) = bytes {
-            pane.send(&bytes);
+        }
+        if typed {
             self.blink_on = true;
         }
     }
 
     pub fn type_text(&mut self, pane: PaneId, text: &str) {
-        if let Some(pane) = self.panes.get(&pane) {
-            pane.screen().term_mut().scroll_display(Scroll::Bottom);
-            pane.send(text.as_bytes());
-            self.blink_on = true;
+        for target in input_targets(self.windows.iter(), pane) {
+            if let Some(pane) = self.panes.get(&target) {
+                pane.screen().term_mut().scroll_display(Scroll::Bottom);
+                pane.send(text.as_bytes());
+                self.blink_on = true;
+            }
         }
     }
 
@@ -383,26 +374,47 @@ impl App {
         Task::none()
     }
 
-    /// Bracketed when the program asked for it; the payload can never end the bracket early.
+    /// Pastes into `pane`, or every pane of its tab while that tab broadcasts.
     pub fn send_paste(&self, pane: PaneId, text: &str) {
-        let Some(pane) = self.panes.get(&pane) else {
-            return;
-        };
         let payload = bracketed_payload(text);
-        let bracketed = pane
-            .screen()
-            .term()
-            .mode()
-            .contains(TermMode::BRACKETED_PASTE);
-        let bytes = if bracketed {
-            format!("\x1b[200~{payload}\x1b[201~")
-        } else {
-            payload.replace("\r\n", "\r").replace('\n', "\r")
-        };
-        pane.screen().term_mut().scroll_display(Scroll::Bottom);
-        for chunk in bytes.as_bytes().chunks(PASTE_CHUNK) {
-            pane.send(chunk);
+        for target in input_targets(self.windows.iter(), pane) {
+            if let Some(pane) = self.panes.get(&target) {
+                paste_into(pane, &payload);
+            }
         }
+    }
+}
+
+/// Encodes a key press for this pane's own modes and sends it; false when the press
+/// means nothing to the pane.
+fn type_into(pane: &Pane, press: &KeyPress<'_>) -> bool {
+    let mut screen = pane.screen();
+    let Some(bytes) = encode(press, *screen.term().mode()) else {
+        return false;
+    };
+    let term = screen.term_mut();
+    term.scroll_display(Scroll::Bottom);
+    term.selection = None;
+    drop(screen);
+    pane.send(&bytes);
+    true
+}
+
+/// Bracketed when the program asked for it; the payload can never end the bracket early.
+fn paste_into(pane: &Pane, payload: &str) {
+    let bracketed = pane
+        .screen()
+        .term()
+        .mode()
+        .contains(TermMode::BRACKETED_PASTE);
+    let bytes = if bracketed {
+        format!("\x1b[200~{payload}\x1b[201~")
+    } else {
+        payload.replace("\r\n", "\r").replace('\n', "\r")
+    };
+    pane.screen().term_mut().scroll_display(Scroll::Bottom);
+    for chunk in bytes.as_bytes().chunks(PASTE_CHUNK) {
+        pane.send(chunk);
     }
 }
 
