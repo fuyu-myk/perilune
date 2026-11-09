@@ -260,6 +260,7 @@ actions!(
         Tab8 = "tab-8",
         Tab9 = "tab-9",
         ZoomPane = "zoom-pane",
+        BroadcastInput = "broadcast-input",
         ResizeLeft = "resize-left",
         ResizeRight = "resize-right",
         ResizeUp = "resize-up",
@@ -378,6 +379,7 @@ pub fn default_app_bindings() -> BTreeMap<Chord, AppAction> {
         ("cmd-8", Tab8),
         ("cmd-9", Tab9),
         ("cmd-shift-enter", ZoomPane),
+        ("cmd-shift-i", BroadcastInput),
         ("cmd-ctrl-left", ResizeLeft),
         ("cmd-ctrl-right", ResizeRight),
         ("cmd-ctrl-up", ResizeUp),
@@ -463,6 +465,14 @@ mod tests {
         for typed_with_shift in ["ctrl-!", "cmd-plus", "alt-~"] {
             assert_eq!(code(typed_with_shift), None, "{typed_with_shift}");
         }
+    }
+
+    #[test]
+    fn broadcast_input_is_bound_by_default() {
+        let defaults = default_app_bindings();
+        let action = defaults[&"cmd-shift-i".parse().unwrap()];
+        assert_eq!(action, AppAction::BroadcastInput);
+        assert_eq!(action.id(), "broadcast-input");
     }
 
     #[test]

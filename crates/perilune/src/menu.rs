@@ -81,6 +81,7 @@ mod native {
         Some(("Actual Size", AppAction::FontReset)),
         None,
         Some(("Zoom Pane", AppAction::ZoomPane)),
+        Some(("Broadcast Input", AppAction::BroadcastInput)),
         Some(("Previous Prompt", AppAction::PreviousPrompt)),
         Some(("Next Prompt", AppAction::NextPrompt)),
         None,

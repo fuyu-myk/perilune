@@ -10,6 +10,8 @@ pub struct Tab {
     pub focus: pane_grid::Pane,
     /// The pane zoomed while a `peri` panel in it is open.
     panel_zoom: Option<pane_grid::Pane>,
+    /// Input typed in any pane goes to every pane of the tab. Never saved.
+    pub broadcast: bool,
 }
 
 /// The side of a pane something is dropped against.
@@ -28,6 +30,7 @@ impl Tab {
             grid,
             focus,
             panel_zoom: None,
+            broadcast: false,
         }
     }
 
@@ -38,6 +41,7 @@ impl Tab {
             grid,
             focus,
             panel_zoom: None,
+            broadcast: false,
         })
     }
 
@@ -271,6 +275,16 @@ impl WindowState {
             self.close_tab(from);
         }
         true
+    }
+
+    /// Turns broadcast input on or off for the active tab, unless a floating pane is open.
+    pub fn toggle_broadcast(&mut self) {
+        if self.floating.is_some() {
+            return;
+        }
+        if let Some(tab) = self.active_tab_mut() {
+            tab.broadcast = !tab.broadcast;
+        }
     }
 
     pub fn select(&mut self, index: usize) {
@@ -511,6 +525,25 @@ mod tests {
         window.close_tab(0);
         assert_eq!(window.active, 0);
         assert_eq!(window.focused_pane(), Some(2));
+    }
+
+    #[test]
+    fn broadcast_toggles_the_active_tab_alone_and_never_behind_a_floating_pane() {
+        let mut window = WindowState::new();
+        window.add_tab(1);
+        window.add_tab(2);
+        window.toggle_broadcast();
+        assert!(window.tabs[1].broadcast);
+        assert!(!window.tabs[0].broadcast, "another tab");
+        window.floating = Some(9);
+        window.toggle_broadcast();
+        assert!(window.tabs[1].broadcast, "held while floating");
+        window.floating = None;
+        window.toggle_broadcast();
+        assert!(!window.tabs[1].broadcast);
+        window.toggle_broadcast();
+        window.add_tab(3);
+        assert!(!window.tabs[2].broadcast, "a new tab starts off");
     }
 
     #[test]
