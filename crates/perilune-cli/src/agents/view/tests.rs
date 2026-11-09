@@ -243,3 +243,18 @@ fn the_time_is_how_long_an_agent_has_idled() {
     );
     assert_eq!(fields(&finished(TASK), NOW).time, "1m ago");
 }
+
+#[test]
+fn a_finished_agent_whose_exit_code_never_came_is_not_shown_as_a_success() {
+    let ended = |exit_code| match finished(TASK) {
+        Entry::Finished(run) => Entry::Finished(AgentRun { exit_code, ..run }),
+        other => other,
+    };
+    let shown = |exit_code| {
+        let entry = ended(exit_code);
+        (glyph(&entry), dot_style(&entry, false, Tone::PLAIN).fg)
+    };
+    assert_eq!(shown(Some(0)), ("✓", Some(Tone::PLAIN.green())));
+    assert_eq!(shown(Some(2)), ("✗", Some(Tone::PLAIN.red())));
+    assert_eq!(shown(None), ("○", Some(Color::DarkGray)));
+}

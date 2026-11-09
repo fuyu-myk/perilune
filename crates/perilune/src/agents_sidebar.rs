@@ -45,6 +45,15 @@ impl Colors {
             bad: to_iced(palette.indexed[1]),
         }
     }
+
+    /// A finished agent's dot: muted when its shell never reported an exit code.
+    fn ended(&self, exit_code: Option<i32>) -> Color {
+        match exit_code {
+            Some(0) => self.good,
+            Some(_) => self.bad,
+            None => self.muted,
+        }
+    }
 }
 
 /// What one card shows.
@@ -166,14 +175,13 @@ fn sections(window: window::Id, shown: &Shown, colors: &Colors) -> Vec<(&'static
         }
     };
     let finished = |run: &AgentRun| {
-        let failed = run.exit_code.is_some_and(|code| code != 0);
         let live = run
             .session
             .parse::<perilune_proto::SessionId>()
             .ok()
             .filter(|id| shown.live.contains(id));
         Card {
-            dot: if failed { colors.bad } else { colors.good },
+            dot: colors.ended(run.exit_code),
             title: strip(&format!(
                 "{} · {}",
                 run.program,
@@ -252,4 +260,29 @@ fn card_view<'a>(card: Card, colors: &Colors) -> Element<'a, Message> {
             ..button::Style::default()
         })
         .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_finished_agent_whose_exit_code_never_came_is_neither_good_nor_bad() {
+        let grey = |level: f32| Color::from_rgb(level, level, level);
+        let colors = Colors {
+            font: Font::DEFAULT,
+            text: grey(0.0),
+            muted: grey(0.1),
+            panel: grey(0.2),
+            hover: grey(0.3),
+            border: grey(0.4),
+            working: grey(0.5),
+            waiting: grey(0.6),
+            good: grey(0.7),
+            bad: grey(0.8),
+        };
+        assert_eq!(colors.ended(Some(0)), colors.good);
+        assert_eq!(colors.ended(Some(2)), colors.bad);
+        assert_eq!(colors.ended(None), colors.muted);
+    }
 }

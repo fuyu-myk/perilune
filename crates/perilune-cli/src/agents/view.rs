@@ -418,8 +418,12 @@ fn state_of(entry: &Entry) -> Option<AgentState> {
 
 fn glyph(entry: &Entry) -> &'static str {
     match entry {
-        Entry::Finished(run) if run.exit_code.unwrap_or(0) == 0 => "✓",
-        Entry::Finished(_) => "✗",
+        Entry::Finished(run) => match run.exit_code {
+            Some(0) => "✓",
+            Some(_) => "✗",
+            // No exit code came, as from a shell without Perilune's integration.
+            None => "○",
+        },
         _ if state_of(entry).is_some() => "●",
         _ => "·",
     }
@@ -431,10 +435,11 @@ pub fn dot_style(entry: &Entry, pulse: bool, tone: Tone) -> Style {
         (_, Some(AgentState::Working)) => working(pulse, tone),
         (_, Some(AgentState::NeedsInput)) => Style::new().fg(tone.orange()).bold(),
         (_, Some(AgentState::Waiting)) => Style::new().fg(tone.orange()),
-        (Entry::Finished(run), None) if run.exit_code.unwrap_or(0) == 0 => {
-            Style::new().fg(tone.green())
-        }
-        (Entry::Finished(_), None) => Style::new().fg(tone.red()),
+        (Entry::Finished(run), None) => match run.exit_code {
+            Some(0) => Style::new().fg(tone.green()),
+            Some(_) => Style::new().fg(tone.red()),
+            None => Style::new().fg(Color::DarkGray),
+        },
         _ => Style::new().fg(Color::DarkGray),
     }
 }
