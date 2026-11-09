@@ -18,7 +18,7 @@ jobs:
   macos:
     runs-on: macos-15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: stable
@@ -42,7 +42,7 @@ jobs:
           codesign --force --deep --sign - target/release/Perilune.app
           version="${GITHUB_REF_NAME#v}"
           ditto -c -k --norsrc --noextattr --keepParent target/release/Perilune.app "Perilune-${version}-macos-universal.zip"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: macos
           path: Perilune-*-macos-universal.zip
@@ -51,7 +51,7 @@ jobs:
   linux:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: stable
@@ -70,7 +70,7 @@ jobs:
           cp assets/linux/perilune.desktop "$folder/share/applications/"
           cp -R assets/icons/linux/hicolor "$folder/share/icons/"
           tar -czf "$folder.tar.gz" "$folder"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: linux
           path: perilune-*-linux-x86_64.tar.gz
@@ -83,7 +83,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
