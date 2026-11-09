@@ -1,8 +1,11 @@
-//! How fast output goes through a screen, beside the parser alone, for a few kinds of
-//! program output. Run with `cargo run --release -p perilune-term --example throughput`.
+//! How fast output goes through a screen, beside bare alacritty_terminal parsing, for a few
+//! kinds of program output. Fails when a screen falls clearly behind the parser it wraps.
+//! Run with `cargo bench -p perilune-term`.
 
+use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
+use perilune_bench::{Report, median};
 use perilune_term::alacritty_terminal::Term;
 use perilune_term::alacritty_terminal::event::VoidListener;
 use perilune_term::alacritty_terminal::term::Config;
@@ -11,8 +14,12 @@ use perilune_term::{Screen, TermSize};
 
 const COLUMNS: usize = 200;
 const LINES: usize = 60;
-const TARGET_BYTES: usize = 64 * 1024 * 1024;
+const TARGET_BYTES: usize = 32 * 1024 * 1024;
 const CHUNK: usize = 64 * 1024;
+const RUNS: usize = 5;
+/// On par with Alacritty: within a fifth of the parser alone.
+const TARGET_SHARE: f64 = 0.8;
+const LIMIT_SHARE: f64 = 0.6;
 
 #[derive(Clone)]
 struct Listener;
@@ -90,28 +97,40 @@ fn rate(bytes: usize, took: Duration) -> f64 {
     bytes as f64 / (1024.0 * 1024.0) / took.as_secs_f64()
 }
 
-fn main() {
+fn main() -> ExitCode {
+    if !perilune_bench::benching() {
+        return ExitCode::SUCCESS;
+    }
     let cases: [Case; 4] = [
         ("plain lines", plain_lines),
         ("coloured lines", coloured_lines),
         ("wide text", wide_text),
         ("full-screen redraws", full_screen_redraws),
     ];
-    println!(
-        "{COLUMNS}x{LINES}, {} MiB per case",
-        TARGET_BYTES / 1024 / 1024
-    );
-    println!(
-        "{:<22}{:>14}{:>14}{:>10}",
-        "case", "screen MiB/s", "parser MiB/s", "ratio"
-    );
+    let mut report = Report::new("Output throughput, share of bare alacritty_terminal parsing");
+    let mut rates = Vec::new();
     for (name, make) in cases {
         let input = make();
-        let parser = rate(input.len(), through_parser(&input));
-        let screen = rate(input.len(), through_screen(&input));
-        println!(
-            "{name:<22}{screen:>14.0}{parser:>14.0}{:>10.2}",
-            screen / parser
-        );
+        // Alternating the two spreads any slowdown of the machine over both.
+        let runs: Vec<(f64, f64)> = (0..RUNS)
+            .map(|_| {
+                let parser = rate(input.len(), through_parser(&input));
+                let screen = rate(input.len(), through_screen(&input));
+                (screen, parser)
+            })
+            .collect();
+        let shares: Vec<f64> = runs
+            .iter()
+            .map(|(screen, parser)| screen / parser)
+            .collect();
+        report.share(name, &shares, TARGET_SHARE, LIMIT_SHARE);
+        let screen = median(&runs.iter().map(|run| run.0).collect::<Vec<_>>());
+        let parser = median(&runs.iter().map(|run| run.1).collect::<Vec<_>>());
+        rates.push(format!("{name} {screen:.0} ({parser:.0})"));
     }
+    report.note(format!(
+        "Median MiB/s through a {COLUMNS}x{LINES} screen (bare parser): {}.",
+        rates.join(", ")
+    ));
+    report.finish()
 }

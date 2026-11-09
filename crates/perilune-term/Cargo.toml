@@ -14,5 +14,12 @@ base64 = "0.22"
 memchr = "2.8"
 png = "0.18"
 
+[dev-dependencies]
+perilune-bench.workspace = true
+
+[[bench]]
+name = "throughput"
+harness = false
+
 [lints]
 workspace = true
