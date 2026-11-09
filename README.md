@@ -1,4 +1,17 @@
-# Perilune
+<div align="center">
+  <img src="assets/icons/png/perilune-512.png" width="200" height="200" alt="Perilune" />
+  <h1>Perilune</h1>
+
+  <p><strong>A terminal whose sessions outlive its windows</strong></p>
+
+  <p>
+    <img src="https://img.shields.io/badge/license-MIT-yellow" alt="license" />
+    <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Linux-lightgrey" alt="platform" />
+    <img src="https://img.shields.io/badge/rust-1.96%2B-orange" alt="rust" />
+  </p>
+</div>
+
+---
 
 A native terminal for macOS and Linux whose panes are persistent sessions. Close a pane, a tab or the whole app and the work inside keeps running; open Perilune again and every pane reattaches where you left it. Type `exit` to end a session for good.
 
