@@ -177,7 +177,8 @@ fn notification(text: &str) -> Option<Marker> {
     } else if let Some(rest) = text.strip_prefix("777;notify;") {
         let (title, body) = rest.split_once(';').unwrap_or(("", rest));
         (Some(title), body)
-    } else if let Some(rest) = text.strip_prefix("99;") {
+    } else {
+        let rest = text.strip_prefix("99;")?;
         let (metadata, body) = rest.split_once(';')?;
         let plain = metadata.split(':').all(|key| {
             key != "e=1" && !key.starts_with("p=") || key == "p=title" || key == "p=body"
@@ -186,8 +187,6 @@ fn notification(text: &str) -> Option<Marker> {
             return None;
         }
         (None, body)
-    } else {
-        return None;
     };
     let clean = |text: &str| -> String {
         text.chars()

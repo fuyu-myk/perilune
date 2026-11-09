@@ -292,7 +292,9 @@ fn ioreg_data(text: &str, key: &str) -> Option<Vec<u8>> {
     if hex.len() % 2 != 0 {
         return None;
     }
-    hex.chunks_exact(2)
+    hex.as_chunks::<2>()
+        .0
+        .iter()
         .map(|pair| {
             let digits = std::str::from_utf8(pair).ok()?;
             u8::from_str_radix(digits, 16).ok()
@@ -311,8 +313,10 @@ fn ioreg_value<'a>(text: &'a str, key: &str) -> Option<&'a str> {
 /// Silicon before M4 stores hertz; M4 and later store kilohertz.
 fn max_frequency_hz(states: &[u8]) -> Option<u64> {
     let top = states
-        .chunks_exact(8)
-        .map(|pair| u32::from_le_bytes([pair[0], pair[1], pair[2], pair[3]]))
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .map(|&[a, b, c, d, ..]| u32::from_le_bytes([a, b, c, d]))
         .max()
         .filter(|top| *top > 0)?;
     let top = u64::from(top);
