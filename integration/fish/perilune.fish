@@ -135,6 +135,20 @@ function __perilune_refresh_env --on-event fish_prompt
     end
 end
 
+# A setting changed in config.toml, such as from Settings, reaches this shell at its next
+# prompt. Only the settings are reloaded, so no key you have bound is taken back.
+function __perilune_refresh_settings
+    set -q __perilune_config; or return
+    test "$(path mtime -- $__perilune_config 2>/dev/null)" = "$__perilune_config_mtime"; and return
+    __perilune_present; or return
+    command $__perilune_peri init fish --settings | source
+    __perilune_bind_tab
+end
+
+function __perilune_refresh_settings_on_prompt --on-event fish_prompt
+    __perilune_refresh_settings
+end
+
 # Frecent directories for `z` and Alt-C.
 function __perilune_track_directory --on-variable PWD
     __perilune_present; or return
@@ -230,15 +244,27 @@ for mode in default insert
 end
 
 # Tab takes the grey suggestion when one is showing and completes otherwise; Shift-Tab
-# still lists completions. Bound by `peri init fish` unless turned off.
+# still lists completions. It checks the setting each time, so turning it off applies at
+# once, and is bound only where nothing else, such as your own config, holds Tab.
 function __perilune_tab
-    if not commandline --paging-mode
+    __perilune_refresh_settings
+    if test "$__perilune_tab_accepts" != 0
+        and not commandline --paging-mode
         and commandline --showing-suggestion 2>/dev/null
         commandline -f accept-autosuggestion
     else
         commandline -f complete
     end
 end
+
+# On unless turned off, as in config.toml, should an older peri leave the setting out.
+function __perilune_bind_tab
+    test "$__perilune_tab_accepts" = 0; and return
+    for mode in default insert
+        bind --user -M $mode tab &>/dev/null; or bind -M $mode tab __perilune_tab
+    end
+end
+__perilune_bind_tab
 
 # History: secret-looking commands never reach fish's history or Perilune's store, so
 # without peri to tell them apart nothing is kept.

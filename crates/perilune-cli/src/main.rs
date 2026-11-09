@@ -130,7 +130,12 @@ enum Command {
         extra: Vec<String>,
     },
     /// Print the settings the shell plugin loads.
-    Init { shell: String },
+    Init {
+        shell: String,
+        /// Only the settings a running fish reloads when config.toml changes.
+        #[arg(long)]
+        settings: bool,
+    },
     /// Print tab completions for bash, zsh or fish.
     Completions { shell: clap_complete::Shell },
     /// Inspect the configuration.
@@ -228,7 +233,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Dir(command) => dirs::run(&paths, command),
         Command::Z { keywords } => dirs::run(&paths, dirs::DirCommand::Query { keywords }),
         Command::Suggest { command, extra } => suggest::run(&command, &extra),
-        Command::Init { shell } => shell_init::run(&paths, &shell, Cli::command()),
+        Command::Init { shell, settings } => {
+            shell_init::run(&paths, &shell, settings, Cli::command())
+        }
         Command::Completions { shell } => {
             print!("{}", shell_init::completions(shell, Cli::command()));
             Ok(ExitCode::SUCCESS)

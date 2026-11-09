@@ -282,3 +282,80 @@ fn a_shell_carries_on_as_plain_fish_while_peri_is_gone() {
     });
     terminal.type_line("exit");
 }
+
+#[test]
+fn turning_tab_off_and_on_reaches_a_running_shell() {
+    let (root, paths) = sandbox();
+    let Some(id) = start_fish(&paths, root.path()) else {
+        return;
+    };
+    let mut terminal = VirtualTerminal::attach(&paths, id);
+    terminal.wait_for("❯");
+    // Kept in memory only, so the test leaves your own fish history alone.
+    terminal.type_line("set -g fish_history ''");
+    terminal.type_line("echo tab-take-(echo ok)");
+    terminal.wait_for("tab-take-ok\n");
+
+    let press_tab_on = |terminal: &mut VirtualTerminal, typed: &str| {
+        terminal.send(typed.as_bytes());
+        terminal.wait_until("the grey suggestion", |screen| {
+            screen.matches("echo tab-take-(echo ok)").count() >= 2
+        });
+        terminal.send(b"\t");
+        terminal.settle(Duration::from_millis(300));
+        terminal.send(b"\r");
+    };
+    let config = |on: bool, at: u64| write_tab_setting(&paths.config_file, on, at);
+
+    config(false, 1_000_000);
+    press_tab_on(&mut terminal, "echo tab-ta");
+    terminal.wait_until(
+        "Tab completing instead of taking the suggestion",
+        |screen| screen.lines().any(|line| line == "tab-ta"),
+    );
+
+    // This time a prompt reloads the settings first, as it does after any change. Running
+    // `echo tab-ta` put it in history, so only a longer start still suggests.
+    config(true, 2_000_000);
+    terminal.type_line("echo reloaded-(echo now)");
+    terminal.wait_for("reloaded-now\n");
+    press_tab_on(&mut terminal, "echo tab-tak");
+    terminal.wait_until("Tab taking the suggestion again", |screen| {
+        screen.lines().filter(|line| *line == "tab-take-ok").count() == 2
+    });
+    terminal.type_line("exit");
+}
+
+#[test]
+fn a_tab_you_bound_yourself_survives_a_settings_change() {
+    let (root, paths) = sandbox();
+    let Some(id) = start_fish(&paths, root.path()) else {
+        return;
+    };
+    let mut terminal = VirtualTerminal::attach(&paths, id);
+    terminal.wait_for("❯");
+    terminal.type_line("bind tab 'commandline -i mine'");
+    write_tab_setting(&paths.config_file, true, 1_000_000);
+    // The next prompt reloads the settings.
+    terminal.type_line("echo reloaded-(echo now)");
+    terminal.wait_for("reloaded-now\n");
+    terminal.send(b"echo x\t");
+    terminal.settle(Duration::from_millis(300));
+    terminal.send(b"\r");
+    terminal.wait_until("your own Tab binding at work", |screen| {
+        screen.lines().any(|line| line == "xmine")
+    });
+    terminal.type_line("exit");
+}
+
+/// Writes config.toml with Tab taking suggestions or not, stamped `at` seconds after 1970
+/// so each write looks new to a shell even within the same second.
+fn write_tab_setting(file: &Path, on: bool, at: u64) {
+    std::fs::write(file, format!("[keys]\ntab_accepts_suggestion = {on}\n")).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(file)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(at))
+        .unwrap();
+}

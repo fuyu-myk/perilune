@@ -27,7 +27,12 @@ jobs:
       - name: Install a Nerd Font for the icon fallback test
         if: runner.os == 'macOS'
         run: |
-          brew install --cask font-jetbrains-mono-nerd-font
+          # The font comes from GitHub's release downloads, which sometimes time out.
+          for attempt in 1 2 3; do
+            brew install --cask font-jetbrains-mono-nerd-font && break
+            [ "$attempt" = 3 ] && exit 1
+            sleep 30
+          done
           echo PERILUNE_REQUIRE_NERD_FONT=1 >> "$GITHUB_ENV"
       - name: Install Linux build dependencies and zsh
         if: runner.os == 'Linux'

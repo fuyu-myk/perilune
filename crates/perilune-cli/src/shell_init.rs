@@ -4,19 +4,31 @@
 //! nothing from the config file can inject shell code.
 
 use std::fmt::Write as _;
+use std::path::Path;
 use std::process::ExitCode;
+use std::time::UNIX_EPOCH;
 
 use anyhow::{Result, bail};
 use perilune_config::{Chord, Config, Paths, ShellAction};
 
-pub fn run(paths: &Paths, shell: &str, cli: clap::Command) -> Result<ExitCode> {
+/// With `settings_only`, prints just what the fish plugin reloads when config.toml changes.
+pub fn run(
+    paths: &Paths,
+    shell: &str,
+    settings_only: bool,
+    cli: clap::Command,
+) -> Result<ExitCode> {
+    // Read before the file, so a change made meanwhile still looks new to the shell.
+    let modified = modified_secs(&paths.config_file);
     let config = Config::load(paths).unwrap_or_default();
     let hooks = crate::hook_cmd::markers_dir(paths);
     match shell {
+        "fish" if settings_only => print!("{}", fish_settings(&config, modified)),
         "fish" => print!(
-            "{}set -g __perilune_hooks {}\n{}{FISH_SESSION_COMPLETIONS}",
-            fish_init(&config),
+            "{}set -g __perilune_hooks {}\nset -g __perilune_config {}\n{}{FISH_SESSION_COMPLETIONS}",
+            fish_init(&config, modified),
             crate::hook_cmd::quoted(&hooks, true),
+            crate::hook_cmd::quoted(&paths.config_file, true),
             completions(clap_complete::Shell::Fish, cli)
         ),
         "zsh" => println!(
@@ -27,6 +39,15 @@ pub fn run(paths: &Paths, shell: &str, cli: clap::Command) -> Result<ExitCode> {
         other => bail!("{other:?} is not supported; use fish or zsh"),
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// Whole seconds, as fish's `path mtime` reports them.
+fn modified_secs(path: &Path) -> Option<u64> {
+    let modified = std::fs::metadata(path).ok()?.modified().ok()?;
+    modified
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .map(|since| since.as_secs())
 }
 
 /// Session ids for the commands that take one, which static completions cannot know.
@@ -52,30 +73,9 @@ fn flag(on: bool) -> u8 {
     u8::from(on)
 }
 
-pub fn fish_init(config: &Config) -> String {
-    let mut out = String::new();
-    let settings = [
-        (
-            "__perilune_transient",
-            flag(config.prompt.transient).to_string(),
-        ),
-        ("__perilune_safety", flag(config.safety.enabled).to_string()),
-        ("__perilune_trash", flag(config.safety.trash).to_string()),
-        (
-            "__perilune_history",
-            flag(config.history.enabled).to_string(),
-        ),
-        (
-            "__perilune_fetch",
-            flag(config.fetch.on_new_session).to_string(),
-        ),
-    ];
-    for (name, value) in settings {
-        out.push_str(&format!("set -g {name} {value}\n"));
-    }
-    if config.keys.tab_accepts_suggestion {
-        out.push_str("bind -M default tab __perilune_tab\nbind -M insert tab __perilune_tab\n");
-    }
+/// The settings and key bindings the fish plugin loads when the shell starts.
+pub fn fish_init(config: &Config, modified: Option<u64>) -> String {
+    let mut out = fish_settings(config, modified);
     for (chord, action) in config.keys.shell_bindings() {
         let function = match action {
             ShellAction::History => "__perilune_history_widget",
@@ -92,6 +92,29 @@ pub fn fish_init(config: &Config) -> String {
             }
         }
     }
+    out
+}
+
+/// The settings alone, which a running shell reloads when config.toml changes, with the
+/// file's time when they were read. Binding nothing, they never take a key from you.
+pub fn fish_settings(config: &Config, modified: Option<u64>) -> String {
+    let settings = [
+        ("__perilune_transient", flag(config.prompt.transient)),
+        ("__perilune_safety", flag(config.safety.enabled)),
+        ("__perilune_trash", flag(config.safety.trash)),
+        ("__perilune_history", flag(config.history.enabled)),
+        ("__perilune_fetch", flag(config.fetch.on_new_session)),
+        (
+            "__perilune_tab_accepts",
+            flag(config.keys.tab_accepts_suggestion),
+        ),
+    ];
+    let mut out = String::new();
+    for (name, value) in settings {
+        out.push_str(&format!("set -g {name} {value}\n"));
+    }
+    let modified = modified.map_or_else(|| "''".to_owned(), |secs| secs.to_string());
+    out.push_str(&format!("set -g __perilune_config_mtime {modified}\n"));
     out
 }
 
@@ -125,29 +148,41 @@ mod tests {
 
     #[test]
     fn defaults_bind_the_three_widgets_in_both_modes() {
-        let init = fish_init(&Config::default());
+        let init = fish_init(&Config::default(), None);
         assert!(init.contains("bind -M default ctrl-r __perilune_history_widget"));
         assert!(init.contains("bind -M insert alt-c __perilune_dirs_widget"));
         assert!(init.contains("set -g __perilune_transient 1"));
     }
 
     #[test]
-    fn tab_takes_the_suggestion_unless_turned_off() {
+    fn tab_is_a_setting_the_plugin_reads_rather_than_a_binding() {
         let mut config = Config::default();
-        let init = fish_init(&config);
-        assert!(init.contains("bind -M default tab __perilune_tab\n"));
-        assert!(init.contains("bind -M insert tab __perilune_tab\n"));
+        assert!(fish_settings(&config, None).contains("set -g __perilune_tab_accepts 1\n"));
         config.keys.tab_accepts_suggestion = false;
-        assert!(!fish_init(&config).contains("__perilune_tab"));
+        let init = fish_init(&config, None);
+        assert!(init.contains("set -g __perilune_tab_accepts 0\n"));
+        assert!(
+            !init.contains(" tab "),
+            "the plugin binds Tab where nothing else has"
+        );
+    }
+
+    #[test]
+    fn settings_carry_the_config_time_they_were_read_at_and_bind_nothing() {
+        let config = Config::default();
+        assert!(fish_settings(&config, Some(42)).contains("set -g __perilune_config_mtime 42\n"));
+        let unwritten = fish_settings(&config, None);
+        assert!(unwritten.contains("set -g __perilune_config_mtime ''\n"));
+        assert!(!unwritten.contains("bind "), "{unwritten}");
     }
 
     #[test]
     fn the_fetch_flag_follows_on_new_session() {
         let mut config = Config::default();
-        assert!(fish_init(&config).contains("set -g __perilune_fetch 0\n"));
+        assert!(fish_init(&config, None).contains("set -g __perilune_fetch 0\n"));
         assert!(zsh_init(&config).contains("typeset -g __perilune_fetch=0\n"));
         config.fetch.on_new_session = true;
-        assert!(fish_init(&config).contains("set -g __perilune_fetch 1\n"));
+        assert!(fish_init(&config, None).contains("set -g __perilune_fetch 1\n"));
         assert!(zsh_init(&config).contains("typeset -g __perilune_fetch=1\n"));
     }
 
