@@ -10,7 +10,7 @@ A native terminal for macOS and Linux whose panes are persistent sessions. Close
 
 ## Build
 
-Perilune needs Rust 1.90 or newer. Fish 4.1 or newer is the default shell and zsh is supported too; any other shell works without the prompt and safety features.
+Perilune needs Rust 1.96 or newer. Fish 4.1 or newer is the default shell and zsh is supported too; any other shell works without the prompt and safety features.
 
 ```bash
 cargo build --release

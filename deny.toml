@@ -11,6 +11,7 @@ ignore = [
     { id = "RUSTSEC-2026-0371", reason = "zbus_names is only built for Linux desktop integration in iced" },
     { id = "RUSTSEC-2026-0372", reason = "zvariant_derive is only built for Linux desktop integration in iced" },
     { id = "RUSTSEC-2026-0253", reason = "lru comes in through iced_wgpu (cryoglyph); waiting on an upstream update" },
+    { id = "RUSTSEC-2026-0206", reason = "rustybuzz shapes SVG text in usvg, which iced's svg feature brings for the file icons; they hold no text" },
 ]
 
 [licenses]
@@ -36,6 +37,7 @@ confidence-threshold = 0.9
 [bans]
 multiple-versions = "allow"
 wildcards = "deny"
+allow-wildcard-paths = true
 
 [sources]
 unknown-registry = "deny"
