@@ -10,13 +10,13 @@ A native terminal for macOS and Linux whose panes are persistent sessions. Close
 
 ## Build
 
-Perilune needs Rust 1.90 or newer. Fish 4.1 or newer is the default shell and zsh is supported too; any other shell works without the prompt and safety features.
+Perilune needs Rust 1.96 or newer. Fish 4.1 or newer is the default shell and zsh is supported too; any other shell works without the prompt and safety features.
 
 ```bash
 cargo build --release
 ```
 
-This builds three binaries in `target/release`: `perilune` (the app), `peri` (the CLI) and `perilune-host` (started by the other two, never by hand). Keep them in the same directory. On macOS, `scripts/bundle-macos.sh` assembles `Perilune.app`.
+This builds three binaries in `target/release`: `perilune` (the app), `peri` (the CLI) and `perilune-host` (started by the other two, never by hand). Keep them in the same directory. On macOS, `scripts/bundle-macos.sh` assembles `Perilune.app`. Pushing a `v*` tag builds a universal macOS app and Linux binaries and publishes them, with checksums, as a GitHub release; the app is signed ad hoc only, so macOS asks before its first launch. The Linux archive's `share` folder holds the launcher entry and icons: copy it into `~/.local/share` and put `perilune` on your PATH to start Perilune from your desktop's app list.
 
 To run `peri` from any shell, symlink it into a directory on your PATH that you own; `/usr/local/bin` belongs to root on macOS.
 
@@ -36,6 +36,8 @@ ln -sf "$PWD/target/release/peri" ~/.local/bin/peri
 
 Tab completion for `peri` loads automatically inside Perilune; elsewhere, add `peri completions zsh` (or `fish`, `bash`) to your shell's completions. Inside `peri attach`, Ctrl-\ detaches. Reattaching from a new SSH connection refreshes `SSH_AUTH_SOCK`, `DISPLAY` and similar variables in the running shell.
 
+Sessions run from a copy of `perilune-host` and `peri` in Perilune's data folder, so rebuilding, updating or deleting the app leaves running shells and new tabs working. Copies nothing runs from any more are removed when the app starts.
+
 ## In the app
 
 | Shortcut | Action |
@@ -50,18 +52,24 @@ Tab completion for `peri` loads automatically inside Perilune; elsewhere, add `p
 | Cmd-Shift-P | Command palette: actions, tabs, sessions and directories |
 | Cmd-Shift-S | Attach a detached session |
 | Cmd-F, Cmd-Up, Cmd-Down | Search scrollback, jump between prompts |
+| Cmd-Shift-A, Cmd-B | Agents panel, agents sidebar |
+| Cmd-Shift-F | Files sidebar |
+| Cmd-Shift-H | The repository's history |
+| Cmd-Shift-E | Hints: label every link, path and hash on screen |
 | Cmd-Shift-C | Copy the last command's output |
 | Cmd-, | Settings |
 
+While a full-screen program such as vim, htop or `peri log`, or an AI agent such as Claude Code, shows in the active tab, the files and agents sidebars step aside so it gets the whole width, and they come back when it quits. Opened in a split, `peri agents` and `peri log` also take the whole tab, and the split comes back when they quit.
+
 Every shortcut can be changed under `[keys.app]`; `peri config keys` lists them all and where each came from. On macOS the menu bar offers every action with its current shortcut. Drag a tab onto a pane of the tab in front to split that pane and move the tab there.
 
-Settings opens in its own window, with a page each for appearance, the window, the prompt, the system summary, the shell and safety. The prompt page previews the prompt as you rearrange its segments, change its symbols and recolour each part; the system summary page takes pasted art, checks its characters and colours it row by row.
+Settings opens in its own window, with a page each for appearance, the window, the prompt, the system summary, the shell and safety. The prompt page previews the prompt as you write its format, start from a preset, rearrange its segments, change its symbols and recolour each part; the system summary page takes pasted art, checks its characters and colours it row by row.
 
 Images shown with the Kitty graphics protocol (including its Unicode placeholders) or iTerm2's inline images scroll with the text and come back when a session is reattached. Images are only ever read from the escape sequence itself, never from files a program names.
 
 ## Shell integration
 
-Fish and zsh sessions load Perilune's plugin automatically, without touching your shell config. It adds the prompt, Ctrl-R history, Ctrl-T files and Alt-C directories pickers, `z` for frecent directories, destructive-command previews on Enter, history with secret filtering, typo suggestions (fish) and these commands:
+Fish and zsh sessions load Perilune's plugin automatically, without touching your shell config. It adds the prompt, Ctrl-R history, Ctrl-T files and Alt-C directories pickers, `z` for frecent directories, destructive-command previews on Enter, history with secret filtering, typo suggestions and Tab to accept the grey suggestion (both fish; turn Tab off with `tab_accepts_suggestion = false` under `[keys]`) and these commands:
 
 | Command | What it does |
 | --- | --- |
@@ -70,6 +78,8 @@ Fish and zsh sessions load Perilune's plugin automatically, without touching you
 | `forget-last` | Remove the previous command from history |
 | `last-output` | Print the previous command's output |
 | `session ...` | Any `peri` command, for example `session list` |
+
+If Perilune.app is moved or deleted while sessions run, fish and zsh say so once and go on as plain shells, keeping nothing in history, until `peri` is back where it was.
 
 A trusted `.perilune.toml` can set environment variables for its directory; they are restored when you leave:
 
@@ -80,7 +90,7 @@ RUST_LOG = "debug"
 
 ## Plugins
 
-Plugins are WASM components that add prompt segments and commands. Each one declares the capabilities it needs and runs with nothing else: no network, no ambient environment, read-only access to approved directories, and strict time and memory limits.
+Plugins are WASM components that add prompt segments and commands, and can hear what the shell does: a command about to run, one that finished, a change of directory, a new prompt. Each one declares the capabilities it needs and runs with nothing else: no network, no ambient environment, read-only access to approved directories, and strict time and memory limits.
 
 ```bash
 peri plugin install plugins/project-info    # shows the capabilities and asks first
@@ -95,6 +105,8 @@ format = "$host$directory$git$project-info.project$trust$status"
 ```
 
 `plugins/project-info` is a small reference plugin that shows the project name and version from `Cargo.toml` or `package.json`.
+
+The shells report events to plugins in the background, and only the events an installed plugin asked for, so a shell without such plugins starts no extra process. Only plugins allowed to read history see the command line.
 
 ## Configuration
 
@@ -131,9 +143,67 @@ git_force_push = "warn"
 "cmd-e" = "split-right"
 ```
 
-Built-in themes are `perilune-dark`, `perilune-light`, `catppuccin-mocha`, `catppuccin-latte`, `tokyo-night`, `gruvbox-dark`, `solarized-dark` and `solarized-light`. A file in `~/.config/perilune/themes/NAME.toml` adds or overrides one; `peri config theme-schema` describes the format.
+Prompt formats name segments with `$`: `$user`, `$hostname`, `$host` (user@host, over SSH by default), `$directory`, `$git`, `$trust`, `$status`, `$jobs`, `$duration`, `$time`, `$character`, and the toolchain versions `$dotnet`, `$node`, `$rust`, `$python`, `$go`, `$java`, `$ruby`, `$php`, `$deno` and `$bun`. Text in between is shown as written; `[text](style)` colours it, and `$$` is a dollar sign. Each line of `format` is a line of the prompt. Without `$character` the prompt character gets a line of its own; place it to end a line with it:
 
-`peri fetch` prints a summary of the machine (OS, model, kernel, uptime, packages, terminal, CPU, GPU, memory and battery) beside a moon or your own art, in the theme's colors. Set `on_new_session` to show it whenever a session's shell starts:
+```toml
+[prompt]
+format = '''
+[╭ ](bright-black)$user[ @ ](bright-black)$directory $git
+[╰─ ](bright-black)$character'''
+character_prefix = "ᓚ₍⑅^•⩊•^₎ "   # the design, shown first either way
+character_status = true            # then the exit status
+character = "❯"                    # after a success, in the prompt_success style
+error_character = "❯"              # after a failure, in the prompt_error style
+
+[prompt.status]
+success_symbol = "✓"
+symbol = "✗"
+
+[prompt.colors]
+prompt_prefix = "magenta"
+```
+
+That prints `╰─ ᓚ₍⑅^•⩊•^₎ ✓ ❯` after a success and `╰─ ᓚ₍⑅^•⩊•^₎ ✗ 1 ❯` after a failure. A pipeline that fails part way shows every stage, then the result: `[ ✓ | ✗ 1 ] => ✗ 1`. The same status can go anywhere else as `$status`.
+
+`blocks` draws segments that sit side by side as coloured blocks, joined by `powerline` arrows, `round` ends or `slant` edges:
+
+```toml
+[prompt]
+blocks = "powerline"                 # off, powerline, round or slant
+format = "$directory$git$status"
+
+[prompt.directory]
+symbol = "\uf07c "                   # a folder icon
+truncate = 1
+
+[prompt.git]
+symbol = "\ue0a0 "
+
+[prompt.colors]
+directory_block = "white on #e91e63"
+git_block = "black on #ffeb3b"
+```
+
+A block takes its segment's colour unless its `_block` style names one after `on`; text on it is the theme's background unless the style or `block_text` sets one. Text written between segments ends a run of blocks. Any style takes `on` a colour for a background, `[text](style)` included.
+
+A toolchain segment shows the version a project uses when the nearest folder up to the repository's root holds its files: a `global.json`, `.csproj` or `.sln` for .NET, `package.json` for Node, `Cargo.toml` for Rust, `pyproject.toml` or `requirements.txt` for Python, `go.mod` for Go, `pom.xml` or `build.gradle` for Java, a `Gemfile` for Ruby, `composer.json` for PHP, `deno.json` for Deno and `bun.lock` for Bun. Java versions show from Java 9 on, whose `java --version` answers on standard output. Asking for a version runs a program the project can steer, through a toolchain file or a version manager, so it only happens in repositories you trust, as with git counts, and in the background; versions are kept for two minutes. Each has a symbol, by default its name:
+
+```toml
+[prompt]
+format = "$directory$git$dotnet$node$status"
+
+[prompt.dotnet]
+symbol = "\U000F0AAE "               # .NET's icon from a Nerd Font
+
+[prompt.colors]
+dotnet_block = "white on #00897b"
+```
+
+Box-drawing and block characters, and the edges of prompt blocks, are drawn to fill their cells, so frames join up whatever the font and line height, and characters from fallback fonts that are wider than a cell shrink to fit it. Icons your font lacks, such as those above, come from an installed Nerd Font.
+
+Built-in themes are `perilune-dark`, `perilune-light`, `catppuccin-mocha`, `catppuccin-latte`, `tokyo-night`, `gruvbox-dark`, `solarized-dark` and `solarized-light`. A file in `~/.config/perilune/themes/NAME.toml` adds or overrides one; `peri config theme-schema` describes the format. `peri theme import FILE` turns an iTerm2 `.itermcolors` file or a kitty theme into one, light or dark by its background, and Settings then offers it.
+
+`peri fetch` prints a summary of the machine (OS, model, kernel, uptime, packages, terminal, CPU, GPU, memory and battery) beside a moon or your own art, in the theme's colors. Set `on_new_session` to show it whenever a session's shell starts, ahead of any other output; fish's built-in welcome is then left out unless you set a greeting of your own:
 
 ```toml
 [fetch]
@@ -148,9 +218,51 @@ key_color = "#f4ffa3"       # empty uses the theme accent
 fields = ["title", "separator", "os", "host", "kernel", "uptime", "packages",
           "terminal", "cpu", "gpu", "memory", "battery", "blank", "colors"]
 gap = 4
+
+[fetch.colors]              # each overrides key_color; @ and the dashes are plain by default
+user = "#f38ba8"
+at = "#585b70"
+hostname = "#cba6f7"
+separator = "#585b70"
+os = "#89b4fa"              # also host, kernel, uptime, packages, terminal, cpu, gpu, memory, battery
 ```
 
 Write art in `'''` quotes so backslashes stay as they are. Tabs, control characters, escape sequences and invisible or direction-changing characters are rejected, and `peri config check` points at the line and column of the first one. Slow hardware probes are cached for 30 days, so the summary adds only a few milliseconds to a shell start.
+
+## AI agents
+
+Each session notices when its foreground program is a coding agent (Claude Code, Codex, Gemini CLI, Aider, OpenCode and others, matched by name or by the script node or python runs) and keeps track of what it is doing: working while output comes, needing input once it rings the bell or asks for a desktop notification, and waiting once it goes quiet without asking. Agents that can be set to notify by bell or OSC 9/777/99 report needing input most precisely. The task shown is the title the agent sets.
+
+Finished agents are kept for a day with their task, directory, branch, exit status and last lines on screen. A detached session notifies when its agent needs you or ends.
+
+`peri agents` is a panel to manage them: the ones that need you first, then those working (a green dot) and waiting (orange), those that finished lately, and agents running elsewhere on the machine, such as in another terminal, an editor or the Claude app. Each shows how long it has been idle. Choosing one shows its Claude Code conversation beside the list: prompts, replies, thinking, and each command or edit with its output, cut short until expanded; or its screen. From there, `i` interrupts it, `m` sends it a message, `x` stops it, `r` resumes a finished conversation in a new session and `o` opens its tab. Everything works with the mouse too. `peri agents --list` prints the list instead.
+
+Subagents hang under their agent on the lanes of a graph, and fold away with space or a click; running ones stay in sight. Only those active within `subagent_minutes` are listed. Claude Code gives no handle on a subagent, so stopping, messaging or resuming one asks its parent to, with the exact words shown first.
+
+In the app, Cmd-Shift-A floats `peri agents` over the window and closes the agents sidebar, which Cmd-B toggles and where clicking an agent shows its session. Agents in tabs you are not looking at notify when they need you or finish.
+
+```toml
+[agents]
+programs = ["claude", "codex", "gemini", "aider", "opencode", "my-agent"]
+notify_needs_input = true
+notify_finished = true
+history_hours = 24         # at most a week
+subagent_minutes = 30      # 0 lists none
+```
+
+## History
+
+`peri log` shows the repository's history as a graph: every branch, remote and tag, local branches blue with a target and pushed ones purple with a cloud. Enter expands a commit to its files, and a file opens its change side by side. `c` checks out, `b` makes a branch, `p` cherry-picks and `v` reverts, each asked first; `y` copies the hash and `e` opens a file in your editor. In the app, Cmd-Shift-H floats it over the window in the focused pane's folder. `peri log --print` prints the graph.
+
+## Files
+
+Cmd-Shift-F opens a sidebar down the left of the window with the focused pane's folder as a tree, in [Catppuccin's file icons](https://github.com/catppuccin/vscode-icons) recoloured to your theme. It follows whichever pane you focus and stays open across restarts. Typing searches every file and folder under it, leaving out what `.gitignore` excludes, which is also dimmed in the tree. In repositories you have trusted with `peri trust allow`, changed files carry git's letters and folders a dot.
+
+Click selects a row and opens or closes a folder; Shift-click extends the selection, Command-click adds to it, and dragging selects the rows passed over. Double-click a folder, or press Enter on it, to `cd` there, and `..` at the top to go up: fish or zsh changes directory without touching what you have typed, and nothing happens while a command runs. Right-click to open, reveal in Finder, copy paths (Cmd-C copies them too), type them at the prompt, open a tab there or move them to the trash. Open asks first when something would run as a program: an app, an installer, a script or an executable. The trash never takes `/`, the folders right under it, your home folder, the folders above it or other people's, and outside your home folder it wants a click rather than Return. Dragging rows onto a pane, or files from Finder onto the window, types their quoted paths.
+
+## Hints
+
+Cmd-Shift-E labels every link, path and commit hash on the focused pane's screen. Typing a label opens the link, types the path at the prompt or copies the hash; Shift with the last letter copies whichever it is. Escape puts the labels away.
 
 ## Security
 
@@ -165,3 +277,9 @@ cargo run -p perilune-render --example render_png -- grid.png
 ```
 
 The fish integration tests drive a real fish through a session and need `cargo build -p perilune-cli` first so `peri` sits next to the host binary.
+
+On macOS, `scripts/smoke-macos.sh` runs a debug app in a throwaway sandbox and drives it through splits, tabs, both sidebars, a full-screen program and the settings window, failing if the app quits or sessions don't come and go with their panes. It saves a screenshot of each step in `target/smoke`, and the terminal running it needs Screen Recording permission. Debug builds take these steps from the FIFO named by `PERILUNE_DRIVE`, one per line: an action id from the key bindings such as `split-right`, `page prompt`, or `scroll 0.5`.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

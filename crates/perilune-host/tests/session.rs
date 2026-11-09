@@ -8,7 +8,7 @@ use perilune_client::{
     live_sessions, prune_stale, spawn_host,
 };
 use perilune_config::Paths;
-use perilune_proto::{AttachRequest, HostMessage, SessionId, WinSize};
+use perilune_proto::{AgentStatus, AttachRequest, HostMessage, SessionId, WinSize};
 
 const WAIT: Duration = Duration::from_secs(10);
 
@@ -49,7 +49,12 @@ impl Sandbox {
     }
 
     fn spawn(&self, command: &[&str]) -> SessionId {
+        self.spawn_with(command, false)
+    }
+
+    fn spawn_with(&self, command: &[&str], ephemeral: bool) -> SessionId {
         let mut options = SpawnOptions::new(WinSize::cells(80, 24));
+        options.ephemeral = ephemeral;
         options.command = command.iter().map(Into::into).collect();
         options.login = false;
         options.cwd = Some(PathBuf::from("/"));
@@ -174,6 +179,28 @@ fn the_host_answers_terminal_queries_while_detached() {
 }
 
 #[test]
+fn an_ephemeral_session_ends_when_its_client_goes() {
+    let sandbox = Sandbox::new();
+    let detached = sandbox.spawn_with(&["/bin/sh", "-c", "sleep 600"], true);
+    let (sender, _messages) = sandbox.attach(detached);
+    sender.detach().unwrap();
+    wait_until(|| !sandbox.paths.socket_path(detached.as_str()).exists());
+
+    let dropped = sandbox.spawn_with(&["/bin/sh", "-c", "sleep 600"], true);
+    let request = AttachRequest {
+        size: WinSize::cells(80, 24),
+        env: Vec::new(),
+        replay_scrollback: false,
+    };
+    let halves = Connection::open(&sandbox.paths, dropped)
+        .unwrap()
+        .attach(request)
+        .unwrap();
+    drop(halves);
+    wait_until(|| !sandbox.paths.socket_path(dropped.as_str()).exists());
+}
+
+#[test]
 fn kill_ends_the_session_and_its_jobs() {
     let sandbox = Sandbox::new();
     let id = sandbox.spawn(&["/bin/sh", "-c", "sleep 600"]);
@@ -202,6 +229,31 @@ fn renaming_is_visible_to_other_clients() {
         .query_info()
         .unwrap();
     assert_eq!(info.name.unwrap().as_str(), "build");
+    Connection::open(&sandbox.paths, id)
+        .unwrap()
+        .kill()
+        .unwrap();
+}
+
+#[test]
+fn clients_that_are_not_attached_can_type_into_a_session() {
+    let sandbox = Sandbox::new();
+    let id = sandbox.spawn(&["/bin/sh", "-c", "read line; echo \"got:$line\"; sleep 30"]);
+    let mut connection = Connection::open(&sandbox.paths, id).unwrap();
+    let shell = i32::try_from(connection.info().shell_pid).unwrap();
+    let refused = connection.type_bytes(Some(shell + 1), b"wrong\r");
+    assert!(
+        matches!(refused, Err(perilune_client::ClientError::Refused(_))),
+        "{refused:?}"
+    );
+    connection.type_bytes(Some(shell), b"hello\r").unwrap();
+    wait_until(|| {
+        let (_, snapshot) = Connection::open(&sandbox.paths, id)
+            .unwrap()
+            .peek()
+            .unwrap();
+        String::from_utf8_lossy(&snapshot).contains("got:hello")
+    });
     Connection::open(&sandbox.paths, id)
         .unwrap()
         .kill()
@@ -269,4 +321,26 @@ fn sockets_that_answer_badly_are_never_pruned() {
     );
     assert!(prune_stale(&sandbox.paths).unwrap().is_empty());
     assert!(socket.exists());
+}
+
+/// Output too soon after the last look at the foreground job is looked at again once the
+/// gap has passed, so an agent that prints as it starts and then waits is still found.
+#[test]
+fn an_agent_that_starts_and_goes_quiet_is_found() {
+    let sandbox = Sandbox::new();
+    let id = sandbox.spawn(&["/bin/bash", "--norc", "--noprofile"]);
+    let (sender, messages) = sandbox.attach(id);
+    sender.input(b"echo answer=$((6*7))\n").unwrap();
+    read_until(&messages, "answer=42");
+    // Named claude by its argv[0], as a copy of bash would be killed on macOS.
+    let agent = "(exec -a claude /bin/bash -c 'echo agent=$((6*7)); read -r line')\n";
+    sender.input(agent.as_bytes()).unwrap();
+    read_until(&messages, "agent=42");
+    let status = sandbox.paths.agent_status_path(id.as_str());
+    wait_until(|| {
+        std::fs::read(&status)
+            .ok()
+            .and_then(|json| serde_json::from_slice::<AgentStatus>(&json).ok())
+            .is_some_and(|status| status.program == "claude")
+    });
 }

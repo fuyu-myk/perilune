@@ -3,23 +3,21 @@
 
 use std::path::PathBuf;
 
-use iced::widget::text::Span;
-use iced::widget::{
-    Column, Row, Space, button, column, container, rich_text, row, text, text_input,
-};
+use iced::widget::{Row, Space, button, column, container, row, text, text_input};
 use iced::{Background, Border, Color, Element, Fill, Font, Length, font};
-use perilune_config::{AnsiColor, ColorRef, Roles, Style};
-use perilune_prompt::{
-    Format, FormatItem, GitInfo, Head, NoPlugins, PromptInput, StyledText, lay_out,
-};
+use perilune_config::{AnsiColor, ColorRef, PromptBlocks, Roles, Style};
+use perilune_prompt::{Format, FormatItem, PromptInput, SegmentKind, Toolchain};
 
 use super::controls::labelled;
+use super::prompt_preview::{ansi, preview, style_color};
 use super::{Controls, Field, SettingsMessage, SettingsState, Value};
 use crate::app::{App, Message};
-use crate::colors::{RenderPalette, mix, to_iced};
+use crate::colors::to_iced;
 
 const SEGMENTS: &[(&str, &str)] = &[
-    ("host", "User and host"),
+    ("user", "User"),
+    ("hostname", "Host name"),
+    ("host", "User and host (follows the setting above)"),
     ("directory", "Directory"),
     ("git", "Git branch and changes"),
     ("trust", "Project trust"),
@@ -27,6 +25,29 @@ const SEGMENTS: &[(&str, &str)] = &[
     ("jobs", "Background jobs"),
     ("duration", "Command duration"),
     ("time", "Clock"),
+    ("dotnet", ".NET version (trusted repositories)"),
+    ("node", "Node version (trusted repositories)"),
+    ("rust", "Rust version (trusted repositories)"),
+    ("python", "Python version (trusted repositories)"),
+    ("go", "Go version (trusted repositories)"),
+    ("java", "Java version (trusted repositories)"),
+    ("ruby", "Ruby version (trusted repositories)"),
+    ("php", "PHP version (trusted repositories)"),
+    ("deno", "Deno version (trusted repositories)"),
+    ("bun", "Bun version (trusted repositories)"),
+];
+
+const TOOLCHAIN_SYMBOLS: &[(Toolchain, &str)] = &[
+    (Toolchain::Dotnet, "Before the .NET version"),
+    (Toolchain::Node, "Before the Node version"),
+    (Toolchain::Rust, "Before the Rust version"),
+    (Toolchain::Python, "Before the Python version"),
+    (Toolchain::Go, "Before the Go version"),
+    (Toolchain::Java, "Before the Java version"),
+    (Toolchain::Ruby, "Before the Ruby version"),
+    (Toolchain::Php, "Before the PHP version"),
+    (Toolchain::Deno, "Before the Deno version"),
+    (Toolchain::Bun, "Before the Bun version"),
 ];
 
 const COLOR_ROLES: &[(&str, &str)] = &[
@@ -35,19 +56,55 @@ const COLOR_ROLES: &[(&str, &str)] = &[
     ("git_staged", "Staged changes"),
     ("git_modified", "Modified files"),
     ("git_untracked", "Untracked files"),
-    ("status_error", "Exit status"),
-    ("prompt_success", "Prompt character"),
-    ("prompt_error", "Prompt after an error"),
+    ("status_error", "Error mark"),
+    ("status_success", "Success mark"),
+    ("prompt_prefix", "Design before the prompt character"),
+    ("prompt_success", "Prompt character after a success"),
+    ("prompt_error", "Prompt character after a failure"),
     ("duration", "Duration"),
     ("time", "Clock"),
     ("host", "User and host"),
     ("trust_warning", "Untrusted warning"),
+    ("dotnet", ".NET version"),
+    ("node", "Node version"),
+    ("rust", "Rust version"),
+    ("python", "Python version"),
+    ("go", "Go version"),
+    ("java", "Java version"),
+    ("ruby", "Ruby version"),
+    ("php", "PHP version"),
+    ("deno", "Deno version"),
+    ("bun", "Bun version"),
+];
+
+/// Colours for blocks; each `_block` role picks a background.
+const BLOCK_ROLES: &[(&str, &str)] = &[
+    ("block_text", "Text on blocks"),
+    ("host_block", "User and host"),
+    ("directory_block", "Directory"),
+    ("git_block", "Git"),
+    ("trust_block", "Untrusted warning"),
+    ("status_block", "Exit status"),
+    ("duration_block", "Duration"),
+    ("time_block", "Clock"),
+    ("jobs_block", "Jobs"),
+    ("plugin_block", "Plugin segments"),
+    ("dotnet_block", ".NET version"),
+    ("node_block", "Node version"),
+    ("rust_block", "Rust version"),
+    ("python_block", "Python version"),
+    ("go_block", "Go version"),
+    ("java_block", "Java version"),
+    ("ruby_block", "Ruby version"),
+    ("php_block", "PHP version"),
+    ("deno_block", "Deno version"),
+    ("bun_block", "Bun version"),
 ];
 
 const PREVIEW_COLUMNS: u16 = 60;
 const SWATCH: f32 = 14.0;
 
-fn send(message: SettingsMessage) -> Message {
+pub(super) fn send(message: SettingsMessage) -> Message {
     Message::Settings(message)
 }
 
@@ -61,21 +118,26 @@ pub fn page<'a>(
     for (name, label) in SEGMENTS {
         segments.push(segment_row(&order, name, label));
     }
-    if order.has_text {
-        segments.push(controls.note(
-            "Text written between segments in config.toml is left out when you rearrange them here.",
-        ));
+    if state.format.unsaved() {
+        segments.push(controls.note("Save the format above to rearrange segments here."));
+    } else if !order.valid {
+        segments.push(controls.note("Fix the format above to rearrange segments here."));
     }
     let colors = COLOR_ROLES
         .iter()
         .map(|(role, label)| color_row(app, state, controls, role, label))
         .collect();
-    vec![
+    let mut sections = vec![
         preview(app, state),
         controls.section(
             "Layout",
             vec![
                 controls.choice("Layout", Field::PromptLayout, &["two-line", "single-line"]),
+                controls.choice(
+                    "Blocks",
+                    Field::PromptBlocks,
+                    &["off", "powerline", "round", "slant"],
+                ),
                 controls.switch("Collapse old prompts", Field::PromptTransient),
                 controls.switch("Git change counts (trusted repositories)", Field::GitCounts),
                 controls.choice(
@@ -85,13 +147,36 @@ pub fn page<'a>(
                 ),
             ],
         ),
+        controls.section("Format", {
+            let mut rows = super::prompt_format::rows(app, state);
+            rows.push(controls.entry(
+                "Right side",
+                Field::PromptRightFormat,
+                "$duration$time",
+                220.0,
+            ));
+            rows
+        }),
         controls.section("Segments", segments),
+        controls.section(
+            "Prompt character",
+            vec![
+                controls.entry("Design shown first", Field::PromptCharacterPrefix, "", 160.0),
+                controls.switch("Exit status after the design", Field::CharacterStatus),
+                controls.entry("Success mark", Field::StatusSuccessSymbol, "✓", 160.0),
+                controls.entry("Error mark", Field::StatusSymbol, "✘", 160.0),
+                controls.entry("After a success", Field::PromptCharacter, "❯", 160.0),
+                controls.entry("After a failure", Field::PromptErrorCharacter, "❯", 160.0),
+                controls.note(
+                    "In order: the design, the exit status, then the character, as in ᓚ₍⑅^•⩊•^₎ ✓ ❯ or ᓚ₍⑅^•⩊•^₎ ✗ 1 ❯. A pipeline that fails part way shows every stage: [ ✓ | ✗ 1 ] => ✗ 1. The marks also apply to $status wherever it is placed.",
+                ),
+            ],
+        ),
         controls.section(
             "Symbols",
             vec![
-                controls.entry("Prompt character", Field::PromptCharacter, "❯", 90.0),
-                controls.entry("After an error", Field::PromptErrorCharacter, "❯", 90.0),
                 controls.entry("Home directory", Field::HomeSymbol, "~", 90.0),
+                controls.entry("Before the directory", Field::DirectorySymbol, "", 90.0),
                 controls.entry("Git branch", Field::GitSymbol, "", 90.0),
                 controls.number(
                     "Directory depth (0 shows all)",
@@ -108,103 +193,182 @@ pub fn page<'a>(
                 ),
             ],
         ),
+        controls.section(
+            "Toolchain symbols",
+            TOOLCHAIN_SYMBOLS
+                .iter()
+                .map(|(tool, label)| {
+                    controls.entry(label, Field::ToolchainSymbol(*tool), "", 90.0)
+                })
+                .collect(),
+        ),
         controls.section("Colours", colors),
-    ]
+    ];
+    if state.draft.prompt.blocks != PromptBlocks::Off {
+        let mut block_colors = vec![controls.note(
+            "A block without a colour of its own takes its segment's. The terminal draws the edges between blocks itself; icons in symbols, and the edges in the preview above, come from a Nerd Font when one is installed.",
+        )];
+        block_colors.extend(
+            BLOCK_ROLES
+                .iter()
+                .map(|(role, label)| color_row(app, state, controls, role, label)),
+        );
+        sections.push(controls.section("Block colours", block_colors));
+    }
+    sections
 }
 
-/// Which segments sit on each side of the prompt, in order.
+/// Both formats as parsed items. Segments are rearranged in place, so text written
+/// around them, such as a frame, stays where it is.
 struct Order {
-    left: Vec<String>,
-    right: Vec<String>,
-    has_text: bool,
+    left: Vec<FormatItem>,
+    right: Vec<FormatItem>,
+    /// Whether both formats parse and nothing unsaved is typed in the editor; otherwise
+    /// the format is only edited as text.
+    valid: bool,
 }
 
 impl Order {
     fn of(state: &SettingsState) -> Self {
         let prompt = &state.draft.prompt;
-        let (left, text_left) = names(&prompt.format);
-        let (right, text_right) = names(&prompt.right_format);
+        let valid = !state.format.unsaved()
+            && Format::parse(&prompt.format).is_ok()
+            && Format::parse(&prompt.right_format).is_ok();
         Self {
-            left,
-            right,
-            has_text: text_left || text_right,
+            left: Format::parse_lenient(&prompt.format).items().to_vec(),
+            right: Format::parse_lenient(&prompt.right_format).items().to_vec(),
+            valid,
         }
     }
 
     fn side(&self, name: &str) -> Option<(bool, usize)> {
-        let find = |list: &[String]| list.iter().position(|item| item == name);
+        let find = |list: &[FormatItem]| {
+            list.iter()
+                .position(|item| item_name(item).as_deref() == Some(name))
+        };
         find(&self.left)
             .map(|index| (true, index))
             .or_else(|| find(&self.right).map(|index| (false, index)))
     }
 
-    fn edits(&self) -> SettingsMessage {
-        let format = |names: &[String]| names.iter().map(|name| format!("${name}")).collect();
-        SettingsMessage::SetAll(vec![
-            (Field::PromptFormat, Value::Text(format(&self.left))),
-            (Field::PromptRightFormat, Value::Text(format(&self.right))),
-        ])
+    /// Both formats written back as text, if they still read as these items.
+    fn edits(&self, left: &[FormatItem], right: &[FormatItem]) -> Option<SettingsMessage> {
+        let text = |items: &[FormatItem]| {
+            let text = format_text(items);
+            let reads_back =
+                Format::parse(&text).is_ok_and(|parsed| merged(parsed.items()) == merged(items));
+            reads_back.then_some(text)
+        };
+        let (left, right) = (text(left)?, text(right)?);
+        self.valid.then(|| {
+            SettingsMessage::SetAll(vec![
+                (Field::PromptFormat, Value::Text(left)),
+                (Field::PromptRightFormat, Value::Text(right)),
+            ])
+        })
     }
 
-    fn placed(&self, name: &str, left: Option<bool>) -> SettingsMessage {
-        let mut order = Self {
-            left: self.left.clone(),
-            right: self.right.clone(),
-            has_text: self.has_text,
+    /// Takes the segment off both sides, then adds it to the end of one: on the left,
+    /// just before the prompt character if the format places one.
+    fn placed(&self, name: &str, left: Option<bool>) -> Option<SettingsMessage> {
+        let others = |list: &[FormatItem]| -> Vec<FormatItem> {
+            list.iter()
+                .filter(|item| item_name(item).as_deref() != Some(name))
+                .cloned()
+                .collect()
         };
-        order.left.retain(|item| item != name);
-        order.right.retain(|item| item != name);
+        let (mut on_left, mut on_right) = (others(&self.left), others(&self.right));
         match left {
-            Some(true) => order.left.push(name.to_owned()),
-            Some(false) => order.right.push(name.to_owned()),
+            Some(true) => {
+                let closing_newline = on_left.last().is_some_and(|item| {
+                    matches!(item, FormatItem::Literal(text) if text.contains('\n') && text.trim().is_empty())
+                });
+                let at = on_left
+                    .iter()
+                    .position(|item| *item == FormatItem::Segment(SegmentKind::Character))
+                    .unwrap_or(on_left.len() - usize::from(closing_newline));
+                on_left.insert(at, segment_item(name)?);
+            }
+            Some(false) => on_right.push(segment_item(name)?),
             None => {}
         }
-        order.edits()
+        self.edits(&on_left, &on_right)
     }
 
+    /// Swaps the segment with the one before or after it; text stays in place.
     fn moved(&self, name: &str, earlier: bool) -> Option<SettingsMessage> {
         let (on_left, index) = self.side(name)?;
-        let mut order = Self {
-            left: self.left.clone(),
-            right: self.right.clone(),
-            has_text: self.has_text,
-        };
-        let list = if on_left {
-            &mut order.left
-        } else {
-            &mut order.right
+        let (mut left, mut right) = (self.left.clone(), self.right.clone());
+        let list = if on_left { &mut left } else { &mut right };
+        let movable = |item: &FormatItem| {
+            item_name(item).is_some_and(|name| name != SegmentKind::Character.name())
         };
         let other = if earlier {
-            index.checked_sub(1)?
+            list[..index].iter().rposition(movable)?
         } else {
-            (index + 1 < list.len()).then_some(index + 1)?
+            index + 1 + list[index + 1..].iter().position(movable)?
         };
         list.swap(index, other);
-        Some(order.edits())
+        self.edits(&left, &right)
     }
 }
 
-/// Segment and plugin names in a format, and whether it also holds literal text.
-fn names(format: &str) -> (Vec<String>, bool) {
-    let mut names = Vec::new();
-    let mut has_text = false;
-    for item in Format::parse_lenient(format).items() {
-        match item {
-            FormatItem::Segment(kind) => names.push(kind.name().to_owned()),
-            FormatItem::Plugin { plugin, name } => names.push(format!("{plugin}.{name}")),
-            FormatItem::Literal(text) => {
-                has_text |= !text.trim().is_empty() || text.contains('\n');
+/// The name a segment row knows an item by.
+fn item_name(item: &FormatItem) -> Option<String> {
+    match item {
+        FormatItem::Segment(kind) => Some(kind.name().to_owned()),
+        FormatItem::Plugin { plugin, name } => Some(format!("{plugin}.{name}")),
+        FormatItem::Literal(_) | FormatItem::Styled { .. } => None,
+    }
+}
+
+fn segment_item(name: &str) -> Option<FormatItem> {
+    SegmentKind::from_name(name)
+        .map(FormatItem::Segment)
+        .or_else(|| {
+            let (plugin, name) = name.split_once('.')?;
+            Some(FormatItem::Plugin {
+                plugin: plugin.to_owned(),
+                name: name.to_owned(),
+            })
+        })
+}
+
+/// A format written back as text.
+fn format_text(items: &[FormatItem]) -> String {
+    items
+        .iter()
+        .map(|item| match item {
+            FormatItem::Literal(text) => text.replace('$', "$$"),
+            FormatItem::Styled { text, style } => format!("[{}]({style})", text.replace('$', "$$")),
+            FormatItem::Segment(kind) => format!("${}", kind.name()),
+            FormatItem::Plugin { plugin, name } => format!("${plugin}.{name}"),
+        })
+        .collect()
+}
+
+/// Items with neighbouring plain text joined, as a parse would read them.
+fn merged(items: &[FormatItem]) -> Vec<FormatItem> {
+    let mut out: Vec<FormatItem> = Vec::new();
+    for item in items {
+        match (out.last_mut(), item) {
+            (_, FormatItem::Literal(text)) if text.is_empty() => {}
+            (Some(FormatItem::Literal(previous)), FormatItem::Literal(text)) => {
+                previous.push_str(text)
             }
+            _ => out.push(item.clone()),
         }
     }
-    (names, has_text)
+    out
 }
 
 fn segment_row<'a>(order: &Order, name: &'static str, label: &'a str) -> Element<'a, Message> {
     let side = order.side(name).map(|(left, _)| left);
     let choice = |caption: &'a str, target: Option<bool>| {
         let chosen = side == target;
-        let message = (!chosen).then(|| send(order.placed(name, target)));
+        let message = (!chosen)
+            .then(|| order.placed(name, target).map(send))
+            .flatten();
         button(text(caption).size(12).center())
             .width(Length::Fixed(52.0))
             .padding([4, 6])
@@ -252,114 +416,23 @@ fn segment_row<'a>(order: &Order, name: &'static str, label: &'a str) -> Element
     )
 }
 
-/// The prompt as it would look in a git repository, three seconds after a command.
-fn preview<'a>(app: &App, state: &SettingsState) -> Element<'a, Message> {
-    let config = &state.draft.prompt;
-    let roles = config.colors.apply(&app.theme.roles);
-    let mut input = state.prompt_input.clone();
-    input.status = i32::from(state.show_failure);
-    input.pipestatus = vec![input.status];
-    let git = GitInfo {
-        head: Head::Branch("main".into()),
-        staged: 2,
-        modified: 1,
-        untracked: 3,
-        conflicted: 0,
-        ahead: 1,
-        behind: 0,
-        complete: true,
-    };
-    let laid = lay_out(&input, config, &roles, Some(&git), &NoPlugins);
-    let palette = &app.palette;
-    let mut lines = Column::new().spacing(2);
-    let count = laid.lines.len();
-    for (index, line) in laid.lines.iter().enumerate() {
-        let mut shown = Row::new().push(styled(line, palette));
-        if index + 1 == count && !laid.right.is_empty() {
-            shown = shown
-                .push(Space::new().width(Fill))
-                .push(styled(&laid.right, palette));
+/// `base` with `color` picked for `role`: the background of a block, else the text.
+pub(super) fn colored(base: Style, role: &str, color: ColorRef) -> Style {
+    if paints_background(role) {
+        Style {
+            background: Some(color),
+            ..base
         }
-        lines = lines.push(shown);
-    }
-    let background = to_iced(palette.background);
-    let border = to_iced(mix(palette.background, palette.foreground, 0.15));
-    let failed = state.show_failure;
-    let toggle = button(
-        text(if failed {
-            "Show success"
-        } else {
-            "Show after an error"
-        })
-        .size(11),
-    )
-    .padding([3, 8])
-    .on_press(send(SettingsMessage::ShowFailure(!failed)))
-    .style(button::secondary);
-    column![
-        row![
-            text("Preview").size(13).color(to_iced(mix(
-                palette.foreground,
-                palette.background,
-                0.4
-            ))),
-            Space::new().width(Fill),
-            toggle
-        ]
-        .align_y(iced::Center),
-        container(lines)
-            .padding([14, 16])
-            .width(Fill)
-            .style(move |_| container::Style {
-                background: Some(Background::Color(background)),
-                border: Border {
-                    color: border,
-                    width: 1.0,
-                    radius: 10.0.into(),
-                },
-                ..container::Style::default()
-            }),
-    ]
-    .spacing(6)
-    .into()
-}
-
-fn styled<'a>(line: &[StyledText], palette: &RenderPalette) -> Element<'a, Message> {
-    let spans: Vec<Span<'a, (), Font>> = line
-        .iter()
-        .map(|piece| {
-            let weight = if piece.style.bold {
-                font::Weight::Bold
-            } else {
-                font::Weight::Normal
-            };
-            Span::new(piece.text.clone())
-                .color(style_color(&piece.style, palette))
-                .font(Font {
-                    weight,
-                    ..Font::MONOSPACE
-                })
-        })
-        .collect();
-    rich_text(spans).size(13).into()
-}
-
-fn ansi(palette: &RenderPalette, color: ColorRef) -> [u8; 3] {
-    match color {
-        ColorRef::Ansi(AnsiColor(index)) => palette.indexed[usize::from(index)],
-        ColorRef::Rgb(rgb) => [rgb.0, rgb.1, rgb.2],
-    }
-}
-
-fn style_color(style: &Style, palette: &RenderPalette) -> Color {
-    let base = style
-        .color
-        .map_or(palette.foreground, |color| ansi(palette, color));
-    to_iced(if style.dim {
-        mix(base, palette.background, 0.4)
     } else {
-        base
-    })
+        Style {
+            color: Some(color),
+            ..base
+        }
+    }
+}
+
+fn paints_background(role: &str) -> bool {
+    role.ends_with("_block")
 }
 
 /// The theme's style for a role, read by its config name.
@@ -382,6 +455,20 @@ pub(super) fn sample_input() -> PromptInput {
     input.read_only = false;
     input.trust_warning = false;
     input.final_rendering = false;
+    input.toolchains = [
+        (Toolchain::Dotnet, "8.0.100"),
+        (Toolchain::Node, "20.11.0"),
+        (Toolchain::Rust, "1.90.0"),
+        (Toolchain::Python, "3.12.1"),
+        (Toolchain::Go, "1.22.0"),
+        (Toolchain::Java, "21.0.2"),
+        (Toolchain::Ruby, "3.3.0"),
+        (Toolchain::Php, "8.3.1"),
+        (Toolchain::Deno, "2.1.4"),
+        (Toolchain::Bun, "1.1.38"),
+    ]
+    .map(|(tool, version)| (tool, version.to_owned()))
+    .into();
     input
 }
 
@@ -398,12 +485,16 @@ fn color_row<'a>(
     let palette = &app.palette;
     let foreground = to_iced(palette.foreground);
     let set = move |color: ColorRef| {
-        let style = Style {
-            color: Some(color),
-            ..base
-        };
+        let style = colored(base, role, color);
         send(SettingsMessage::Set(field, Value::Text(style.to_string())))
     };
+    let picked = chosen.and_then(|style| {
+        if paints_background(role) {
+            style.background
+        } else {
+            style.color
+        }
+    });
     let theme_chip = button(text("Theme").size(11))
         .padding([2, 7])
         .on_press_maybe(
@@ -434,7 +525,7 @@ fn color_row<'a>(
     for index in 0..16u8 {
         let color = ColorRef::Ansi(AnsiColor(index));
         let fill = to_iced(ansi(palette, color));
-        let selected = chosen.and_then(|style| style.color) == Some(color);
+        let selected = picked == Some(color);
         swatches = swatches.push(
             button(Space::new().width(SWATCH).height(SWATCH))
                 .padding(0)
@@ -454,10 +545,7 @@ fn color_row<'a>(
                 }),
         );
     }
-    let custom = match (
-        controls.pending(field),
-        chosen.and_then(|style| style.color),
-    ) {
+    let custom = match (controls.pending(field), picked) {
         (Some(Value::Text(typed)), _) => typed,
         (_, Some(ColorRef::Rgb(rgb))) => format!("#{:02x}{:02x}{:02x}", rgb.0, rgb.1, rgb.2),
         _ => String::new(),
@@ -478,6 +566,17 @@ fn color_row<'a>(
             ..Font::MONOSPACE
         })
         .color(style_color(&base, palette));
+    // Text on blocks shows on a block, as the accent, since alone it is the background.
+    let behind = base
+        .background
+        .or((role == "block_text").then_some(ColorRef::Ansi(AnsiColor(4))))
+        .map(|color| Background::Color(to_iced(ansi(palette, color))));
+    let sample = container(sample)
+        .padding([0, 4])
+        .style(move |_| container::Style {
+            background: behind,
+            ..container::Style::default()
+        });
     column![
         row![text(label).size(13).width(Fill), sample].align_y(iced::Center),
         row![swatches, Space::new().width(Fill), hex].align_y(iced::Center),
@@ -509,14 +608,26 @@ mod tests {
     }
 
     #[test]
+    fn a_colour_picked_for_a_block_fills_its_background() {
+        let red = ColorRef::Ansi(AnsiColor(1));
+        let base: Style = "bold white".parse().unwrap();
+        assert_eq!(
+            colored(base, "git_block", red).to_string(),
+            "bold white on red"
+        );
+        assert_eq!(colored(base, "path", red).to_string(), "bold red");
+        assert_eq!(colored(base, "block_text", red).to_string(), "bold red");
+    }
+
+    #[test]
     fn segments_move_between_sides_and_reorder() {
         let order = order("$directory$git", "$time");
         assert_eq!(
-            formats(order.placed("time", Some(true))),
+            formats(order.placed("time", Some(true)).unwrap()),
             ("$directory$git$time".into(), String::new())
         );
         assert_eq!(
-            formats(order.placed("git", None)),
+            formats(order.placed("git", None).unwrap()),
             ("$directory".into(), "$time".into())
         );
         assert_eq!(
@@ -527,12 +638,51 @@ mod tests {
     }
 
     #[test]
-    fn hand_written_text_between_segments_is_noticed() {
-        assert!(order("$directory on $git", "").has_text);
-        assert!(!order("$directory$git", "$time").has_text);
-        assert!(
-            order("$directory\n$git", "").has_text,
-            "a line break is text too"
+    fn rearranging_keeps_the_text_between_segments() {
+        let framed = order(
+            "╭ $user @ $directory\n╰─ [ᓚ](magenta) $status $character",
+            "$time",
         );
+        assert_eq!(
+            formats(framed.placed("git", Some(true)).unwrap()).0,
+            "╭ $user @ $directory\n╰─ [ᓚ](magenta) $status $git$character"
+        );
+        assert_eq!(
+            formats(framed.placed("user", None).unwrap()).0,
+            "╭  @ $directory\n╰─ [ᓚ](magenta) $status $character"
+        );
+        assert_eq!(
+            formats(framed.moved("user", false).unwrap()).0,
+            "╭ $directory @ $user\n╰─ [ᓚ](magenta) $status $character"
+        );
+        assert!(
+            framed.moved("status", false).is_none(),
+            "the character is not a place to swap with"
+        );
+    }
+
+    #[test]
+    fn a_segment_added_on_the_left_stays_before_a_closing_newline() {
+        let order = order("$directory $git\n", "");
+        assert_eq!(
+            formats(order.placed("time", Some(true)).unwrap()).0,
+            "$directory $git$time\n"
+        );
+    }
+
+    #[test]
+    fn segments_wait_while_the_format_has_unsaved_typing() {
+        let mut config = perilune_config::Config::default();
+        config.prompt.format = "$directory$git".into();
+        let mut state = SettingsState::from_config(&config);
+        state.format = super::super::prompt_format::FormatEditor::typing("$directory$git", "$git");
+        assert!(Order::of(&state).placed("time", Some(true)).is_none());
+    }
+
+    #[test]
+    fn a_format_that_does_not_parse_cannot_be_rearranged() {
+        let broken = order("$directory$gti", "");
+        assert!(broken.placed("git", Some(true)).is_none());
+        assert!(broken.moved("directory", false).is_none());
     }
 }

@@ -17,6 +17,7 @@ use perilune_term::alacritty_terminal::vte::ansi::{CursorShape as TermCursorShap
 
 use crate::colors::RenderPalette;
 use crate::events::{self, AppEvent};
+use crate::identity;
 use crate::layout::SavedWindow;
 use crate::overlay::Overlay;
 use crate::pane::{Origin, Pane, PaneId, StartOptions};
@@ -24,6 +25,7 @@ use crate::terminal_view::Pointer;
 use crate::workspace::WindowState;
 
 const BLINK_INTERVAL: Duration = Duration::from_millis(530);
+/// How often agents in open tabs are looked at, and the sidebar refreshed.
 
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -58,10 +60,18 @@ pub enum Message {
     LastOutput(window::Id, Result<Option<String>, String>),
     Blink,
     DismissNotice,
+    AgentsTick,
+    AgentsLoaded(Option<Arc<crate::agents::Shown>>),
+    AgentStatuses(crate::agents::Statuses),
+    OpenAgent(window::Id, SessionId),
+    CloseFloating(window::Id),
+    Files(window::Id, crate::files::FilesMessage),
 }
 
 pub struct App {
     pub paths: Paths,
+    /// The copy of perilune-host and peri that sessions start from.
+    pub binaries: Option<crate::binaries::Binaries>,
     pub config: Config,
     pub theme: Theme,
     pub palette: RenderPalette,
@@ -69,6 +79,8 @@ pub struct App {
     pub iced_theme: iced::Theme,
     pub system_variant: Variant,
     pub font: FontSpec,
+    /// The terminal's family, for widgets that should match it.
+    pub widget_font: iced::Font,
     pub font_delta: f32,
     pub bindings: BTreeMap<Chord, AppAction>,
     pub windows: BTreeMap<window::Id, WindowState>,
@@ -87,8 +99,18 @@ pub struct App {
     pub hovered_link: Option<(PaneId, String)>,
     pub settings: Option<crate::settings::SettingsWindow>,
     pub menu: Option<crate::menu::MenuBar>,
+    pub agents: crate::agents::AgentsState,
     pub last_focused: Option<window::Id>,
     pub tab_drag: Option<crate::tab_drag::TabDrag>,
+    /// The modifier keys held, for clicks that select in the files sidebar.
+    pub modifiers: keyboard::Modifiers,
+    pub file_icons: crate::files::icons::Icons,
+    pub file_names: crate::files::icons::Associations,
+    /// The selection the files context menu now showing was opened for.
+    pub files_menu_for: Option<crate::files::actions::MenuFor>,
+    /// Each sidebar's revision when the watched folders were last worked out.
+    pub files_watch_key: Vec<(window::Id, u64)>,
+    pub files_watcher: Option<crate::files::watch::Watcher>,
     _watcher: Option<ConfigWatcher>,
 }
 
@@ -116,8 +138,10 @@ pub fn boot() -> (App, Task<Message>) {
         .theme_for(Variant::Dark, &paths)
         .unwrap_or_else(|_| Theme::default_dark());
     let palette = RenderPalette::from_theme(&theme);
+    let file_icons = crate::files::icons::Icons::new(&palette);
     let mut app = App {
         font: font_spec(&config, 0.0),
+        widget_font: perilune_render::widget_font(&config.app.font_family),
         bindings: config.keys.app_bindings(),
         iced_theme: crate::chrome::iced_theme(&theme),
         shared_palette: Arc::new(RwLock::new(palette.clone())),
@@ -137,19 +161,29 @@ pub fn boot() -> (App, Task<Message>) {
         pending_adopt: VecDeque::new(),
         live_at_launch: Vec::new(),
         last_notification: None,
+        agents: crate::agents::AgentsState::default(),
         abandoned: HashMap::new(),
         hovered_link: None,
         settings: None,
         menu: None,
         last_focused: None,
         tab_drag: None,
+        modifiers: keyboard::Modifiers::default(),
+        file_icons,
+        file_names: crate::files::icons::Associations::load(),
+        files_menu_for: None,
+        files_watch_key: Vec::new(),
+        files_watcher: None,
         _watcher: watcher
             .map_err(|err| eprintln!("perilune: config changes will need a restart: {err}"))
             .ok(),
+        binaries: crate::binaries::Binaries::install(&paths),
         paths,
         config,
     };
     app.load_layout();
+    #[cfg(debug_assertions)]
+    crate::drive::listen();
     let open = app.open_window();
     (
         app,
@@ -183,14 +217,14 @@ fn font_spec(config: &Config, delta: f32) -> FontSpec {
 
 impl App {
     pub fn open_window(&mut self) -> Task<Message> {
-        let (id, opened) = window::open(window::Settings {
+        let (id, opened) = window::open(identity::apply(window::Settings {
             size: Size::new(960.0, 640.0),
             min_size: Some(Size::new(320.0, 200.0)),
             exit_on_close_request: false,
             transparent: cfg!(target_os = "macos") || self.config.app.opacity < 1.0,
             platform_specific: content_under_titlebar(),
             ..window::Settings::default()
-        });
+        }));
         self.windows.insert(id, WindowState::new());
         self.refresh_cells();
         opened.map(Message::WindowOpened)
@@ -200,10 +234,12 @@ impl App {
         if self.is_settings_window(window) {
             return "Settings".to_owned();
         }
+        // The tab's pane, not the floating one over it.
         let label = self
             .windows
             .get(&window)
-            .and_then(WindowState::focused_pane)
+            .and_then(WindowState::active_tab)
+            .and_then(crate::workspace::Tab::focused_pane)
             .and_then(|pane| self.panes.get(&pane))
             .map(Pane::label);
         match label {
@@ -250,8 +286,18 @@ impl App {
             iced::system::theme_changes().map(Message::SystemTheme),
         ];
         subscriptions.push(event::listen_with(crate::tab_drag::releases));
+        subscriptions.push(self.agent_subscriptions());
         if self.tab_drag.is_some() {
             subscriptions.push(event::listen_with(crate::tab_drag::moves));
+        }
+        let dragging_rows = self.windows.values().any(|state| {
+            state
+                .files
+                .as_ref()
+                .is_some_and(crate::files::FilesPanel::is_dragging)
+        });
+        if dragging_rows {
+            subscriptions.push(event::listen_with(crate::files::view::drag_events));
         }
         if self.config.app.cursor.blink && self.windows.values().any(|window| window.focused) {
             subscriptions.push(time::every(BLINK_INTERVAL).map(|_| Message::Blink));
@@ -269,6 +315,18 @@ impl App {
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        let task = Task::batch([self.dispatch(message), self.follow_tuis()]);
+        // An open files sidebar follows its window's focused pane wherever that moved.
+        if self.windows.values().any(|state| state.files.is_some()) || self.files_watcher.is_some()
+        {
+            let follow = self.follow_files();
+            self.watch_files();
+            return Task::batch([task, follow]);
+        }
+        task
+    }
+
+    fn dispatch(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::Event(event) => self.on_event(event),
             Message::Keyboard(window, event) => self.on_keyboard(window, event),
@@ -316,6 +374,7 @@ impl App {
                 {
                     tab.focus = handle;
                 }
+                self.unfocus_files(window);
                 Task::none()
             }
             Message::PaneResized(window, event) => {
@@ -352,8 +411,8 @@ impl App {
                 bounds,
             } => {
                 let scale = self.scale_of_pane(pane);
-                let cell = crate::workspace::find_window(self.windows.iter(), pane)
-                    .and_then(|(window, _)| self.windows.get(&window))
+                let cell = crate::workspace::window_of(self.windows.iter(), pane)
+                    .and_then(|window| self.windows.get(&window))
                     .map_or_else(
                         || {
                             Size::new(
@@ -414,6 +473,18 @@ impl App {
                 self.notice = None;
                 Task::none()
             }
+            Message::AgentsTick => self.on_agents_tick(),
+            Message::AgentStatuses(statuses) => self.on_agent_statuses(statuses),
+            Message::AgentsLoaded(shown) => {
+                self.on_agents_loaded(shown);
+                Task::none()
+            }
+            Message::OpenAgent(window, session) => self.open_session_in(window, session),
+            Message::CloseFloating(window) => {
+                self.close_floating(window);
+                Task::none()
+            }
+            Message::Files(window, message) => self.on_files(window, message),
         }
     }
 
@@ -451,6 +522,7 @@ impl App {
         options.cwd = cwd
             .map(Into::into)
             .or_else(|| std::env::var_os("HOME").map(Into::into));
+        options.host_binary = self.binaries.as_ref().map(crate::binaries::Binaries::host);
         options.foreground = Some(self.theme.palette.foreground.to_hex());
         options.background = Some(self.theme.palette.background.to_hex());
         options
@@ -475,19 +547,75 @@ impl App {
     }
 
     pub fn new_session_pane(&mut self, window: window::Id, cwd: Option<String>) -> PaneId {
-        let origin = Origin::New(self.spawn_options(cwd));
-        self.start_pane(origin, Some(window))
+        let mut options = self.spawn_options(cwd);
+        // The shell starts at the pane's size, so what it runs first sees the right width.
+        if let Some(size) = self.estimated_grid(window) {
+            options.size = size;
+        }
+        self.start_pane(Origin::New(options), Some(window))
     }
 
     pub fn attach_pane(&mut self, window: window::Id, session: SessionId) -> PaneId {
         self.start_pane(Origin::Attach(session), Some(window))
     }
 
+    /// A program in `from` asked to show `session`, as `peri agents` does. Asked from the
+    /// floating agents pane, that pane closes once the session shows.
+    pub fn open_session(&mut self, from: PaneId, session: SessionId) -> Task<Message> {
+        let floating = self.floating_window(from);
+        let Some(window) = floating.or_else(|| {
+            crate::workspace::find_window(self.windows.iter(), from).map(|(window, _)| window)
+        }) else {
+            return Task::none();
+        };
+        let task = self.open_session_in(window, session);
+        if let Some(window) = floating {
+            self.close_floating(window);
+        }
+        task
+    }
+
+    /// The tab showing `session` comes to the front, or it opens in a new tab in `window`.
+    /// Sessions that are not running are ignored, so stray output cannot open dead tabs.
+    pub fn open_session_in(&mut self, window: window::Id, session: SessionId) -> Task<Message> {
+        let shown = self
+            .panes
+            .values()
+            .find(|pane| pane.session_id() == Some(session))
+            .map(|pane| pane.id);
+        if let Some(shown) = shown
+            && let Some((window, tab)) = crate::workspace::find_window(self.windows.iter(), shown)
+        {
+            if let Some(state) = self.windows.get_mut(&window) {
+                state.select(tab);
+                if let Some(tab) = state.active_tab_mut()
+                    && let Some(handle) = tab.handle_of(shown)
+                {
+                    tab.focus = handle;
+                }
+            }
+            return window::gain_focus(window);
+        }
+        if !self.windows.contains_key(&window) || !self.paths.socket_path(session.as_str()).exists()
+        {
+            return Task::none();
+        }
+        let pane = self.attach_pane(window, session);
+        if let Some(state) = self.windows.get_mut(&window) {
+            state.add_tab(pane);
+        }
+        self.save_layout();
+        Task::none()
+    }
+
     fn estimated_grid(&self, window: window::Id) -> Option<WinSize> {
         let state = self.windows.get(&window)?;
         let cell = state.cell;
         let padding = f32::from(self.config.app.padding) * 2.0;
-        let columns = ((state.size.width - padding) / cell.width).floor().max(2.0) as u16;
+        let (left, right) = state.sidebar_widths();
+        let columns = ((state.size.width - padding - left - right) / cell.width)
+            .floor()
+            .max(2.0) as u16;
         let chrome = crate::chrome::TAB_BAR_HEIGHT + state.titlebar;
         let rows = ((state.size.height - padding - chrome) / cell.height)
             .floor()
@@ -496,8 +624,8 @@ impl App {
     }
 
     pub fn scale_of_pane(&self, pane: PaneId) -> f32 {
-        crate::workspace::find_window(self.windows.iter(), pane)
-            .and_then(|(window, _)| self.windows.get(&window))
+        crate::workspace::window_of(self.windows.iter(), pane)
+            .and_then(|window| self.windows.get(&window))
             .map_or(1.0, |state| state.scale)
     }
 
@@ -515,6 +643,7 @@ impl App {
         match self.config.theme_for(self.system_variant, &self.paths) {
             Ok(theme) => {
                 self.palette = RenderPalette::from_theme(&theme);
+                self.file_icons = crate::files::icons::Icons::new(&self.palette);
                 if let Ok(mut shared) = self.shared_palette.write() {
                     *shared = self.palette.clone();
                 }
@@ -533,6 +662,7 @@ impl App {
         }
         self.bindings = self.config.keys.app_bindings();
         self.font = font_spec(&self.config, self.font_delta);
+        self.widget_font = perilune_render::widget_font(&self.config.app.font_family);
         self.refresh_cells();
         self.apply_theme();
         if let Some(menu) = &self.menu {

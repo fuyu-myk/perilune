@@ -14,7 +14,7 @@ use perilune_safety::text::strip;
 use perilune_term::alacritty_terminal::event::{Event as TermEvent, EventListener, WindowSize};
 use perilune_term::alacritty_terminal::index::Point as GridPoint;
 use perilune_term::alacritty_terminal::selection::{Selection, SelectionType};
-use perilune_term::alacritty_terminal::term::Config as TermConfig;
+use perilune_term::alacritty_terminal::term::{Config as TermConfig, TermMode};
 use perilune_term::alacritty_terminal::vte::ansi::Rgb;
 use perilune_term::{Marker, Screen, TermSize, sanitize_title};
 
@@ -90,12 +90,18 @@ pub struct Pane {
     pub state: PaneState,
     pub title: Option<String>,
     pub cwd: Option<String>,
+    /// The machine `cwd` is on, when the shell reported one other than this.
+    pub remote: Option<String>,
     pub size: WinSize,
     pub clipboard: ClipboardPermission,
     pub scroll_remainder: f32,
     pub selection_anchor: Option<SelectionAnchor>,
     pub new_session: bool,
     released: Arc<AtomicBool>,
+    /// A command is running: the shell marked one started and no prompt since.
+    running: Arc<AtomicBool>,
+    /// The alternate screen is up, as full-screen programs use.
+    tui: Arc<AtomicBool>,
     reported_size: Arc<Mutex<WinSize>>,
 }
 
@@ -121,7 +127,11 @@ impl Pane {
         let released = Arc::new(AtomicBool::new(false));
         let new_session = matches!(origin, Origin::New(_));
         let reported_size = Arc::new(Mutex::new(size));
+        let running = Arc::new(AtomicBool::new(false));
+        let tui = Arc::new(AtomicBool::new(false));
         let reader = Reader {
+            running: Arc::clone(&running),
+            tui: Arc::clone(&tui),
             id,
             screen: Arc::clone(&screen),
             marks: Arc::clone(&marks),
@@ -145,6 +155,9 @@ impl Pane {
             state: PaneState::Connecting,
             title: None,
             cwd: None,
+            remote: None,
+            running,
+            tui,
             size,
             clipboard: ClipboardPermission::Ask,
             scroll_remainder: 0.0,
@@ -168,6 +181,30 @@ impl Pane {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         marks.jump(screen.term_mut(), earlier);
+    }
+
+    /// Types `bytes` only while process group `group` holds the terminal; the host
+    /// checks, so a program that has taken over never receives them.
+    pub fn type_while_holding(&self, group: i32, bytes: &[u8]) {
+        let message = perilune_proto::ClientMessage::Type {
+            group: Some(group),
+            bytes: bytes.to_vec(),
+        };
+        if let Some(sender) = &self.sender
+            && sender.send(&message).is_err()
+        {
+            eprintln!("perilune: could not write to session");
+        }
+    }
+
+    /// Whether a full-screen program has the alternate screen up.
+    pub fn in_tui(&self) -> bool {
+        self.tui.load(Ordering::Acquire)
+    }
+
+    /// Whether a command the shell started is still running.
+    pub fn is_running(&self) -> bool {
+        self.running.load(Ordering::Acquire)
     }
 
     pub fn send(&self, bytes: &[u8]) {
@@ -244,6 +281,8 @@ struct Reader {
     size: Arc<Mutex<WinSize>>,
     released: Arc<AtomicBool>,
     sync_timer: Arc<AtomicBool>,
+    running: Arc<AtomicBool>,
+    tui: Arc<AtomicBool>,
 }
 
 struct Attached {
@@ -358,6 +397,8 @@ impl Reader {
 
     fn feed(&self, bytes: &[u8]) {
         let mut cwd = None;
+        let mut opens = Vec::new();
+        let mut panels = Vec::new();
         let mut screen = self
             .screen
             .lock()
@@ -367,12 +408,36 @@ impl Reader {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         screen.feed(bytes, |term, _, marker| match marker {
-            Some(Marker::WorkingDirectory { path, .. }) => cwd = Some(path.clone()),
-            Some(Marker::PromptStart) => marks.prompt_started(term),
+            Some(Marker::WorkingDirectory { host, path }) => {
+                cwd = Some((host.clone(), path.clone()))
+            }
+            Some(Marker::PromptStart) => {
+                self.running.store(false, Ordering::Release);
+                marks.prompt_started(term);
+            }
+            Some(Marker::CommandStart { .. }) => self.running.store(true, Ordering::Release),
+            Some(Marker::CommandEnd { .. }) => self.running.store(false, Ordering::Release),
             Some(Marker::InputStart) => marks.input_started(term),
+            Some(Marker::OpenSession(id)) => opens.extend(id.parse::<SessionId>().ok()),
+            Some(Marker::AgentsPanel) => panels.push(AppEvent::AgentsPanel(self.id)),
+            Some(Marker::LogPanel) => panels.push(AppEvent::LogPanel(self.id)),
+            Some(Marker::PanelClosed) => panels.push(AppEvent::PanelClosed(self.id)),
             _ => {}
         });
         drop(marks);
+        let alternate = screen.term().mode().contains(TermMode::ALT_SCREEN);
+        if self.tui.swap(alternate, Ordering::AcqRel) != alternate {
+            events::send(AppEvent::Tui(self.id));
+        }
+        for panel in panels {
+            events::send(panel);
+        }
+        for session in opens {
+            events::send(AppEvent::OpenSession {
+                pane: self.id,
+                session,
+            });
+        }
         screen.flush_expired_sync();
         if let Some(deadline) = screen.sync_deadline() {
             self.flush_sync_at(deadline);
@@ -388,10 +453,11 @@ impl Reader {
                 }
             });
         }
-        if let Some(path) = cwd {
+        if let Some((host, path)) = cwd {
             events::send(AppEvent::WorkingDirectory {
                 pane: self.id,
                 path,
+                remote: (!perilune_pty::is_local_host(&host)).then_some(host),
             });
         }
     }

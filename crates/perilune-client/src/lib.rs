@@ -1,5 +1,7 @@
 //! Blocking session client used by the Perilune app and `peri`.
 
+mod agents;
+pub mod claude;
 mod discovery;
 mod spawn;
 
@@ -14,6 +16,10 @@ use perilune_proto::{
     SessionId, SessionInfo, SessionName, WinSize, read_frame, write_frame,
 };
 
+pub use agents::{
+    Board, ExternalAgent, SessionAgent, ago, elsewhere, folder_name, history, in_sessions,
+    status_of, still_running,
+};
 pub use discovery::{SessionEntry, list_sessions, live_sessions, prune_stale};
 pub use spawn::{SpawnOptions, default_shell, sibling_binary, spawn_host};
 
@@ -35,6 +41,8 @@ pub enum ClientError {
     Closed,
     #[error("could not start a session: {0}")]
     Spawn(String),
+    #[error("the session host declined: {0}")]
+    Refused(String),
     #[error(transparent)]
     Frame(#[from] FrameError),
     #[error(transparent)]
@@ -87,9 +95,32 @@ impl Connection {
         }
     }
 
+    /// The screen as it stands, without attaching: its size and a snapshot to replay.
+    pub fn peek(&mut self) -> Result<(WinSize, Vec<u8>)> {
+        match self.request(&ClientMessage::Peek)? {
+            HostMessage::Screen { size, snapshot } => Ok((size, snapshot)),
+            HostMessage::Error(reason) => Err(ClientError::Refused(reason)),
+            _ => Err(ClientError::UnexpectedReply),
+        }
+    }
+
     pub fn last_output(&mut self) -> Result<Option<String>> {
         match self.request(&ClientMessage::QueryLastOutput)? {
             HostMessage::LastOutput(text) => Ok(text),
+            _ => Err(ClientError::UnexpectedReply),
+        }
+    }
+
+    /// Types `bytes` into the session without attaching to it; with `group`, only while
+    /// that process group holds its terminal.
+    pub fn type_bytes(&mut self, group: Option<i32>, bytes: &[u8]) -> Result<()> {
+        let message = ClientMessage::Type {
+            group,
+            bytes: bytes.to_vec(),
+        };
+        match self.request(&message)? {
+            HostMessage::Typed => Ok(()),
+            HostMessage::Error(reason) => Err(ClientError::Refused(reason)),
             _ => Err(ClientError::UnexpectedReply),
         }
     }

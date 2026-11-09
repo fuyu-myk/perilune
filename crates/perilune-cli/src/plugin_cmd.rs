@@ -31,6 +31,14 @@ pub enum PluginCommand {
     },
 }
 
+/// Tells the shells which events plugins now want. A failure leaves the plugin installed
+/// but its hooks unheard, which is said rather than failing the install.
+fn refresh_hooks(paths: &Paths) {
+    if let Err(err) = crate::hook_cmd::refresh_markers(paths) {
+        eprintln!("warning: shells may not report events to plugins: {err:#}");
+    }
+}
+
 pub fn run(paths: &Paths, command: PluginCommand) -> Result<ExitCode> {
     match command {
         PluginCommand::Install { dir, yes } => {
@@ -45,10 +53,12 @@ pub fn run(paths: &Paths, command: PluginCommand) -> Result<ExitCode> {
                 plan.manifest().name,
                 plan.manifest().version
             );
+            refresh_hooks(paths);
         }
         PluginCommand::Remove { name } => {
             perilune_plugin::remove(&name, paths)?;
             println!("Removed {name}");
+            refresh_hooks(paths);
         }
         PluginCommand::List => {
             let (plugins, warnings) = perilune_plugin::list(paths)?;

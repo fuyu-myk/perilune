@@ -1,13 +1,18 @@
 //! `peri`: reach Perilune sessions from any terminal, and the helpers the shell plugin calls.
 
+mod agents;
+mod announce;
 mod attach;
 mod check;
 mod config_cmd;
 mod dirs;
 mod doctor;
 mod fetch;
+mod files_cmd;
 mod history;
+mod hook_cmd;
 mod import;
+mod log;
 mod pick;
 mod plugin_cmd;
 mod project_env;
@@ -16,6 +21,7 @@ mod secrets;
 mod sessions;
 mod shell_init;
 mod suggest;
+mod theme_import;
 mod trust;
 
 use std::ffi::OsString;
@@ -77,9 +83,37 @@ enum Command {
     Prune,
     /// Print the output of the last finished command in a session.
     LastOutput { target: Option<String> },
+    /// The AI agents in your sessions, finished lately or running elsewhere, with a live
+    /// preview; Enter opens one.
+    Agents {
+        /// Print the list instead of opening it.
+        #[arg(long)]
+        list: bool,
+    },
+    /// The history of the repository here as a graph: expand a commit to its files, open a
+    /// file's change side by side, and check out, branch, cherry-pick or revert.
+    Log {
+        /// A folder in the repository; the current one by default.
+        path: Option<std::path::PathBuf>,
+        /// Print the history instead of opening it.
+        #[arg(long)]
+        print: bool,
+        /// How many commits to print.
+        #[arg(short = 'n', long, default_value_t = 40)]
+        count: usize,
+    },
+    /// Themes: import one from iTerm2 or kitty.
+    #[command(subcommand)]
+    Theme(theme_import::ThemeCommand),
     /// Render the shell prompt (used by the shell plugin).
     #[command(hide = true)]
     Prompt(prompt::PromptArgs),
+    /// Tell plugins what the shell is doing (used by the shell plugin).
+    #[command(hide = true)]
+    Hook(hook_cmd::HookArgs),
+    /// What the shell plugin asks of the files sidebar.
+    #[command(subcommand, hide = true)]
+    Files(files_cmd::FilesCommand),
     /// Fuzzy-pick a file, directory or session.
     #[command(subcommand)]
     Pick(pick::PickSource),
@@ -184,7 +218,12 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Kill { target } => sessions::kill(&paths, &target),
         Command::Prune => sessions::prune(&paths),
         Command::LastOutput { target } => sessions::last_output(&paths, target.as_deref()),
+        Command::Agents { list } => agents::run(&paths, list),
+        Command::Log { path, print, count } => log::run(path, print, count),
         Command::Prompt(args) => prompt::run(&paths, args),
+        Command::Theme(command) => theme_import::run(&paths, command),
+        Command::Hook(args) => hook_cmd::run(&paths, args),
+        Command::Files(command) => files_cmd::run(&paths, command),
         Command::Pick(source) => pick::run(&paths, source),
         Command::Dir(command) => dirs::run(&paths, command),
         Command::Z { keywords } => dirs::run(&paths, dirs::DirCommand::Query { keywords }),

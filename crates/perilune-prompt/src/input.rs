@@ -1,6 +1,8 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
+use crate::toolchain::Toolchain;
+
 /// Everything a render needs to know about the shell and machine.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct PromptInput {
@@ -23,6 +25,8 @@ pub struct PromptInput {
     pub read_only: bool,
     /// Root of the enclosing repository, for `directory.repo_relative`.
     pub repo_root: Option<PathBuf>,
+    /// Versions of the toolchains the project uses, as last asked; empty when unknown.
+    pub toolchains: Vec<(Toolchain, String)>,
 }
 
 const DEFAULT_COLUMNS: u16 = 80;

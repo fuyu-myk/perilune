@@ -111,15 +111,11 @@ impl App {
     fn drop_target(&self, drag: &TabDrag) -> Option<DropTarget> {
         let state = self.windows.get(&drag.window)?;
         let tab = state.locate(drag.pane)?;
-        let searching = matches!(
-            self.overlays.get(&drag.window),
-            Some(crate::overlay::Overlay::Search(_))
-        );
-        if !drag.dragging || tab == state.active || searching {
+        if !drag.dragging || tab == state.active {
             return None;
         }
         let cursor = drag.cursor?;
-        let body = self.body_bounds(state);
+        let body = self.body_bounds(drag.window, state);
         if !body.contains(cursor) {
             return None;
         }
@@ -149,22 +145,60 @@ impl App {
         })
     }
 
-    fn body_bounds(&self, state: &WindowState) -> Rectangle {
-        let (top_bar, bottom_bar) = crate::chrome::tab_bars(self, state);
-        let bar = |shown: bool| {
-            if shown {
-                crate::chrome::TAB_BAR_HEIGHT
-            } else {
-                0.0
-            }
-        };
-        let top = state.titlebar + bar(top_bar);
-        Rectangle {
-            x: 0.0,
-            y: top,
-            width: state.size.width,
-            height: (state.size.height - top - bar(bottom_bar)).max(0.0),
+    /// The pane under `cursor` in the active tab of `window`.
+    pub fn pane_at(&self, window: window::Id, cursor: Point) -> Option<PaneId> {
+        let state = self.windows.get(&window)?;
+        let tab = state.active_tab()?;
+        let body = self.body_bounds(window, state);
+        if !body.contains(cursor) {
+            return None;
         }
+        let regions = match tab.grid.maximized() {
+            Some(pane) => [(pane, Rectangle::with_size(body.size()))].into(),
+            None => tab.grid.layout().pane_regions(
+                crate::dividers::SPACING,
+                crate::dividers::MIN_PANE_SIZE,
+                body.size(),
+            ),
+        };
+        regions
+            .into_iter()
+            .find(|(_, region)| {
+                Rectangle {
+                    x: region.x + body.x,
+                    y: region.y + body.y,
+                    ..*region
+                }
+                .contains(cursor)
+            })
+            .and_then(|(handle, _)| tab.grid.get(handle).copied())
+    }
+
+    /// Where the panes are in `window`: below the title bar, the tab bar on top and the
+    /// scrollback search bar, and between the sidebars.
+    pub fn body_bounds(&self, window: window::Id, state: &WindowState) -> Rectangle {
+        let (top_bar, bottom_bar) = crate::chrome::tab_bars(self, state);
+        let searching = matches!(
+            self.overlays.get(&window),
+            Some(crate::overlay::Overlay::Search(_))
+        );
+        body_rect(state, top_bar, bottom_bar, searching)
+    }
+}
+
+/// Where the panes are, given which bars show above and below them.
+fn body_rect(state: &WindowState, top_bar: bool, bottom_bar: bool, searching: bool) -> Rectangle {
+    let height_if = |shown: bool, height: f32| if shown { height } else { 0.0 };
+    let top = state.titlebar
+        + height_if(top_bar, crate::chrome::TAB_BAR_HEIGHT)
+        + height_if(searching, crate::search::BAR_HEIGHT);
+    let bottom = height_if(bottom_bar, crate::chrome::TAB_BAR_HEIGHT);
+    let (left, right) = state.sidebar_widths();
+    Rectangle {
+        x: left,
+        y: top,
+        width: (state.size.width - left - right).max(0.0),
+        height: (state.size.height - top - bottom).max(0.0),
     }
 }
 
@@ -340,6 +374,26 @@ impl<'a, Message: 'a, Theme: 'a, Renderer: renderer::Renderer + 'a> From<Highlig
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn panes_sit_between_the_sidebars_and_below_the_search_bar() {
+        let mut state = WindowState::new();
+        state.size = Size::new(1000.0, 600.0);
+        state.titlebar = 28.0;
+        let plain = body_rect(&state, true, false, false);
+        assert_eq!(plain.x, 0.0);
+        assert_eq!(plain.y, 28.0 + crate::chrome::TAB_BAR_HEIGHT);
+        state.files = Some(crate::files::FilesPanel::new(false));
+        state.agents_sidebar = true;
+        let narrowed = body_rect(&state, true, false, true);
+        assert_eq!(narrowed.x, crate::files::WIDTH);
+        assert_eq!(
+            narrowed.width,
+            1000.0 - crate::files::WIDTH - crate::agents_sidebar::WIDTH
+        );
+        assert_eq!(narrowed.y, plain.y + crate::search::BAR_HEIGHT);
+        assert_eq!(narrowed.height, plain.height - crate::search::BAR_HEIGHT);
+    }
 
     #[test]
     fn the_nearest_edge_picks_the_half_to_fill() {

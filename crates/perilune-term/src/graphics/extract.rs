@@ -1,5 +1,6 @@
 //! Separates image escape sequences from the rest of a program's output, since the
-//! parser that draws text discards them.
+//! parser that draws text discards them, along with the few sequences whose effect the
+//! terminal keeps to itself and a snapshot needs to repeat.
 
 use std::borrow::Cow;
 use std::ops::Range;
@@ -10,6 +11,9 @@ const KITTY: &[u8] = b"\x1b_G";
 const ITERM_FILE: &[u8] = b"\x1b]1337;File=";
 /// Asks for the cell size in pixels, which image programs use to size their output.
 const CELL_SIZE_QUERY: &[u8] = b"\x1b[16t";
+const RESET: &[u8] = b"\x1bc";
+/// Longer scroll region sequences are left to the parser.
+const MAX_REGION: usize = 24;
 /// One escape may carry a whole image; longer ones are dropped.
 const MAX_SEQUENCE: usize = 48 * 1024 * 1024;
 
@@ -21,6 +25,62 @@ pub enum Piece {
     /// Everything after `ESC ] 1337;File=`, up to the terminator.
     Iterm(Vec<u8>),
     CellSizeQuery,
+    /// Follows the text holding `CSI top ; bottom r`, read as the parser reads it: a
+    /// missing or zero top is 1, and a missing or zero bottom is the last line.
+    ScrollRegion {
+        top: u16,
+        bottom: Option<u16>,
+    },
+    /// Follows the text holding `ESC c`, which resets the terminal.
+    Reset,
+}
+
+enum Region {
+    Complete {
+        len: usize,
+        top: u16,
+        bottom: Option<u16>,
+    },
+    Partial,
+}
+
+/// Matches `ESC [ params r`, where the params are digits, `;` and `:`.
+fn scroll_region(rest: &[u8]) -> Option<Region> {
+    let params = rest.strip_prefix(b"\x1b[")?;
+    for (index, byte) in params.iter().enumerate() {
+        match byte {
+            b'0'..=b'9' | b';' | b':' if index + 3 < MAX_REGION => {}
+            b'r' => {
+                let (top, bottom) = region_params(&params[..index]);
+                return Some(Region::Complete {
+                    len: index + 3,
+                    top,
+                    bottom,
+                });
+            }
+            _ => return None,
+        }
+    }
+    (params.len() + 3 < MAX_REGION).then_some(Region::Partial)
+}
+
+/// The first value of each of the first two parameters, saturating like the parser.
+fn region_params(params: &[u8]) -> (u16, Option<u16>) {
+    let mut values = params.split(|byte| *byte == b';').map(|param| {
+        param
+            .split(|byte| *byte == b':')
+            .next()
+            .unwrap_or_default()
+            .iter()
+            .fold(0u16, |value, digit| {
+                value
+                    .saturating_mul(10)
+                    .saturating_add(u16::from(digit - b'0'))
+            })
+    });
+    let top = values.next().filter(|top| *top != 0).unwrap_or(1);
+    let bottom = values.next().filter(|bottom| *bottom != 0);
+    (top, bottom)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -100,7 +160,7 @@ impl Extractor {
             }
         }
         let mut text_start = index;
-        while let Some(found) = bytes[index..].iter().position(|byte| *byte == ESC) {
+        while let Some(found) = memchr::memchr(ESC, &bytes[index..]) {
             let at = index + found;
             let rest = &bytes[at..];
             let (kind, introducer) = if rest.starts_with(KITTY) {
@@ -113,6 +173,29 @@ impl Extractor {
                 index = at + CELL_SIZE_QUERY.len();
                 text_start = index;
                 continue;
+            } else if rest.starts_with(RESET) {
+                // These stay in the text, so the parser keeps them in order, even inside a
+                // synchronized update; the piece after them only reports them.
+                index = at + RESET.len();
+                push_text(&mut pieces, text_start..index);
+                pieces.push(Piece::Reset);
+                text_start = index;
+                continue;
+            } else if let Some(region) = scroll_region(rest) {
+                match region {
+                    Region::Complete { len, top, bottom } => {
+                        index = at + len;
+                        push_text(&mut pieces, text_start..index);
+                        pieces.push(Piece::ScrollRegion { top, bottom });
+                        text_start = index;
+                        continue;
+                    }
+                    Region::Partial => {
+                        push_text(&mut pieces, text_start..at);
+                        self.carry = rest.to_vec();
+                        return pieces;
+                    }
+                }
             } else if [KITTY, ITERM_FILE, CELL_SIZE_QUERY]
                 .iter()
                 .any(|pattern| pattern.starts_with(rest))
@@ -208,6 +291,41 @@ fn finish(open: Open) -> Option<Piece> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn scroll_regions_and_resets_are_picked_out_even_when_split() {
+        let mut extractor = Extractor::default();
+        let (_, pieces) = extractor.split(b"a\x1b[2;");
+        assert_eq!(pieces, vec![Piece::Text(0..1)]);
+        let (data, pieces) = extractor.split(b"9rb\x1bc\x1b[r");
+        assert_eq!(
+            pieces,
+            vec![
+                Piece::Text(0..6),
+                Piece::ScrollRegion {
+                    top: 2,
+                    bottom: Some(9)
+                },
+                Piece::Text(6..9),
+                Piece::Reset,
+                Piece::Text(9..12),
+                Piece::ScrollRegion {
+                    top: 1,
+                    bottom: None
+                },
+            ]
+        );
+        assert_eq!(&data[..], b"\x1b[2;9rb\x1bc\x1b[r");
+    }
+
+    #[test]
+    fn other_sequences_ending_in_r_are_left_alone() {
+        let mut extractor = Extractor::default();
+        let input = b"\x1b[?1;2r\x1b[1;31mred\x1b[2 r";
+        let (data, pieces) = extractor.split(input);
+        assert_eq!(pieces, vec![Piece::Text(0..input.len())]);
+        assert_eq!(&data[..], input);
+    }
+
     use super::*;
 
     /// Feeds the chunks in order and reassembles what each piece stands for.
@@ -222,6 +340,8 @@ mod tests {
                     Piece::Kitty(body) => format!("kitty:{}", String::from_utf8_lossy(&body)),
                     Piece::Iterm(body) => format!("iterm:{}", String::from_utf8_lossy(&body)),
                     Piece::CellSizeQuery => "cell-size?".to_owned(),
+                    Piece::ScrollRegion { top, bottom } => format!("region:{top}:{bottom:?}"),
+                    Piece::Reset => "reset".to_owned(),
                 });
             }
         }

@@ -3,9 +3,10 @@
 
 mod support;
 
+use std::path::Path;
 use std::time::Duration;
 
-use support::{VirtualTerminal, sandbox, start_fish};
+use support::{VirtualTerminal, sandbox, start_fish, start_shell_with};
 
 #[test]
 fn the_plugin_draws_the_two_line_prompt_and_collapses_old_ones() {
@@ -224,5 +225,60 @@ fn peri_subcommands_complete_instead_of_file_names() {
     let screen = terminal.wait_for("end-of-list\n");
     assert!(screen.contains("Attach to a session"), "{screen}");
     assert!(!screen.contains("attachment.txt"), "{screen}");
+    terminal.type_line("exit");
+}
+
+#[test]
+fn a_shell_carries_on_as_plain_fish_while_peri_is_gone() {
+    let (root, paths) = sandbox();
+    let doomed = root.path().join("doomed");
+    std::fs::create_dir_all(&doomed).unwrap();
+    let (Some(fish), true) = (support::fish(), support::peri_next_to_host()) else {
+        return;
+    };
+    // The app can be moved, replaced or deleted while its sessions run.
+    let bin = root.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let host = Path::new(env!("CARGO_BIN_EXE_perilune-host"));
+    std::fs::copy(host, bin.join("perilune-host")).unwrap();
+    std::fs::copy(host.with_file_name("peri"), bin.join("peri")).unwrap();
+    let Some(id) = start_shell_with(&paths, root.path(), fish, bin.join("perilune-host")) else {
+        return;
+    };
+    let mut terminal = VirtualTerminal::attach(&paths, id);
+    terminal.wait_for("❯");
+
+    std::fs::remove_file(bin.join("peri")).unwrap();
+    terminal.type_line("echo first-(echo command)");
+    terminal.wait_for("first-command\n");
+    terminal.type_line("rm -r doomed; echo second-(echo command)");
+    terminal.wait_for("second-command\n");
+    terminal.settle(Duration::from_millis(500));
+    let screen = terminal.text();
+    assert!(
+        !doomed.exists(),
+        "commands run without the preview:\n{screen}"
+    );
+    assert_eq!(screen.matches("is gone").count(), 1, "said once:\n{screen}");
+    assert!(!screen.contains("in function"), "no fish traces:\n{screen}");
+
+    terminal.type_line("z nowhere");
+    terminal.settle(Duration::from_millis(500));
+    let screen = terminal.text();
+    assert_eq!(
+        screen.matches("is gone").count(),
+        2,
+        "a command you type says why it did nothing:\n{screen}"
+    );
+    assert!(!screen.contains("in function"), "no fish traces:\n{screen}");
+
+    std::fs::copy(host.with_file_name("peri"), bin.join("peri")).unwrap();
+    terminal.type_line("echo back-(echo again)");
+    terminal.wait_for("back-again\n");
+    // The first prompt from the restored peri can take a while on a busy machine.
+    terminal.wait_until("Perilune's prompt back once peri is", |screen| {
+        let last = screen.lines().rfind(|line| !line.trim().is_empty());
+        last.is_some_and(|line| line.starts_with('❯'))
+    });
     terminal.type_line("exit");
 }

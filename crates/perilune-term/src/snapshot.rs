@@ -14,26 +14,38 @@ pub struct SnapshotOptions {
     pub scrollback: bool,
 }
 
+/// The rows a program limited scrolling to, 1-based and inclusive, as `CSI top ; bottom r`
+/// writes them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScrollRegion {
+    pub top: usize,
+    pub bottom: usize,
+}
+
 /// Escape sequences that recreate `term` on a blank terminal of the same size.
 ///
 /// While an alternate screen is active the primary screen is serialized first, which
 /// briefly swaps the screens; the alternate grid is then put back exactly as it was.
-pub fn snapshot<L: EventListener>(term: &mut Term<L>, options: SnapshotOptions) -> Vec<u8> {
+pub fn snapshot<L: EventListener>(
+    term: &mut Term<L>,
+    options: SnapshotOptions,
+    region: Option<ScrollRegion>,
+) -> Vec<u8> {
     let mut out = String::from("\x1b[0m\x1b[H\x1b[J");
     if term.mode().contains(TermMode::ALT_SCREEN) {
         let alt_screen = positioned_screen(term.grid());
         let alt_grid = term.grid().clone();
         term.swap_alt();
         flowing_lines(&mut out, term.grid(), options.scrollback);
-        cursor_position(&mut out, term.grid());
+        cursor_position(&mut out, term.grid(), 0);
         out.push_str("\x1b[?1049h");
         term.swap_alt();
         *term.grid_mut() = alt_grid;
         out.push_str(&alt_screen);
-        out.push_str(&state_tail(term));
+        out.push_str(&state_tail(term, region));
     } else {
         flowing_lines(&mut out, term.grid(), options.scrollback);
-        out.push_str(&state_tail(term));
+        out.push_str(&state_tail(term, region));
     }
     out.into_bytes()
 }
@@ -233,16 +245,18 @@ fn palette_index(named: NamedColor) -> Option<u8> {
         .then(|| (raw - dim_black) as u8)
 }
 
-fn cursor_position(out: &mut String, grid: &Grid<Cell>) {
+/// `rows_above` is how far the cursor's addressing starts below the top of the screen.
+fn cursor_position(out: &mut String, grid: &Grid<Cell>, rows_above: usize) {
     let point = grid.cursor.point;
-    out.push_str(&format!(
-        "\x1b[{};{}H",
-        point.line.0 + 1,
-        point.column.0 + 1
-    ));
+    place(out, point.line.0, point.column.0, rows_above);
 }
 
-fn state_tail<L>(term: &Term<L>) -> String {
+fn place(out: &mut String, line: i32, column: usize, rows_above: usize) {
+    let row = (line + 1 - rows_above as i32).max(1);
+    out.push_str(&format!("\x1b[{row};{}H", column + 1));
+}
+
+fn state_tail<L>(term: &Term<L>, region: Option<ScrollRegion>) -> String {
     let mut out = String::new();
     let mode = *term.mode();
     let toggles: [(TermMode, &str, &str); 14] = [
@@ -274,9 +288,18 @@ fn state_tail<L>(term: &Term<L>) -> String {
     }
     write_cursor_style(&mut out, term.cursor_style());
 
-    if mode.contains(TermMode::ORIGIN) {
-        out.push_str("\x1b[?6h");
+    // Both move the cursor home, so they come before it is placed.
+    match region {
+        Some(ScrollRegion { top, bottom }) => out.push_str(&format!("\x1b[{top};{bottom}r")),
+        None => out.push_str("\x1b[r"),
     }
+    let origin = mode.contains(TermMode::ORIGIN);
+    out.push_str(if origin { "\x1b[?6h" } else { "\x1b[?6l" });
+    // In origin mode the cursor is addressed from the top of the region.
+    let rows_above = match region {
+        Some(region) if origin => region.top - 1,
+        _ => 0,
+    };
     let grid = term.grid();
     let cursor = &grid.cursor;
     if cursor.input_needs_wrap {
@@ -288,16 +311,12 @@ fn state_tail<L>(term: &Term<L>) -> String {
         {
             point.column -= 1;
         }
-        out.push_str(&format!(
-            "\x1b[{};{}H",
-            point.line.0 + 1,
-            point.column.0 + 1
-        ));
+        place(&mut out, point.line.0, point.column.0, rows_above);
         let mut pen = Pen::default();
         write_cell(&mut out, &grid[point.line][point.column], &mut pen);
         finish(&mut out, &mut pen);
     } else {
-        cursor_position(&mut out, grid);
+        cursor_position(&mut out, grid, rows_above);
     }
     let template = Pen::of(&cursor.template);
     out.push_str(&format!("\x1b[0{}m", template.sgr));

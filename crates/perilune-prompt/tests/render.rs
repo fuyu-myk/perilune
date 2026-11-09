@@ -2,7 +2,7 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use perilune_config::{PromptConfig, PromptLayout, Roles, Style};
+use perilune_config::{PromptConfig, PromptLayout, Roles, StatusSegment, Style};
 use perilune_prompt::{
     ColorMode, GitInfo, Head, NoPlugins, PromptInput, RenderedPrompt, SegmentProvider, StyledText,
     render, visible_width,
@@ -260,5 +260,223 @@ fn rendering_is_fast() {
         started.elapsed() < Duration::from_millis(100),
         "{:?}",
         started.elapsed()
+    );
+}
+
+fn framed() -> PromptConfig {
+    PromptConfig {
+        format: "[╭ ](red)$user @ $directory\n╰─ ᓚ₍⑅^•⩊•^₎ $status $character".into(),
+        right_format: "$time".into(),
+        status: StatusSegment {
+            success_symbol: "✓".into(),
+            ..StatusSegment::default()
+        },
+        ..PromptConfig::default()
+    }
+}
+
+#[test]
+fn a_framed_prompt_places_its_own_character() {
+    let prompt = draw(&input(40), &framed(), ColorMode::None);
+    assert_eq!(
+        prompt.left,
+        format!(
+            "╭ me @ ~/Coding/perilune{}14:05\n╰─ ᓚ₍⑅^•⩊•^₎ ✓ ❯ ",
+            " ".repeat(11)
+        )
+    );
+    assert_eq!(prompt.right, "");
+    let failed = PromptInput {
+        status: 1,
+        pipestatus: vec![1],
+        ..input(40)
+    };
+    let prompt = draw(&failed, &framed(), ColorMode::None);
+    assert!(
+        prompt.left.ends_with("\n╰─ ᓚ₍⑅^•⩊•^₎ ✘ 1 ❯ "),
+        "{:?}",
+        prompt.left
+    );
+}
+
+#[test]
+fn styled_text_is_painted_in_its_own_style() {
+    let prompt = draw(&input(40), &framed(), ColorMode::Ansi16);
+    assert!(
+        prompt.left.starts_with("\x1b[31m╭ \x1b[0m"),
+        "{:?}",
+        prompt.left
+    );
+}
+
+#[test]
+fn a_one_line_format_with_its_character_keeps_the_right_prompt_apart() {
+    let config = PromptConfig {
+        format: "$directory $character".into(),
+        right_format: "$time".into(),
+        ..PromptConfig::default()
+    };
+    let prompt = draw(&input(80), &config, ColorMode::None);
+    assert_eq!(prompt.left, "~/Coding/perilune ❯ ");
+    assert_eq!(prompt.right, "14:05");
+}
+
+#[test]
+fn single_line_layouts_end_the_last_line_with_the_character() {
+    let config = PromptConfig {
+        layout: PromptLayout::SingleLine,
+        format: "$user\n$directory".into(),
+        ..PromptConfig::default()
+    };
+    let prompt = draw(&input(80), &config, ColorMode::None);
+    assert_eq!(prompt.left, "me\n~/Coding/perilune ❯ ");
+    assert_eq!(prompt.right, "3.2s 14:05");
+}
+
+#[test]
+fn a_blank_first_line_is_a_steady_spacer() {
+    let config = PromptConfig {
+        format: "\n$directory\n$character".into(),
+        right_format: "$duration".into(),
+        ..PromptConfig::default()
+    };
+    let slow = draw(&input(40), &config, ColorMode::None);
+    assert_eq!(
+        slow.left,
+        format!("\n~/Coding/perilune{}3.2s\n❯ ", " ".repeat(19))
+    );
+    let fast = PromptInput {
+        duration_ms: None,
+        ..input(40)
+    };
+    let fast = draw(&fast, &config, ColorMode::None);
+    assert_eq!(fast.left, "\n~/Coding/perilune\n❯ ");
+}
+
+#[test]
+fn a_trailing_newline_adds_no_line() {
+    let two_line = PromptConfig {
+        format: "$directory\n".into(),
+        right_format: String::new(),
+        ..PromptConfig::default()
+    };
+    let prompt = draw(&input(80), &two_line, ColorMode::None);
+    assert_eq!(prompt.left, "~/Coding/perilune\n❯ ");
+    let single_line = PromptConfig {
+        layout: PromptLayout::SingleLine,
+        ..two_line
+    };
+    let prompt = draw(&input(80), &single_line, ColorMode::None);
+    assert_eq!(prompt.left, "~/Coding/perilune ❯ ");
+}
+
+#[test]
+fn indentation_at_the_start_of_a_line_is_kept() {
+    let config = PromptConfig {
+        format: "$directory\n  [│](red) $character".into(),
+        right_format: String::new(),
+        ..PromptConfig::default()
+    };
+    let prompt = draw(&input(80), &config, ColorMode::None);
+    assert!(prompt.left.ends_with("\n  │ ❯ "), "{:?}", prompt.left);
+    let hidden_first = PromptConfig {
+        format: "$jobs on $directory".into(),
+        ..config
+    };
+    let prompt = draw(&input(80), &hidden_first, ColorMode::None);
+    assert!(prompt.left.starts_with("on ~/"), "{:?}", prompt.left);
+}
+
+#[test]
+fn a_design_comes_before_both_characters_in_its_own_style() {
+    let config = PromptConfig {
+        format: "$directory\n$character".into(),
+        right_format: String::new(),
+        character_prefix: "ᓚ₍⑅^•⩊•^₎ ".into(),
+        character: "✓ ❯".into(),
+        error_character: "✗ ❯".into(),
+        ..PromptConfig::default()
+    };
+    let ok = draw(&input(80), &config, ColorMode::None);
+    assert!(ok.left.ends_with("\nᓚ₍⑅^•⩊•^₎ ✓ ❯ "), "{:?}", ok.left);
+    let failed = PromptInput {
+        status: 1,
+        pipestatus: vec![1],
+        ..input(80)
+    };
+    let painted = draw(&failed, &config, ColorMode::Ansi16);
+    assert!(
+        painted
+            .left
+            .ends_with("\n\x1b[35mᓚ₍⑅^•⩊•^₎ \x1b[0m\x1b[1;31m✗ ❯\x1b[0m "),
+        "{:?}",
+        painted.left
+    );
+    let own_line = PromptConfig {
+        format: "$directory".into(),
+        ..config
+    };
+    let prompt = draw(&input(80), &own_line, ColorMode::None);
+    assert!(
+        prompt.left.ends_with("\nᓚ₍⑅^•⩊•^₎ ✓ ❯ "),
+        "{:?}",
+        prompt.left
+    );
+}
+
+#[test]
+fn the_status_can_sit_between_the_design_and_the_character() {
+    let config = PromptConfig {
+        format: "$directory\n[╰─ ](bright-black)$character".into(),
+        right_format: String::new(),
+        character_prefix: "ᓚ₍⑅^•⩊•^₎ ".into(),
+        character_status: true,
+        status: StatusSegment {
+            symbol: "✗".into(),
+            success_symbol: "✓".into(),
+            ..StatusSegment::default()
+        },
+        ..PromptConfig::default()
+    };
+    let line = |status: i32, pipestatus: &[i32], colors: ColorMode| {
+        let input = PromptInput {
+            status,
+            pipestatus: pipestatus.to_vec(),
+            ..input(80)
+        };
+        let left = draw(&input, &config, colors).left;
+        left.rsplit_once('\n').expect("two lines").1.to_owned()
+    };
+    assert_eq!(line(0, &[0], ColorMode::None), "╰─ ᓚ₍⑅^•⩊•^₎ ✓ ❯ ");
+    assert_eq!(line(1, &[1], ColorMode::None), "╰─ ᓚ₍⑅^•⩊•^₎ ✗ 1 ❯ ");
+    assert_eq!(
+        line(1, &[0, 1], ColorMode::None),
+        "╰─ ᓚ₍⑅^•⩊•^₎ [ ✓ | ✗ 1 ] => ✗ 1 ❯ "
+    );
+    let design = "\x1b[35mᓚ₍⑅^•⩊•^₎ \x1b[0m";
+    assert!(line(0, &[0], ColorMode::Ansi16).contains(design));
+    assert!(line(1, &[1], ColorMode::Ansi16).contains(design));
+    assert!(line(1, &[1], ColorMode::Ansi16).ends_with("\x1b[1;31m❯\x1b[0m "));
+    let apart = PromptConfig {
+        character_status: false,
+        ..config.clone()
+    };
+    let input = input(80);
+    let prompt = draw(&input, &apart, ColorMode::None);
+    assert!(
+        prompt.left.ends_with("\n╰─ ᓚ₍⑅^•⩊•^₎ ❯ "),
+        "{:?}",
+        prompt.left
+    );
+}
+
+#[test]
+fn a_directory_symbol_comes_before_the_path() {
+    let mut config = PromptConfig::default();
+    config.directory.symbol = "\u{f07c} ".into();
+    let prompt = draw(&input(80), &config, ColorMode::None);
+    assert!(
+        info_line(&prompt).starts_with("\u{f07c} ~/Coding/perilune main"),
+        "{prompt:?}"
     );
 }

@@ -48,6 +48,18 @@ impl Notifier {
     }
 }
 
+impl Notifier {
+    /// An agent wants attention: it asked for input, or it ended.
+    pub fn agent(&mut self, title: &str, detail: &str) {
+        if !self.enabled || self.last.is_some_and(|at| at.elapsed() < MIN_GAP) {
+            return;
+        }
+        self.last = Some(Instant::now());
+        let detail: String = strip(detail).chars().take(MAX_COMMAND_CHARS).collect();
+        show(&strip(title), &detail);
+    }
+}
+
 /// Text travels as arguments, never inside the script, so it cannot inject AppleScript.
 fn show(title: &str, body: &str) {
     let spawned = if cfg!(target_os = "macos") {

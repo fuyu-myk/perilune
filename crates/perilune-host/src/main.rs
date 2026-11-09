@@ -3,11 +3,14 @@
 //! The host detaches from any terminal, owns the PTY, keeps a screen model for
 //! reattach and serves exactly one socket. It exits when the shell exits.
 
+mod agent;
+mod agent_files;
 mod connection;
 mod files;
 mod notify;
 mod session;
 mod shell_env;
+mod socket;
 
 use std::ffi::OsString;
 use std::fs::OpenOptions;
@@ -42,6 +45,9 @@ struct Args {
     scrollback: usize,
     #[arg(long)]
     login: bool,
+    /// End the session when its client detaches or goes away.
+    #[arg(long)]
+    ephemeral: bool,
     /// Colors reported to programs that ask while no window is attached.
     #[arg(long, value_parser = parse_hex_color)]
     foreground: Option<[u8; 3]>,
@@ -64,6 +70,8 @@ pub struct HostConfig {
     pub paths: Paths,
     pub notifications: (bool, u64),
     pub detached_timeout: Option<std::time::Duration>,
+    pub agents: perilune_config::AgentsConfig,
+    pub ephemeral: bool,
 }
 
 fn main() -> ExitCode {
@@ -81,6 +89,8 @@ fn main() -> ExitCode {
 fn start(args: Args) -> Result<()> {
     rustix::process::setsid()
         .context("could not start a new session (is this a process group leader?)")?;
+    // Held until the host exits, so the app leaves the copy it runs from in place.
+    let _lease = own_copy_lease();
     let paths = Paths::discover()?;
     paths.private_run_dir()?;
     redirect_stderr(&paths, &args.id)?;
@@ -94,11 +104,15 @@ fn start(args: Args) -> Result<()> {
         cwd: args.cwd.unwrap_or(home),
         scrollback: args.scrollback.min(1_000_000),
         login: args.login,
+        ephemeral: args.ephemeral,
         foreground: args.foreground.unwrap_or([0xd8, 0xd8, 0xd8]),
         background: args.background.unwrap_or([0x14, 0x14, 0x1c]),
         command: args.command,
         notifications: notification_settings(&paths),
         detached_timeout: detached_timeout(&paths),
+        agents: perilune_config::Config::load(&paths)
+            .unwrap_or_default()
+            .agents,
         paths,
     };
     tokio::runtime::Builder::new_current_thread()
@@ -106,6 +120,12 @@ fn start(args: Args) -> Result<()> {
         .build()
         .context("could not start the event loop")?
         .block_on(session::run(config))
+}
+
+/// The lease on the copy of the binaries this host runs from, when it runs from one.
+fn own_copy_lease() -> Option<std::fs::File> {
+    let exe = std::fs::canonicalize(std::env::current_exe().ok()?).ok()?;
+    perilune_config::hold_lease(exe.parent()?)
 }
 
 fn notification_settings(paths: &Paths) -> (bool, u64) {

@@ -153,11 +153,13 @@ impl ImageCache {
 }
 
 fn premultiplied(rgba: &[u8]) -> Vec<u8> {
-    rgba.chunks_exact(4)
-        .flat_map(|pixel| {
-            let alpha = u16::from(pixel[3]);
+    rgba.as_chunks::<4>()
+        .0
+        .iter()
+        .flat_map(|&[r, g, b, a]| {
+            let alpha = u16::from(a);
             let scale = |channel: u8| ((u16::from(channel) * alpha + 127) / 255) as u8;
-            [scale(pixel[0]), scale(pixel[1]), scale(pixel[2]), pixel[3]]
+            [scale(r), scale(g), scale(b), a]
         })
         .collect()
 }

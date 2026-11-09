@@ -65,11 +65,16 @@ mod native {
         Some(("Copy Last Output", AppAction::CopyLastOutput)),
         None,
         Some(("Find…", AppAction::Find)),
+        Some(("Hints…", AppAction::Hints)),
         Some(("Clear Scrollback", AppAction::ClearScrollback)),
     ];
 
     const VIEW: &[Entry] = &[
         Some(("Command Palette…", AppAction::Palette)),
+        Some(("Agents…", AppAction::Agents)),
+        Some(("Agents Sidebar", AppAction::AgentsSidebar)),
+        Some(("Files Sidebar", AppAction::FilesSidebar)),
+        Some(("History…", AppAction::History)),
         None,
         Some(("Bigger", AppAction::FontBigger)),
         Some(("Smaller", AppAction::FontSmaller)),

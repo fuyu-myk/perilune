@@ -14,9 +14,33 @@ else
     return
 fi
 
+# The app can be moved, replaced or deleted while its shells run. Without peri the shell
+# goes on as plain zsh. It says so before the next prompt, where nothing paints over
+# it, and again for each command you type that needs peri.
+__perilune_present() {
+    [[ -x "$__perilune_peri" ]] && return 0
+    [[ "$1" == --say ]] && __perilune_say_gone
+    return 1
+}
+
+__perilune_say_gone() {
+    print -ru2 -- "perilune: $__perilune_peri is gone, so Perilune's prompt, checks and history are off in this shell"
+}
+
+typeset -g __perilune_said_gone=0
+__perilune_notice_gone() {
+    if __perilune_present; then
+        __perilune_said_gone=0
+    elif (( ! __perilune_said_gone )); then
+        __perilune_said_gone=1
+        __perilune_say_gone
+    fi
+}
+
 autoload -Uz add-zsh-hook add-zle-hook-widget
 eval "$("$__perilune_peri" init zsh)"
 typeset -g __perilune_status=0 __perilune_started=0 __perilune_duration=0 __perilune_ran=0
+typeset -g __perilune_prompted=0
 typeset -g __perilune_env_mtime="" __perilune_command=""
 typeset -ga __perilune_env_keys=()
 zmodload zsh/datetime 2>/dev/null
@@ -46,31 +70,58 @@ __perilune_use_prompt() {
 }
 
 __perilune_render() {
+    if ! __perilune_present; then
+        __perilune_ps1="${__perilune_mark_start}%~ ❯ ${__perilune_mark_end}"
+        __perilune_rps1=""
+        __perilune_use_prompt
+        return
+    fi
     __perilune_ps1="${__perilune_mark_start}$("$__perilune_peri" prompt --shell zsh --status $__perilune_status \
         --duration $__perilune_duration --jobs ${#jobstates} --columns $COLUMNS)${__perilune_mark_end}"
     __perilune_rps1="$("$__perilune_peri" prompt --shell zsh --right --status $__perilune_status \
-        --duration $__perilune_duration --columns $COLUMNS)"
+        --duration $__perilune_duration --jobs ${#jobstates} --columns $COLUMNS)"
     __perilune_use_prompt
 }
 
 __perilune_precmd() {
     __perilune_status=$?
+    # Before the first prompt, the status is how the startup files ended, not a command of
+    # yours: macOS's /etc/zshrc, for one, ends in a test that fails outside Terminal.app.
+    if (( ! __perilune_prompted )); then
+        __perilune_prompted=1
+        __perilune_status=0
+    fi
     if (( __perilune_ran )); then
         print -n "\e]133;D;${__perilune_status}\e\\"
         __perilune_duration=$(( (EPOCHREALTIME - __perilune_started) * 1000 ))
         __perilune_duration=${__perilune_duration%.*}
         __perilune_ran=0
-        if (( __perilune_history )) && [[ "$__perilune_command" != " "* && -n "${__perilune_command// }" ]]; then
+        if (( __perilune_history )) && __perilune_present && [[ "$__perilune_command" != " "* && -n "${__perilune_command// }" ]]; then
             print -rn -- "$__perilune_command" | "$__perilune_peri" history record \
                 --status $__perilune_status --duration $__perilune_duration --cwd "$PWD"
+        fi
+        if __perilune_wants_hook postexec; then
+            ( print -rn -- "$__perilune_command" | "$__perilune_peri" hook postexec --cwd "$PWD" \
+                --status $__perilune_status --duration $__perilune_duration &>/dev/null & )
         fi
     else
         __perilune_duration=0
     fi
     print -n "\e]7;file://${HOST}$(__perilune_urlencode "$PWD")\e\\"
+    __perilune_notice_gone
     __perilune_refresh_env
     __perilune_render
-    ( "$__perilune_peri" prompt --refresh --notify $$ &>/dev/null & )
+    __perilune_present && ( "$__perilune_peri" prompt --refresh --notify $$ &>/dev/null & )
+    if __perilune_wants_hook prompt; then
+        ( "$__perilune_peri" hook prompt --cwd "$PWD" --status $__perilune_status </dev/null &>/dev/null & )
+    fi
+}
+
+# Plugins hear about the shell only for events one of them asked for: a marker file per
+# event, tested without starting a process. Hooks run in the background, so a slow
+# plugin never holds up the prompt.
+__perilune_wants_hook() {
+    __perilune_present && [[ -n "$__perilune_hooks" && -e "$__perilune_hooks/$1" ]]
 }
 
 __perilune_preexec() {
@@ -78,6 +129,9 @@ __perilune_preexec() {
     __perilune_ran=1
     __perilune_command="$1"
     print -n "\e]133;C;cmdline_url=$(__perilune_urlencode "$1")\e\\"
+    if __perilune_wants_hook preexec; then
+        ( print -rn -- "$1" | "$__perilune_peri" hook preexec --cwd "$PWD" &>/dev/null & )
+    fi
 }
 
 TRAPUSR1() {
@@ -102,48 +156,61 @@ __perilune_refresh_env() {
 }
 
 __perilune_apply_env() {
+    __perilune_present || return
     eval "$("$__perilune_peri" env --shell zsh --applied "${__perilune_env_keys[@]}")"
 }
 
 __perilune_chpwd() {
+    __perilune_present || return
     ( "$__perilune_peri" dir add -- "$PWD" &>/dev/null & )
+    if __perilune_wants_hook chdir; then
+        ( "$__perilune_peri" hook chdir --cwd "$PWD" </dev/null &>/dev/null & )
+    fi
     __perilune_apply_env
 }
 
+# History: secret-looking commands never reach zsh's history or Perilune's store, so
+# without peri to tell them apart nothing is kept.
 zshaddhistory() {
     (( __perilune_history )) || return 0
     [[ "$1" == " "* ]] && return 1
+    __perilune_present || return 1
     print -rn -- "${1%$'\n'}" | "$__perilune_peri" history check
 }
 
-trust() { "$__perilune_peri" trust "$@" && __perilune_apply_env }
-forget-last() { "$__perilune_peri" history forget-last }
+trust() { __perilune_present --say || return 1; "$__perilune_peri" trust "$@" && __perilune_apply_env }
+forget-last() { __perilune_present --say || return 1; "$__perilune_peri" history forget-last }
 
 z() {
+    __perilune_present --say || return 1
     local target
     target=$("$__perilune_peri" z "$@") && cd -- "$target"
 }
 
 __perilune_files_widget() {
+    __perilune_present || return 0
     local choice
     choice=$("$__perilune_peri" pick files --query "${LBUFFER##* }") && LBUFFER="${LBUFFER% *} ${(q)choice}"
     zle reset-prompt
 }
 
 __perilune_dirs_widget() {
+    __perilune_present || return 0
     local choice
     choice=$("$__perilune_peri" pick dirs) && cd -- "$choice" && __perilune_render
     zle reset-prompt
 }
 
 __perilune_history_widget() {
+    __perilune_present || return 0
     local choice
     choice=$("$__perilune_peri" pick history --query "$BUFFER") && BUFFER="$choice" && CURSOR=${#BUFFER}
     zle reset-prompt
 }
 
 __perilune_line_finish() {
-    (( __perilune_transient )) || return
+    # zsh skips the zle-line-finish hooks after one that fails, such as other plugins'.
+    (( __perilune_transient )) && __perilune_present || return 0
     __perilune_ps1="${__perilune_mark_start}$("$__perilune_peri" prompt --shell zsh --final --status $__perilune_status)${__perilune_mark_end}"
     __perilune_rps1=""
     zle reset-prompt
@@ -157,7 +224,7 @@ typeset -g __perilune_risky='(rm|mv|cp|chmod|chown|dd|mkfs|newfs|diskutil|find|t
 # zsh has no expanded-token view of the line, so words are checked as written.
 __perilune_accept_line() {
     local probe="${BUFFER//[\\\"\']/}"
-    if (( __perilune_safety )) && [[ "$probe" =~ $__perilune_risky ]]; then
+    if (( __perilune_safety )) && __perilune_present && [[ "$probe" =~ $__perilune_risky ]]; then
         local output
         output=$(print -rn -- "$BUFFER" | "$__perilune_peri" check --stdin --unexpanded)
         case $? in
@@ -169,7 +236,7 @@ __perilune_accept_line() {
     zle .accept-line
 }
 zle -N accept-line __perilune_accept_line
-trash() { "$__perilune_peri" trash "$@" }
+trash() { __perilune_present --say || return 1; "$__perilune_peri" trash "$@" }
 
 zle -N __perilune_files_widget
 zle -N __perilune_dirs_widget
@@ -177,6 +244,24 @@ zle -N __perilune_history_widget
 bindkey '^R' __perilune_history_widget
 bindkey '^T' __perilune_files_widget
 bindkey '\ec' __perilune_dirs_widget
+
+# The files sidebar asks for a cd with Ctrl-Alt-Shift-F12, which no keyboard sends by
+# accident. The folder waits in a private file; the typed line is left as it was.
+__perilune_cd_widget() {
+    __perilune_present || return 0
+    local dir
+    dir="$("$__perilune_peri" files take-cd $$ 2>/dev/null)" || return 0
+    [[ -n "$dir" ]] || return 0
+    builtin cd -- "$dir" || return 0
+    print -n "\e]7;file://${HOST}$(__perilune_urlencode "$PWD")\e\\"
+    __perilune_render
+    zle reset-prompt
+}
+zle -N __perilune_cd_widget
+for __perilune_keymap in emacs viins vicmd; do
+    bindkey -M $__perilune_keymap '\e[24;8~' __perilune_cd_widget
+done
+unset __perilune_keymap
 
 # Completions need compdef, which exists only once .zshrc has run compinit.
 __perilune_completions() {
@@ -190,9 +275,9 @@ add-zsh-hook preexec __perilune_preexec
 add-zsh-hook chpwd __perilune_chpwd
 
 __perilune_apply_env
-session() { "$__perilune_peri" "$@" }
-with-secret() { "$__perilune_peri" with-secret "$@" }
-"$__perilune_peri" doctor --brief
+session() { __perilune_present --say || return 1; "$__perilune_peri" "$@" }
+with-secret() { __perilune_present --say || return 1; "$__perilune_peri" with-secret "$@" }
 if (( __perilune_fetch )); then
     "$__perilune_peri" fetch
 fi
+"$__perilune_peri" doctor --brief

@@ -1,0 +1,96 @@
+name: Release
+
+# A tag such as v0.2.0 builds the macOS app and the Linux binaries and publishes them
+# with their checksums. The app is signed ad hoc only: Developer ID signing and
+# notarization need Apple certificates this repository does not hold.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+      - name: Build for Apple silicon and Intel
+        run: |
+          for target in aarch64-apple-darwin x86_64-apple-darwin; do
+            cargo build --release --locked --target "$target" -p perilune -p perilune-cli -p perilune-host
+          done
+      - name: Join them into universal binaries
+        run: |
+          mkdir -p target/universal
+          for binary in perilune peri perilune-host; do
+            lipo -create -output "target/universal/$binary" \
+              "target/aarch64-apple-darwin/release/$binary" \
+              "target/x86_64-apple-darwin/release/$binary"
+          done
+      - name: Bundle, sign ad hoc and zip
+        run: |
+          PERILUNE_BINARIES=target/universal scripts/bundle-macos.sh
+          codesign --force --deep --sign - target/release/Perilune.app
+          version="${GITHUB_REF_NAME#v}"
+          ditto -c -k --norsrc --noextattr --keepParent target/release/Perilune.app "Perilune-${version}-macos-universal.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: Perilune-*-macos-universal.zip
+          if-no-files-found: error
+
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable
+      - name: Install build dependencies
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev
+      - name: Build
+        run: cargo build --release --locked -p perilune -p perilune-cli -p perilune-host
+      - name: Package
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          folder="perilune-${version}-linux-x86_64"
+          mkdir "$folder"
+          cp target/release/perilune target/release/peri target/release/perilune-host README.md SECURITY.md LICENSE "$folder/"
+          # TODO: an installer or distro package that copies share/ into $PREFIX/share.
+          mkdir -p "$folder/share/applications" "$folder/share/icons"
+          cp assets/linux/perilune.desktop "$folder/share/applications/"
+          cp -R assets/icons/linux/hicolor "$folder/share/icons/"
+          tar -czf "$folder.tar.gz" "$folder"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: perilune-*-linux-x86_64.tar.gz
+          if-no-files-found: error
+
+  publish:
+    needs: [macos, linux]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        working-directory: dist
+        run: sha256sum * > SHA256SUMS
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes

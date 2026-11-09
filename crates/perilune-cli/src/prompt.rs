@@ -1,18 +1,24 @@
 //! `peri prompt`: renders the shell prompt from cached state, and refreshes the cache in the background.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io::Write;
+use std::path::Path;
 use std::process::ExitCode;
+use std::time::{Duration, SystemTime};
 
 use anyhow::Result;
 use clap::{Args, ValueEnum};
-use perilune_config::{Config, Paths, Variant};
+use perilune_config::{Config, Paths, PromptConfig, Variant};
 use perilune_prompt::{
-    ColorMode, GitInfo, PromptCache, PromptInput, Repo, find_repo, full_status, read_head, render,
+    ColorMode, Format, FormatItem, GitInfo, PromptCache, PromptInput, Repo, SegmentKind, Toolchain,
+    VersionKey, ask, detect, find_repo, full_status, read_head, render,
 };
 use rustix::process::{Pid, Signal};
 
 use crate::trust;
+
+/// How long a toolchain may take to say its version.
+const VERSION_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum Appearance {
@@ -71,10 +77,22 @@ pub fn run(paths: &Paths, args: PromptArgs) -> Result<ExitCode> {
         .as_ref()
         .is_some_and(|repo| trust::repo_trusted(paths, &config, repo));
     let cache = PromptCache::new(paths.cache_dir.join("prompt"));
+    let search_path = std::env::var_os("PATH");
+    let keys = version_keys(
+        &input.cwd,
+        repo.as_ref(),
+        trusted,
+        &wanted_toolchains(&config.prompt),
+        search_path.as_deref(),
+    );
 
     if args.refresh {
         if let Some(repo) = repo.as_ref().filter(|_| trusted) {
-            refresh(&cache, repo, &config, args.notify);
+            let git = refresh_git(&cache, repo, &config);
+            let versions = refresh_versions(&cache, &keys);
+            if git || versions {
+                ask_to_repaint(args.notify);
+            }
         }
         return Ok(ExitCode::SUCCESS);
     }
@@ -93,6 +111,7 @@ pub fn run(paths: &Paths, args: PromptArgs) -> Result<ExitCode> {
     }
     input.repo_root = repo.as_ref().map(|repo| repo.root.clone());
     input.trust_warning = trust::untrusted_local_config(paths, &input.cwd);
+    input.toolchains = toolchains(&cache, &keys);
 
     let git = repo
         .as_ref()
@@ -176,24 +195,96 @@ fn git_info(cache: &PromptCache, repo: &Repo, trusted: bool) -> Option<GitInfo> 
     })
 }
 
-fn refresh(cache: &PromptCache, repo: &Repo, config: &Config, notify: Option<i32>) {
+/// Recomputes git status; true when it changed.
+fn refresh_git(cache: &PromptCache, repo: &Repo, config: &Config) -> bool {
     let fresh = match full_status(repo, config.prompt.git.timeout.as_duration()) {
         Ok(info) => info,
         Err(err) => {
             eprintln!("peri: git status: {err}");
-            return;
+            return false;
         }
     };
     let changed = cache
         .load(&repo.root)
         .is_none_or(|cached| cached.info != fresh);
     if !changed {
-        return;
+        return false;
     }
     if let Err(err) = cache.store(&repo.root, &fresh) {
         eprintln!("peri: could not cache git status: {err}");
-        return;
+        return false;
     }
+    true
+}
+
+/// The toolchains the formats show, so no tool is asked for a version nobody sees.
+fn wanted_toolchains(prompt: &PromptConfig) -> Vec<Toolchain> {
+    let mut wanted: Vec<Toolchain> = [
+        &prompt.format,
+        &prompt.right_format,
+        &prompt.transient_format,
+    ]
+    .into_iter()
+    .flat_map(|text| Format::parse_lenient(text).items().to_vec())
+    .filter_map(|item| match item {
+        FormatItem::Segment(SegmentKind::Toolchain(tool)) => Some(tool),
+        _ => None,
+    })
+    .collect();
+    wanted.sort();
+    wanted.dedup();
+    wanted
+}
+
+/// What to ask for versions. Only inside trusted repositories: elsewhere a project could
+/// choose which program answers, through a toolchain file or a version manager's shim.
+fn version_keys(
+    cwd: &Path,
+    repo: Option<&Repo>,
+    trusted: bool,
+    wanted: &[Toolchain],
+    search_path: Option<&OsStr>,
+) -> Vec<VersionKey> {
+    let Some(repo) = repo.filter(|_| trusted && !wanted.is_empty()) else {
+        return Vec::new();
+    };
+    detect(cwd, &repo.root)
+        .into_iter()
+        .filter(|(tool, _)| wanted.contains(tool))
+        .filter_map(|(tool, project)| VersionKey::locate(tool, &project, search_path))
+        .collect()
+}
+
+/// Versions as last asked, stale or not; the refresh after the prompt catches up.
+fn toolchains(cache: &PromptCache, keys: &[VersionKey]) -> Vec<(Toolchain, String)> {
+    keys.iter()
+        .filter_map(|key| Some((key.tool, cache.load_version(key)?.version)))
+        .collect()
+}
+
+/// Asks again for versions missing or stale; true when one changed. A tool that gives
+/// none is cached as empty, so it waits as long as a version would.
+fn refresh_versions(cache: &PromptCache, keys: &[VersionKey]) -> bool {
+    let now = SystemTime::now();
+    let mut changed = false;
+    for key in keys {
+        let cached = cache.load_version(key);
+        if cached.as_ref().is_some_and(|cached| !cached.stale(now)) {
+            continue;
+        }
+        let version = ask(key, VERSION_TIMEOUT).unwrap_or_default();
+        changed |= cached.is_none_or(|cached| cached.version != version);
+        if let Err(err) = cache.store_version(key, &version) {
+            eprintln!(
+                "peri: could not cache the {} version: {err}",
+                key.tool.name()
+            );
+        }
+    }
+    changed
+}
+
+fn ask_to_repaint(notify: Option<i32>) {
     if let Some(pid) = notify
         .and_then(Pid::from_raw)
         .filter(|pid| pid.as_raw_nonzero().get() > 1)
@@ -205,6 +296,8 @@ fn refresh(cache: &PromptCache, repo: &Repo, config: &Config, notify: Option<i32
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use super::*;
 
     #[test]
@@ -212,6 +305,80 @@ mod tests {
         assert_eq!(
             zsh_escape("\x1b[1;36m~/a%b\x1b[0m ❯"),
             "%{\x1b[1;36m%}~/a%%b%{\x1b[0m%} ❯"
+        );
+    }
+
+    fn project_with_rustc(dir: &std::path::Path) -> (Repo, std::ffi::OsString, PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let root = dir.join("repo");
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        std::fs::write(root.join("Cargo.toml"), "").unwrap();
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let ran = dir.join("ran");
+        let rustc = bin.join("rustc");
+        std::fs::write(
+            &rustc,
+            format!(
+                "#!/bin/sh\necho x >> '{}'\necho 'rustc 1.2.3 (abc)'\n",
+                ran.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&rustc, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let repo = Repo {
+            root: root.clone(),
+            git_dir: root.join(".git"),
+            owned_by_us: true,
+        };
+        (repo, bin.into_os_string(), ran)
+    }
+
+    #[test]
+    fn untrusted_repositories_never_ask_a_toolchain() {
+        let dir = tempfile::tempdir().unwrap();
+        let (repo, path, _) = project_with_rustc(dir.path());
+        let wanted = [Toolchain::Rust];
+        assert!(version_keys(&repo.root, Some(&repo), false, &wanted, Some(&path)).is_empty());
+        assert!(version_keys(&repo.root, None, true, &wanted, Some(&path)).is_empty());
+        let keys = version_keys(&repo.root, Some(&repo), true, &wanted, Some(&path));
+        assert_eq!(keys.len(), 1);
+        assert!(version_keys(&repo.root, Some(&repo), true, &[], Some(&path)).is_empty());
+    }
+
+    #[test]
+    fn only_toolchains_in_the_formats_are_wanted() {
+        let mut config = Config::default();
+        assert!(wanted_toolchains(&config.prompt).is_empty());
+        config.prompt.format = "$directory$rust".into();
+        config.prompt.right_format = "$go$time".into();
+        assert_eq!(
+            wanted_toolchains(&config.prompt),
+            [Toolchain::Rust, Toolchain::Go]
+        );
+    }
+
+    #[test]
+    fn refreshing_asks_only_for_missing_or_stale_versions() {
+        let dir = tempfile::tempdir().unwrap();
+        let (repo, path, ran) = project_with_rustc(dir.path());
+        let cache = PromptCache::new(dir.path().join("cache"));
+        let keys = version_keys(
+            &repo.root,
+            Some(&repo),
+            true,
+            &[Toolchain::Rust],
+            Some(&path),
+        );
+        assert!(refresh_versions(&cache, &keys), "a new version is a change");
+        assert!(
+            !refresh_versions(&cache, &keys),
+            "a fresh one is not asked again"
+        );
+        assert_eq!(std::fs::read_to_string(&ran).unwrap().lines().count(), 1);
+        assert_eq!(
+            toolchains(&cache, &keys),
+            [(Toolchain::Rust, "1.2.3".to_owned())]
         );
     }
 

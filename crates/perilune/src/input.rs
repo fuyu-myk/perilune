@@ -34,6 +34,7 @@ impl App {
                 location,
                 ..
             } => {
+                self.modifiers = modifiers;
                 if key == Key::Named(Named::Alt) {
                     self.track_option(location, true);
                     return Task::none();
@@ -50,7 +51,10 @@ impl App {
                     return self.perform(window, action);
                 }
                 if self.overlays.contains_key(&window) {
-                    return self.overlay_key(window, &key);
+                    return self.overlay_key(window, &key, modifiers.shift());
+                }
+                if self.files_focused(window) {
+                    return self.files_key(window, &key, text.as_deref());
                 }
                 self.type_key(window, &key, text.as_deref(), modifiers, repeat);
             }
@@ -59,8 +63,11 @@ impl App {
                 location,
                 ..
             } => self.track_option(location, false),
-            keyboard::Event::ModifiersChanged(modifiers) if !modifiers.alt() => {
-                self.option_held = (false, false)
+            keyboard::Event::ModifiersChanged(modifiers) => {
+                self.modifiers = modifiers;
+                if !modifiers.alt() {
+                    self.option_held = (false, false);
+                }
             }
             _ => {}
         }
@@ -332,6 +339,9 @@ impl App {
                 && let Some(handle) = tab.handle_of(pane)
             {
                 tab.focus = handle;
+                if let Some(files) = state.files.as_mut() {
+                    files.focused = false;
+                }
             }
         }
     }
@@ -350,7 +360,7 @@ impl App {
         let Some(text) = text.filter(|text| !text.is_empty()) else {
             return Task::none();
         };
-        let window = crate::workspace::find_window(self.windows.iter(), pane).map(|(id, _)| id);
+        let window = crate::workspace::window_of(self.windows.iter(), pane);
         if window.is_some_and(|window| self.overlays.contains_key(&window)) {
             return Task::none();
         }
@@ -428,7 +438,7 @@ fn link_at<T>(term: &Term<T>, point: Point) -> Option<String> {
 }
 
 /// Web links open in the browser. Local files are only revealed, so a link can never launch one.
-fn open_link(uri: &str) -> Result<(), String> {
+pub(crate) fn open_link(uri: &str) -> Result<(), String> {
     let opener = if cfg!(target_os = "macos") {
         "/usr/bin/open"
     } else {

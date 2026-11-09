@@ -25,7 +25,8 @@ pub(super) fn render(
     }
     let view = view(input, config);
     let keep = keep_override.unwrap_or(config.truncate);
-    let mut pieces = vec![StyledText::new(view.display(keep), roles.path)];
+    let shown = format!("{}{}", config.symbol, view.display(keep));
+    let mut pieces = vec![StyledText::new(shown, roles.path)];
     if input.read_only && !config.read_only_symbol.is_empty() {
         pieces.push(StyledText::new(&config.read_only_symbol, roles.warning));
     }

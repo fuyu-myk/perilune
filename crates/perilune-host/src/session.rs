@@ -1,13 +1,11 @@
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{self, Read, Write};
-use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
 use std::process::Child;
 use std::sync::{Arc, Mutex, mpsc as std_mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use perilune_proto::{
     AttachRequest, ClientMessage, CommandRecord, ExitStatus, HostMessage, PROTOCOL_VERSION,
     REFRESHABLE_ENV, SessionId, SessionInfo, SessionName, WinSize,
@@ -18,7 +16,6 @@ use perilune_term::alacritty_terminal::term::{Config as TermConfig, TermMode};
 use perilune_term::alacritty_terminal::vte::ansi::Rgb;
 use perilune_term::{Marker, OutputCapture, Screen, SnapshotOptions, TermSize, sanitize_title};
 use rustix::process::{Pid, Signal};
-use tokio::net::UnixListener;
 use tokio::sync::mpsc;
 
 use crate::HostConfig;
@@ -26,6 +23,11 @@ use crate::connection::{ClientHandle, ConnId, accept_loop};
 use crate::files::{RuntimeFiles, write_private};
 use crate::notify::Notifier;
 use crate::shell_env::shell_command;
+use crate::socket;
+
+mod agents;
+
+use agents::AgentWatch;
 
 const SNAPSHOT_CHUNK: usize = 256 * 1024;
 const SLOW_CLIENT_GRACE: Duration = Duration::from_secs(2);
@@ -51,16 +53,22 @@ pub enum Event {
     ForceKill,
     DetachedCheck,
     FlushSync,
+    AgentTick,
 }
+
+/// How long an ephemeral session waits for its first client.
+const EPHEMERAL_GRACE: Duration = Duration::from_secs(30);
 
 pub async fn run(config: HostConfig) -> Result<()> {
     let id = config.id.as_str();
     let socket_path = config.paths.socket_path(id);
-    let listener = bind(&socket_path)?;
+    let listener = socket::bind(&socket_path)?;
+    let bound = socket::bound(&socket_path);
     let _runtime_files = RuntimeFiles(vec![
-        socket_path,
+        socket_path.clone(),
         config.paths.env_path(id),
         config.paths.host_log_path(id),
+        config.paths.agent_status_path(id),
     ]);
 
     let command = shell_command(&config)?;
@@ -72,6 +80,12 @@ pub async fn run(config: HostConfig) -> Result<()> {
     spawn_child_waiter(spawned.child, events.clone());
     let pty_input = spawn_pty_writer(spawned.pty.writer()?);
     tokio::spawn(accept_loop(listener, events.clone()));
+    tokio::spawn(socket::keep(
+        config.paths.clone(),
+        socket_path,
+        bound,
+        events.clone(),
+    ));
 
     crate::report_startup("ready");
     silence_stdio()?;
@@ -85,19 +99,6 @@ pub async fn run(config: HostConfig) -> Result<()> {
     }
     session.flush_clients().await;
     Ok(())
-}
-
-fn bind(path: &Path) -> Result<UnixListener> {
-    if path.exists() {
-        if std::os::unix::net::UnixStream::connect(path).is_ok() {
-            bail!("a session is already listening on {}", path.display());
-        }
-        std::fs::remove_file(path).context("removing a stale socket")?;
-    }
-    let listener =
-        UnixListener::bind(path).with_context(|| format!("binding {}", path.display()))?;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
-    Ok(listener)
 }
 
 fn silence_stdio() -> Result<()> {
@@ -209,6 +210,8 @@ struct Session {
     detached_at: Option<Instant>,
     sync_timer: bool,
     events: mpsc::Sender<Event>,
+    agents: AgentWatch,
+    ephemeral: bool,
 }
 
 impl Session {
@@ -226,7 +229,14 @@ impl Session {
             ..TermConfig::default()
         };
         let size = TermSize::new(config.size.cols.into(), config.size.rows.into());
+        let agents = AgentWatch::new(
+            config.agents.clone(),
+            config.paths.agent_status_path(config.id.as_str()),
+            config.paths.agent_history_path(),
+        );
         Self {
+            agents,
+            ephemeral: config.ephemeral,
             env_path: config.paths.env_path(config.id.as_str()),
             id: config.id,
             name: config.name,
@@ -247,7 +257,12 @@ impl Session {
             running: None,
             last_output: None,
             notifier: Notifier::new(config.notifications.0, config.notifications.1),
-            detached_timeout: config.detached_timeout,
+            // An ephemeral session nobody attaches to, as when its app died first, ends soon.
+            detached_timeout: if config.ephemeral {
+                Some(EPHEMERAL_GRACE)
+            } else {
+                config.detached_timeout
+            },
             detached_at: None,
             sync_timer: false,
             events,
@@ -259,6 +274,7 @@ impl Session {
             Event::Output(bytes) => self.on_output(bytes).await,
             Event::ShellExited(status) => {
                 let status = exit_status(status);
+                self.agents_after_exit(status.code);
                 for handle in self.clients.values() {
                     handle.outbox.try_send(HostMessage::Exited(status)).ok();
                 }
@@ -288,6 +304,7 @@ impl Session {
                 }
                 self.schedule_sync_flush();
             }
+            Event::AgentTick => self.agents_tick(),
             Event::DetachedCheck => {
                 let expired =
                     self.detached_at
@@ -308,6 +325,8 @@ impl Session {
 
     async fn on_output(&mut self, bytes: Vec<u8>) {
         let mut finished = None;
+        let mut notes = Vec::new();
+        let mut agent_ended = None;
         let Self {
             screen,
             running,
@@ -328,6 +347,7 @@ impl Session {
                     });
                 }
                 Some(Marker::CommandEnd { exit_code }) => {
+                    agent_ended = Some(*exit_code);
                     if let Some(done) = running.take() {
                         *last_output = Some(done.capture.finish());
                         finished = Some(CommandRecord {
@@ -337,15 +357,22 @@ impl Session {
                         });
                     }
                 }
-                Some(Marker::WorkingDirectory { host, path }) if is_local_host(host) => {
+                Some(Marker::WorkingDirectory { host, path })
+                    if perilune_pty::is_local_host(host) =>
+                {
                     *cwd = Some(path.clone());
                 }
+                Some(Marker::Notification { title, body }) => notes.push(match title {
+                    Some(title) => format!("{title}: {body}"),
+                    None => body.clone(),
+                }),
                 _ => {}
             }
         });
         self.screen.flush_expired_sync();
         self.schedule_sync_flush();
         self.handle_term_events();
+        self.agents_after_output(notes, agent_ended);
         self.send_attached(HostMessage::Output(bytes)).await;
         if let Some(record) = finished {
             if self.attached.is_none() {
@@ -365,8 +392,15 @@ impl Session {
         let detached = self.attached.is_none();
         for event in self.listener.drain() {
             match event {
-                TermEvent::Title(title) => self.title = Some(sanitize_title(&title)),
-                TermEvent::ResetTitle => self.title = None,
+                TermEvent::Title(title) => {
+                    self.title = Some(sanitize_title(&title));
+                    self.agents_after_title();
+                }
+                TermEvent::ResetTitle => {
+                    self.title = None;
+                    self.agents_after_title();
+                }
+                TermEvent::Bell => self.agents_after_bell(),
                 TermEvent::PtyWrite(text) if detached => self.write_pty(text.into_bytes()),
                 TermEvent::ColorRequest(index, format) if detached => {
                     let [r, g, b] = if index == 11 {
@@ -390,19 +424,45 @@ impl Session {
         match message {
             ClientMessage::Hello { .. } => {}
             ClientMessage::Attach(request) => self.attach(conn, request).await,
-            ClientMessage::Input(bytes) if is_attached => self.write_pty(bytes),
+            ClientMessage::Input(bytes) if is_attached => {
+                self.write_pty(bytes);
+                self.agents_after_input();
+            }
             ClientMessage::Resize(size) if is_attached => {
                 self.size = size.clamped();
                 self.apply_size(self.size);
             }
             ClientMessage::Detach if is_attached => self.became_detached(),
             ClientMessage::Input(_) | ClientMessage::Resize(_) | ClientMessage::Detach => {}
+            ClientMessage::Type { group, bytes } => {
+                let holder = self.pty.foreground_group();
+                let reply = if group.is_some_and(|group| holder != Some(group)) {
+                    HostMessage::Error("the agent no longer holds the terminal".into())
+                } else {
+                    self.write_pty(bytes);
+                    self.agents_after_input();
+                    HostMessage::Typed
+                };
+                self.reply(conn, reply);
+            }
             ClientMessage::Rename(name) => {
                 self.name = name;
                 self.reply(conn, HostMessage::Info(self.info()));
             }
             ClientMessage::Kill => self.kill(),
             ClientMessage::QueryInfo => self.reply(conn, HostMessage::Info(self.info())),
+            ClientMessage::Peek => {
+                let snapshot = self.screen.grid_snapshot();
+                let reply = if snapshot.len() + 1024 > perilune_proto::MAX_FRAME_LEN {
+                    HostMessage::Error("the screen is too large to preview".into())
+                } else {
+                    HostMessage::Screen {
+                        size: self.size,
+                        snapshot,
+                    }
+                };
+                self.reply(conn, reply);
+            }
             ClientMessage::QueryLastOutput => {
                 let text = self.last_output.as_deref().map(fitting_tail);
                 self.reply(conn, HostMessage::LastOutput(text));
@@ -566,9 +626,14 @@ impl Session {
         });
     }
 
-    /// Starts the optional countdown that ends sessions nobody comes back to.
+    /// Starts the optional countdown that ends sessions nobody comes back to. An
+    /// ephemeral session ends as soon as the client it had leaves.
     fn became_detached(&mut self) {
-        self.attached = None;
+        let had_client = self.attached.take().is_some();
+        if self.ephemeral && had_client {
+            self.kill();
+            return;
+        }
         self.detached_at = Some(Instant::now());
         let Some(timeout) = self.detached_timeout else {
             return;
@@ -636,14 +701,4 @@ fn exit_status(status: io::Result<std::process::ExitStatus>) -> ExitStatus {
             signal: None,
         },
     }
-}
-
-fn is_local_host(host: &str) -> bool {
-    if host.is_empty() || host == "localhost" {
-        return true;
-    }
-    rustix::system::uname()
-        .nodename()
-        .to_str()
-        .is_ok_and(|name| name.eq_ignore_ascii_case(host) || name.split('.').next() == Some(host))
 }

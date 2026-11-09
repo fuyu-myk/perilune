@@ -43,6 +43,12 @@ const REPOSITORY_OVERRIDES: &[&str] = &["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_F
 
 /// Runs `git status` for a trusted repository, stopping it after `timeout`.
 pub fn full_status(repo: &Repo, timeout: Duration) -> Result<GitInfo, GitError> {
+    let output = run_with_timeout(git_status(repo)?, timeout)?;
+    parse_porcelain_v2(&output)
+}
+
+/// `git status` in `repo` with every repository-supplied program turned off.
+pub(super) fn git_status(repo: &Repo) -> Result<Command, GitError> {
     let path = std::env::var_os("PATH");
     let git = find_git(path.as_deref()).ok_or(GitError::GitNotFound)?;
     let mut command = Command::new(git);
@@ -54,16 +60,20 @@ pub fn full_status(repo: &Repo, timeout: Duration) -> Result<GitInfo, GitError> 
     for name in REPOSITORY_OVERRIDES {
         command.env_remove(name);
     }
-    let output = run_with_timeout(command, timeout)?;
-    parse_porcelain_v2(&output)
+    Ok(command)
 }
 
-/// The first `git` in an absolute `PATH` entry; empty and relative entries, which would
-/// resolve against the current directory, are skipped.
+/// The first `git` in an absolute `PATH` entry.
 pub fn find_git(path: Option<&OsStr>) -> Option<PathBuf> {
+    find_program(path, "git")
+}
+
+/// The first executable `name` in an absolute `PATH` entry; empty and relative entries,
+/// which would resolve against the current directory, are skipped.
+pub(crate) fn find_program(path: Option<&OsStr>, name: &str) -> Option<PathBuf> {
     std::env::split_paths(path?)
         .filter(|dir| dir.is_absolute())
-        .map(|dir| dir.join("git"))
+        .map(|dir| dir.join(name))
         .find(|candidate| {
             fs::metadata(candidate)
                 .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
@@ -71,7 +81,7 @@ pub fn find_git(path: Option<&OsStr>) -> Option<PathBuf> {
 }
 
 /// Collects stdout. The child leads its own process group so anything it spawns dies with it.
-pub(super) fn run_with_timeout(
+pub(crate) fn run_with_timeout(
     mut command: Command,
     timeout: Duration,
 ) -> Result<Vec<u8>, GitError> {

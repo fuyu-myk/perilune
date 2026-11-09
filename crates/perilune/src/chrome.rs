@@ -45,7 +45,10 @@ pub fn window_view(app: &App, window: window::Id) -> Element<'_, Message> {
             let multiple = tab.grid.len() > 1;
             let focus = tab.focus;
             let grid = pane_grid(&tab.grid, |handle, pane, _| {
-                let focused = handle == focus && state.focused;
+                // While the files sidebar has the keyboard, no pane looks as if it does.
+                let sidebar = state.files.as_ref().is_some_and(|files| files.focused);
+                let focused =
+                    handle == focus && state.focused && state.floating.is_none() && !sidebar;
                 pane_grid::Content::new(pane_body(app, state, *pane, focused)).style(
                     move |theme: &IcedTheme| {
                         let palette = theme.extended_palette();
@@ -94,7 +97,16 @@ pub fn window_view(app: &App, window: window::Id) -> Element<'_, Message> {
     if let Some(Overlay::Search(search)) = app.overlays.get(&window) {
         layout = layout.push(crate::search::bar(app, window, search));
     }
-    layout = layout.push(container(body).width(Fill).height(Fill));
+    let body = container(body).width(Fill).height(Fill);
+    let mut middle = Row::new();
+    if let Some(files) = &state.files {
+        middle = middle.push(crate::files::view::view(app, window, files));
+    }
+    middle = middle.push(body);
+    if state.agents_sidebar {
+        middle = middle.push(crate::agents_sidebar::view(app, window));
+    }
+    layout = layout.push(middle);
     if tabs_below {
         layout = layout.push(bar_background(app, tab_bar(app, window, state)));
     }
@@ -117,11 +129,14 @@ pub fn window_view(app: &App, window: window::Id) -> Element<'_, Message> {
         ]
         .into();
     }
+    if let Some(pane) = state.floating {
+        base = stack![base, floating(app, window, state, pane)].into();
+    }
     if let Some(dragging) = crate::tab_drag::overlay(app, window) {
         base = stack![base, dragging].into();
     }
     match app.overlays.get(&window) {
-        Some(Overlay::Search(_)) | None => base,
+        Some(Overlay::Search(_) | Overlay::Hints(_)) | None => base,
         Some(overlay) => stack![base, overlay_view(app, window, overlay)].into(),
     }
 }
@@ -149,6 +164,48 @@ fn split_style(app: &App) -> impl Fn(&IcedTheme) -> pane_grid::Style + 'static {
     }
 }
 
+/// `peri agents` floating over the window. A click outside it closes it.
+fn floating<'a>(
+    app: &'a App,
+    window: window::Id,
+    state: &WindowState,
+    pane: PaneId,
+) -> Element<'a, Message> {
+    let width = (state.size.width * 0.86).min(1200.0);
+    let height = (state.size.height * 0.8).max(200.0);
+    let border = to_iced(mix(app.palette.background, app.palette.foreground, 0.25));
+    let background = to_iced(app.palette.background);
+    let card = container(pane_body(app, state, pane, state.focused))
+        .width(Length::Fixed(width))
+        .height(Length::Fixed(height))
+        .padding(2)
+        .style(move |_| container::Style {
+            background: Some(Background::Color(background)),
+            border: Border {
+                color: border,
+                width: 1.0,
+                radius: 10.0.into(),
+            },
+            shadow: iced::Shadow {
+                color: Color::from_rgba(0.0, 0.0, 0.0, 0.35),
+                offset: iced::Vector::new(0.0, 12.0),
+                blur_radius: 36.0,
+            },
+            ..container::Style::default()
+        });
+    iced::widget::opaque(
+        iced::widget::mouse_area(
+            container(iced::widget::opaque(card))
+                .center(Fill)
+                .style(|_| container::Style {
+                    background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.25))),
+                    ..container::Style::default()
+                }),
+        )
+        .on_press(Message::CloseFloating(window)),
+    )
+}
+
 fn pane_body<'a>(
     app: &'a App,
     window: &WindowState,
@@ -158,6 +215,15 @@ fn pane_body<'a>(
     let Some(pane) = app.panes.get(&id) else {
         return Space::new().into();
     };
+    let hints = app
+        .windows
+        .iter()
+        .find_map(|(window, _)| match app.overlays.get(window) {
+            Some(Overlay::Hints(state)) if state.pane == id => {
+                Some((state.ranges(), state.labels()))
+            }
+            _ => None,
+        });
     let view = TerminalView {
         pane,
         font: &app.font,
@@ -171,7 +237,11 @@ fn pane_body<'a>(
         } else {
             1.0
         },
-        search_matches: &[],
+        search_matches: hints
+            .as_ref()
+            .map(|(ranges, _)| ranges.clone())
+            .unwrap_or_default(),
+        hint_labels: hints.map(|(_, labels)| labels).unwrap_or_default(),
     };
     let banner = match &pane.state {
         PaneState::Running | PaneState::Connecting => None,
@@ -397,10 +467,82 @@ fn overlay_view<'a>(
             cancel: "Keep it",
             hint: "Return ends it · Esc keeps it",
         },
+        Overlay::Trash {
+            paths,
+            outside_home,
+        } => {
+            let mut names: Vec<String> = paths
+                .iter()
+                .take(PREVIEW_LINES)
+                .map(|path| reveal_line(&path.display().to_string()))
+                .collect();
+            if paths.len() > PREVIEW_LINES {
+                names.push("…".to_owned());
+            }
+            let title = match paths.as_slice() {
+                [one] => format!(
+                    "Move {} to the trash?",
+                    reveal_line(&one.file_name().unwrap_or_default().to_string_lossy())
+                ),
+                many => format!("Move {} items to the trash?", many.len()),
+            };
+            let (detail, hint) = if *outside_home {
+                (
+                    "Outside your home folder. You can put them back from the Trash in Finder.",
+                    "Click Move to Trash to move them · Esc keeps them",
+                )
+            } else {
+                (
+                    "You can put them back from the Trash in Finder.",
+                    "Return moves them · Esc keeps them",
+                )
+            };
+            Dialog {
+                title,
+                detail: detail.to_owned(),
+                preview: Some(names.join("\n")),
+                confirm: "Move to Trash",
+                tone: Tone::Danger,
+                cancel: "Keep",
+                hint,
+            }
+        }
+        Overlay::Open { paths, programs } => {
+            let mut names: Vec<String> = programs
+                .iter()
+                .take(PREVIEW_LINES)
+                .map(|path| reveal_line(&path.display().to_string()))
+                .collect();
+            if programs.len() > PREVIEW_LINES {
+                names.push("…".to_owned());
+            }
+            let (title, detail) = match paths.as_slice() {
+                [one] => (
+                    format!(
+                        "Run {}?",
+                        reveal_line(&one.file_name().unwrap_or_default().to_string_lossy())
+                    ),
+                    "Opening it runs it as a program.",
+                ),
+                many => (
+                    format!("Open {} items?", many.len()),
+                    "These run as programs when opened.",
+                ),
+            };
+            Dialog {
+                title,
+                detail: detail.to_owned(),
+                preview: Some(names.join("\n")),
+                confirm: "Open",
+                tone: Tone::Accent,
+                cancel: "Don't Open",
+                hint: "Return opens · Esc doesn't",
+            }
+        }
         Overlay::Palette(state) => {
             return crate::dialog::scrim(window, crate::palette::view(app, window, state));
         }
-        Overlay::Search(_) => return Space::new().into(),
+        Overlay::Search(_) | Overlay::Hints(_) => return Space::new().into(),
     };
     crate::dialog::scrim(window, crate::dialog::confirm(app, window, dialog))
 }

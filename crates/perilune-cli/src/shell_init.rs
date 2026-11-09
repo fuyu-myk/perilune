@@ -1,23 +1,29 @@
 //! `peri init fish`: the settings the fish plugin reads, generated from config.toml.
 //!
-//! Only fixed function names and validated key chords are emitted, so nothing from
-//! the config file can inject shell code.
+//! Only fixed function names, validated key chords and quoted paths are emitted, so
+//! nothing from the config file can inject shell code.
 
 use std::fmt::Write as _;
 use std::process::ExitCode;
 
 use anyhow::{Result, bail};
-use perilune_config::{Chord, Config, Paths, PromptLayout, ShellAction};
+use perilune_config::{Chord, Config, Paths, ShellAction};
 
 pub fn run(paths: &Paths, shell: &str, cli: clap::Command) -> Result<ExitCode> {
     let config = Config::load(paths).unwrap_or_default();
+    let hooks = crate::hook_cmd::markers_dir(paths);
     match shell {
         "fish" => print!(
-            "{}{}{FISH_SESSION_COMPLETIONS}",
+            "{}set -g __perilune_hooks {}\n{}{FISH_SESSION_COMPLETIONS}",
             fish_init(&config),
+            crate::hook_cmd::quoted(&hooks, true),
             completions(clap_complete::Shell::Fish, cli)
         ),
-        "zsh" => print!("{}", zsh_init(&config)),
+        "zsh" => println!(
+            "{}typeset -g __perilune_hooks={}",
+            zsh_init(&config),
+            crate::hook_cmd::quoted(&hooks, false)
+        ),
         other => bail!("{other:?} is not supported; use fish or zsh"),
     }
     Ok(ExitCode::SUCCESS)
@@ -48,16 +54,11 @@ fn flag(on: bool) -> u8 {
 
 pub fn fish_init(config: &Config) -> String {
     let mut out = String::new();
-    let layout = match config.prompt.layout {
-        PromptLayout::TwoLine => "two-line",
-        PromptLayout::SingleLine => "single-line",
-    };
     let settings = [
         (
             "__perilune_transient",
             flag(config.prompt.transient).to_string(),
         ),
-        ("__perilune_layout", layout.to_owned()),
         ("__perilune_safety", flag(config.safety.enabled).to_string()),
         ("__perilune_trash", flag(config.safety.trash).to_string()),
         (
@@ -71,6 +72,9 @@ pub fn fish_init(config: &Config) -> String {
     ];
     for (name, value) in settings {
         out.push_str(&format!("set -g {name} {value}\n"));
+    }
+    if config.keys.tab_accepts_suggestion {
+        out.push_str("bind -M default tab __perilune_tab\nbind -M insert tab __perilune_tab\n");
     }
     for (chord, action) in config.keys.shell_bindings() {
         let function = match action {
@@ -125,6 +129,16 @@ mod tests {
         assert!(init.contains("bind -M default ctrl-r __perilune_history_widget"));
         assert!(init.contains("bind -M insert alt-c __perilune_dirs_widget"));
         assert!(init.contains("set -g __perilune_transient 1"));
+    }
+
+    #[test]
+    fn tab_takes_the_suggestion_unless_turned_off() {
+        let mut config = Config::default();
+        let init = fish_init(&config);
+        assert!(init.contains("bind -M default tab __perilune_tab\n"));
+        assert!(init.contains("bind -M insert tab __perilune_tab\n"));
+        config.keys.tab_accepts_suggestion = false;
+        assert!(!fish_init(&config).contains("__perilune_tab"));
     }
 
     #[test]

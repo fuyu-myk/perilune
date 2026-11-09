@@ -4,11 +4,13 @@
 //! exact line and column, and nothing in it is ever executed.
 
 mod color;
+mod install;
 pub mod integration;
 mod keys;
 mod paths;
 mod sections;
 mod theme;
+mod toolchain;
 mod units;
 #[cfg(feature = "watch")]
 mod watch;
@@ -21,6 +23,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 pub use color::{AnsiColor, ColorRef, InvalidColor, InvalidStyle, Rgb, Style};
+pub use install::{binaries_root, hold_lease, install_binaries, prune_binaries};
 pub use keys::{
     AppAction, Chord, InvalidChord, KeysConfig, Modifiers, ShellAction, default_app_bindings,
     default_shell_bindings,
@@ -28,6 +31,7 @@ pub use keys::{
 pub use paths::{PathError, Paths, ensure_private_dir, verify_private_file};
 pub use sections::*;
 pub use theme::{BUILTIN_THEMES, Palette, Roles, Theme, Variant};
+pub use toolchain::ToolchainSegment;
 pub use units::{InvalidDuration, Millis};
 #[cfg(feature = "watch")]
 pub use watch::ConfigWatcher;
@@ -47,6 +51,7 @@ pub struct Config {
     pub trust: TrustConfig,
     pub plugins: PluginsConfig,
     pub fetch: FetchConfig,
+    pub agents: AgentsConfig,
 }
 
 impl Config {
@@ -99,6 +104,20 @@ impl Config {
         }
         if let Err(err) = self.session.detach_key.parse::<Chord>() {
             return problem(format!("session.detach_key: {err}"));
+        }
+        if self.agents.history_hours > AgentsConfig::MAX_HISTORY_HOURS {
+            return problem(format!(
+                "agents.history_hours must be at most {}, got {}",
+                AgentsConfig::MAX_HISTORY_HOURS,
+                self.agents.history_hours
+            ));
+        }
+        if self.agents.subagent_minutes > AgentsConfig::MAX_SUBAGENT_MINUTES {
+            return problem(format!(
+                "agents.subagent_minutes must be at most {}, got {}",
+                AgentsConfig::MAX_SUBAGENT_MINUTES,
+                self.agents.subagent_minutes
+            ));
         }
         // The art itself is checked by perilune-fetch, which depends on this crate.
         if let Err(message) = self.fetch.check() {
@@ -203,6 +222,26 @@ mod tests {
         let roles = config.prompt.colors.apply(&Roles::default());
         assert_eq!(roles.path.to_string(), "bold #89b4fa");
         assert_eq!(roles.time, Roles::default().time);
+        let blocks = Config::parse(
+            "[prompt]\nblocks = \"powerline\"\n[prompt.colors]\ngit_block = \"black on #ffeb3b\"\n",
+            Path::new("config.toml"),
+        )
+        .unwrap();
+        assert_eq!(blocks.prompt.blocks, PromptBlocks::Powerline);
+        assert_eq!(Config::default().prompt.blocks, PromptBlocks::Off);
+        let roles = blocks.prompt.colors.apply(&Roles::default());
+        assert_eq!(roles.git_block.to_string(), "black on #ffeb3b");
+        let tools = Config::parse(
+            "[prompt.rust]\nsymbol = \"R \"\n[prompt.colors]\nnode = \"bold green\"\nnode_block = \"on #303030\"\n",
+            Path::new("config.toml"),
+        )
+        .unwrap();
+        assert_eq!(tools.prompt.rust.symbol, "R ");
+        assert_eq!(tools.prompt.dotnet.symbol, ".NET ");
+        let roles = tools.prompt.colors.apply(&Roles::default());
+        assert_eq!(roles.node.to_string(), "bold green");
+        assert_eq!(roles.node_block.to_string(), "on #303030");
+        assert_eq!(Roles::default().named("go"), Some(Roles::default().go));
         let unknown = Config::parse(
             "[prompt.colors]\nnope = \"red\"\n",
             Path::new("config.toml"),
@@ -235,6 +274,9 @@ mod tests {
             [prompt.git]
             show_counts = false
 
+            [keys]
+            tab_accepts_suggestion = false
+
             [keys.app]
             "cmd-e" = "split-right"
 
@@ -253,6 +295,8 @@ mod tests {
         assert_eq!(config.app.close, CloseBehavior::End);
         assert_eq!(config.prompt.layout, PromptLayout::SingleLine);
         assert!(!config.prompt.git.show_counts);
+        assert!(!config.keys.tab_accepts_suggestion);
+        assert!(Config::default().keys.tab_accepts_suggestion);
         assert_eq!(config.safety.rules.rm, RuleLevel::Warn);
         assert_eq!(config.plugins.fuel, 1000);
         assert_eq!(
@@ -290,6 +334,82 @@ mod tests {
                 .message
                 .contains("glass_transparency")
         );
+    }
+
+    #[test]
+    fn fetch_colors_are_set_per_part_and_checked() {
+        let config = parse("[fetch.colors]\nhostname = \"#cba6f7\"\nos = \"blue\"\n").unwrap();
+        assert_eq!(config.fetch.colors.get("hostname"), Some("#cba6f7"));
+        assert_eq!(config.fetch.colors.get("os"), Some("blue"));
+        assert_eq!(config.fetch.colors.get("cpu"), None);
+        assert!(parse("[fetch.colors]\nwallpaper = \"red\"\n").is_err());
+        let bad = parse("[fetch.colors]\nhostname = \"glow\"\n").unwrap_err();
+        assert!(
+            bad.message.contains("fetch.colors.hostname"),
+            "{}",
+            bad.message
+        );
+    }
+
+    #[test]
+    fn agents_have_a_starting_list_and_a_bounded_history() {
+        let agents = Config::default().agents;
+        assert!(agents.programs.iter().any(|program| program == "claude"));
+        assert!(agents.notify_needs_input && agents.notify_finished);
+        assert_eq!(agents.history_hours, 24);
+        assert_eq!(agents.subagent_minutes, 30);
+        let few = parse("[agents]\nsubagent_minutes = 0\n").unwrap();
+        assert_eq!(few.agents.subagent_minutes, 0);
+        let many = parse("[agents]\nsubagent_minutes = 20000\n").unwrap_err();
+        assert!(
+            many.message.contains("agents.subagent_minutes"),
+            "{}",
+            many.message
+        );
+        let own = parse("[agents]\nprograms = [\"my-agent\"]\nhistory_hours = 6\n").unwrap();
+        assert_eq!(own.agents.programs, ["my-agent"]);
+        let long = parse("[agents]\nhistory_hours = 2000\n").unwrap_err();
+        assert!(
+            long.message.contains("agents.history_hours"),
+            "{}",
+            long.message
+        );
+    }
+
+    #[test]
+    fn agents_are_known_by_name_or_by_the_script_an_interpreter_runs() {
+        let agents = AgentsConfig {
+            programs: ["claude", "gemini", "aider"].map(str::to_owned).to_vec(),
+            ..AgentsConfig::default()
+        };
+        let args = |list: &[&str]| list.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
+        assert_eq!(
+            agents.program_of("claude", &args(&["claude"])),
+            Some("claude")
+        );
+        assert_eq!(
+            agents.program_of("node", &args(&["node", "/opt/homebrew/bin/gemini", "-p"])),
+            Some("gemini")
+        );
+        assert_eq!(
+            agents.program_of("python3.12", &args(&["python3.12", "-m", "/x/aider.py"])),
+            Some("aider")
+        );
+        assert_eq!(agents.program_of("vim", &args(&["vim", "claude"])), None);
+        assert_eq!(
+            agents.program_of("Claude", &args(&["/Applications/Claude.app"])),
+            None
+        );
+        assert_eq!(
+            agents.program_of("node", &args(&["node", "server.js"])),
+            None
+        );
+        assert!(AgentsConfig::needs_args("/usr/local/bin/node"));
+        assert_eq!(
+            agents.program_of("Python", &args(&["/usr/bin/python3", "/opt/bin/aider"])),
+            Some("aider")
+        );
+        assert!(!AgentsConfig::needs_args("claude"));
     }
 
     #[test]

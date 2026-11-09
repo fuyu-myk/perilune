@@ -90,26 +90,49 @@ fn sgr(style: Style, mode: ColorMode) -> Option<String> {
         .into_iter()
         .filter(|(on, _)| *on)
         .map(|(_, code)| code.to_owned())
-        .chain(style.color.map(|color| color_code(color, mode)))
+        .chain(
+            style
+                .color
+                .map(|color| color_code(color, mode, Layer::Text)),
+        )
+        .chain(
+            style
+                .background
+                .map(|color| color_code(color, mode, Layer::Background)),
+        )
         .collect();
     (!codes.is_empty()).then(|| format!("\x1b[{}m", codes.join(";")))
 }
 
-fn color_code(color: ColorRef, mode: ColorMode) -> String {
+/// Where a color goes: the text, or the cells behind it.
+#[derive(Clone, Copy)]
+enum Layer {
+    Text,
+    Background,
+}
+
+fn color_code(color: ColorRef, mode: ColorMode, layer: Layer) -> String {
+    let (extended, offset) = match layer {
+        Layer::Text => (38, 0),
+        Layer::Background => (48, 10),
+    };
     match (color, mode) {
-        (ColorRef::Ansi(AnsiColor(index)), _) => palette_code(index & 15),
-        (ColorRef::Rgb(Rgb(r, g, b)), ColorMode::TrueColor) => format!("38;2;{r};{g};{b}"),
-        (ColorRef::Rgb(rgb), ColorMode::Ansi256) => format!("38;5;{}", nearest_256(rgb)),
-        (ColorRef::Rgb(rgb), ColorMode::Ansi16 | ColorMode::None) => palette_code(nearest_16(rgb)),
+        (ColorRef::Ansi(AnsiColor(index)), _) => palette_code(index & 15, offset),
+        (ColorRef::Rgb(Rgb(r, g, b)), ColorMode::TrueColor) => format!("{extended};2;{r};{g};{b}"),
+        (ColorRef::Rgb(rgb), ColorMode::Ansi256) => format!("{extended};5;{}", nearest_256(rgb)),
+        (ColorRef::Rgb(rgb), ColorMode::Ansi16 | ColorMode::None) => {
+            palette_code(nearest_16(rgb), offset)
+        }
     }
 }
 
-/// 30-37 and 90-97, so the terminal's own palette decides the actual color.
-fn palette_code(index: u8) -> String {
+/// 30-37 and 90-97 for text, ten more for backgrounds, so the terminal's own palette
+/// decides the actual color.
+fn palette_code(index: u8, offset: u8) -> String {
     if index < 8 {
-        (30 + index).to_string()
+        (30 + offset + index).to_string()
     } else {
-        (90 + index - 8).to_string()
+        (90 + offset + index - 8).to_string()
     }
 }
 
@@ -249,6 +272,27 @@ mod tests {
         ];
         assert_eq!(paint(&styled, ColorMode::None), "ab");
         assert_eq!(paint(&[StyledText::plain("b")], ColorMode::TrueColor), "b");
+    }
+
+    #[test]
+    fn backgrounds_degrade_like_colors() {
+        let block: Style = "black on #e91e63".parse().unwrap();
+        let styled = [StyledText::new("x", block)];
+        assert_eq!(
+            paint(&styled, ColorMode::TrueColor),
+            "\x1b[30;48;2;233;30;99mx\x1b[0m"
+        );
+        assert_eq!(
+            paint(&styled, ColorMode::Ansi256),
+            "\x1b[30;48;5;161mx\x1b[0m"
+        );
+        assert_eq!(paint(&styled, ColorMode::Ansi16), "\x1b[30;101mx\x1b[0m");
+        let palette: Style = "on bright-blue".parse().unwrap();
+        assert_eq!(
+            paint(&[StyledText::new("x", palette)], ColorMode::Ansi16),
+            "\x1b[104mx\x1b[0m"
+        );
+        assert_eq!(paint(&styled, ColorMode::None), "x");
     }
 
     #[test]

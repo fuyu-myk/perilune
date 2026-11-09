@@ -2,6 +2,7 @@ use std::ops::Range;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use perilune_safety::text::strip;
+use ratatui::layout::Rect;
 
 use crate::matcher::Row;
 use crate::render::layout;
@@ -25,8 +26,8 @@ pub(crate) struct State {
     pub offset: usize,
     pub matched: usize,
     pub total: usize,
-    pub width: usize,
-    pub height: usize,
+    pub width: u16,
+    pub height: u16,
     pub rows: Vec<Row>,
     pub preview: Vec<String>,
 }
@@ -92,7 +93,7 @@ impl State {
         Action::Continue
     }
 
-    pub fn resize(&mut self, width: usize, height: usize) {
+    pub fn resize(&mut self, width: u16, height: u16) {
         self.width = width;
         self.height = height;
         self.scroll();
@@ -115,14 +116,12 @@ impl State {
     }
 
     pub fn page_size(&self) -> usize {
-        layout(
-            self.width,
-            self.height,
-            self.header.is_some(),
-            self.show_preview,
+        let screen = Rect::new(0, 0, self.width, self.height);
+        usize::from(
+            layout(screen, self.header.is_some(), self.show_preview)
+                .list
+                .height,
         )
-        .list
-        .height
     }
 
     fn scroll(&mut self) {

@@ -7,6 +7,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 mod process;
+mod table;
 
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
@@ -20,7 +21,19 @@ use rustix::fs::{Mode, OFlags};
 use rustix::pty::OpenptFlags;
 use rustix::termios::{self, InputModes, OptionalActions, Winsize};
 
-pub use process::process_name;
+pub use process::{process_args, process_name};
+pub use table::{ProcessEntry, own_processes, process_cwd, process_path};
+
+/// Whether a host name from an OSC 7 report means this machine.
+pub fn is_local_host(host: &str) -> bool {
+    if host.is_empty() || host == "localhost" {
+        return true;
+    }
+    rustix::system::uname()
+        .nodename()
+        .to_str()
+        .is_ok_and(|name| name.eq_ignore_ascii_case(host) || name.split('.').next() == Some(host))
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PtySize {

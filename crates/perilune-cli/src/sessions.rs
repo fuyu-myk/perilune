@@ -8,6 +8,7 @@ use perilune_client::{Connection, SpawnOptions, live_sessions, prune_stale, spaw
 use perilune_config::Paths;
 use perilune_proto::{SessionId, SessionInfo, WinSize};
 use perilune_safety::text::reveal_line;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::attach;
 
@@ -43,13 +44,8 @@ pub fn current_session() -> Option<SessionId> {
     std::env::var("PERILUNE_SESSION").ok()?.parse().ok()
 }
 
-pub fn new(
-    paths: &Paths,
-    name: Option<String>,
-    cwd: Option<PathBuf>,
-    detached: bool,
-    command: Vec<OsString>,
-) -> Result<ExitCode> {
+/// A session running the configured shell, sized like this terminal.
+fn shell_options(paths: &Paths) -> SpawnOptions {
     let (cols, rows) = crossterm::terminal::size().unwrap_or((80, 24));
     let mut options = SpawnOptions::new(WinSize::cells(cols, rows));
     let session = perilune_config::Config::load(paths)
@@ -62,6 +58,24 @@ pub fn new(
     }
     options.login = session.login;
     options.scrollback = session.scrollback;
+    options
+}
+
+/// Starts a detached session with the configured shell in `cwd`.
+pub fn spawn_shell(paths: &Paths, cwd: Option<PathBuf>) -> Result<SessionId> {
+    let mut options = shell_options(paths);
+    options.cwd = cwd;
+    Ok(spawn_host(paths, &options)?)
+}
+
+pub fn new(
+    paths: &Paths,
+    name: Option<String>,
+    cwd: Option<PathBuf>,
+    detached: bool,
+    command: Vec<OsString>,
+) -> Result<ExitCode> {
+    let mut options = shell_options(paths);
     options.name = name.map(|name| name.parse()).transpose()?;
     options.cwd = Some(match cwd {
         Some(dir) => dir,
@@ -159,12 +173,24 @@ pub fn last_output(paths: &Paths, target: Option<&str>) -> Result<ExitCode> {
     }
 }
 
-fn truncate(text: &str, width: usize) -> String {
-    if text.chars().count() <= width {
+/// `text` in at most `width` columns, ending in an ellipsis when cut.
+pub(crate) fn truncate(text: &str, width: usize) -> String {
+    if text.width() <= width {
         return text.to_owned();
     }
-    let mut short: String = text.chars().take(width - 1).collect();
-    short.push('…');
+    let mut short = String::new();
+    let mut used = 0;
+    for c in text.chars() {
+        let columns = c.width().unwrap_or(0);
+        if used + columns >= width {
+            break;
+        }
+        used += columns;
+        short.push(c);
+    }
+    if width > 0 {
+        short.push('…');
+    }
     short
 }
 
@@ -198,6 +224,12 @@ mod tests {
     fn long_names_are_truncated_with_an_ellipsis() {
         assert_eq!(truncate("short", 8), "short");
         assert_eq!(truncate("a-very-long-name", 8), "a-very-…");
+        assert_eq!(
+            truncate("中文中文", 6),
+            "中文…",
+            "wide characters count twice"
+        );
+        assert_eq!(truncate("name", 0), "");
     }
 
     #[test]

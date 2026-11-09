@@ -5,8 +5,9 @@ members = ["crates/*"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.90"
-license = "MIT OR Apache-2.0"
+rust-version = "1.96"
+license = "MIT"
+publish = false
 repository = "https://github.com/fuyu-myk/perilune"
 
 [workspace.lints.rust]
@@ -35,10 +36,11 @@ thiserror = "2"
 serde = { version = "1", features = ["derive"] }
 postcard = { version = "1", default-features = false, features = ["use-std"] }
 tokio = { version = "1", features = ["rt", "net", "io-util", "macros", "sync", "time", "signal", "process"] }
-rustix = { version = "1", features = ["pty", "process", "termios", "fs", "stdio", "system", "net"] }
+rustix = { version = "1", features = ["pty", "process", "termios", "fs", "stdio", "system", "net", "param"] }
 alacritty_terminal = "0.26"
 clap = { version = "4", features = ["derive"] }
 crossterm = "0.29"
+ratatui = { version = "=0.30.2", default-features = false, features = ["crossterm"] }
 getrandom = "0.4"
 tempfile = "3"
 

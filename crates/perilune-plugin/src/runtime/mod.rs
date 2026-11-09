@@ -165,6 +165,15 @@ impl PluginHost {
         self.pairs(|provides| &provides.segments)
     }
 
+    /// The events some active plugin asked for, so the shells only report those.
+    pub fn hooks(&self) -> BTreeSet<HookKind> {
+        self.plugins
+            .values()
+            .filter(|loaded| loaded.disabled.get().is_none())
+            .flat_map(|loaded| loaded.provides.hooks.iter().copied())
+            .collect()
+    }
+
     /// Every `(plugin, command)` pair, for `peri plugin run`.
     pub fn commands(&self) -> Vec<(String, String)> {
         self.pairs(|provides| &provides.commands)

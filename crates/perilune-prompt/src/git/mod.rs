@@ -4,6 +4,7 @@
 //! small files and never run anything. [`full_status`] runs `git` and is for repositories
 //! the caller has decided to trust.
 
+mod files;
 mod porcelain;
 mod repo;
 mod status;
@@ -15,9 +16,11 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+pub use files::{FileChange, file_changes, parse_file_changes};
 pub use porcelain::parse_porcelain_v2;
 pub use repo::{Repo, find_repo, read_head};
 pub use status::{find_git, full_status};
+pub(crate) use status::{find_program, run_with_timeout};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "name", rename_all = "lowercase")]

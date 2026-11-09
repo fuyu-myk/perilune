@@ -105,8 +105,10 @@ pub fn pixels(received: &Received) -> Result<Arc<[u8]>, String> {
 }
 
 fn expand_rgb(data: &[u8]) -> Vec<u8> {
-    data.chunks_exact(3)
-        .flat_map(|pixel| [pixel[0], pixel[1], pixel[2], 255])
+    data.as_chunks::<3>()
+        .0
+        .iter()
+        .flat_map(|&[r, g, b]| [r, g, b, 255])
         .collect()
 }
 
@@ -131,8 +133,10 @@ fn unpack_png(data: &[u8]) -> Result<Vec<u8>, String> {
         png::ColorType::Rgba => buffer,
         png::ColorType::Rgb => expand_rgb(&buffer),
         png::ColorType::GrayscaleAlpha => buffer
-            .chunks_exact(2)
-            .flat_map(|pixel| [pixel[0], pixel[0], pixel[0], pixel[1]])
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .flat_map(|&[gray, alpha]| [gray, gray, gray, alpha])
             .collect(),
         png::ColorType::Grayscale => buffer
             .iter()

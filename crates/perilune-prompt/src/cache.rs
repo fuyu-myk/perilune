@@ -1,18 +1,23 @@
-//! Git status computed in the background, kept per repository so the next render can use it.
+//! Slow segments computed in the background, kept so the next render can use them: git
+//! status per repository and toolchain versions per project and program.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
-use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use perilune_config::{PathError, ensure_private_dir, verify_private_file};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::git::{GitInfo, Head};
+use crate::toolchain::{VERSION_TTL, VersionKey};
 
 const MAX_ENTRY_BYTES: u64 = 64 * 1024;
+/// Entry file names start with what they hold.
+const GIT: &str = "git";
+const TOOLCHAIN: &str = "toolchain";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CachedGit {
@@ -31,11 +36,26 @@ impl CachedGit {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CachedVersion {
+    /// Empty when the tool gave no version, so it is not asked again until stale.
+    pub version: String,
+    pub written_at: SystemTime,
+}
+
+impl CachedVersion {
+    /// Whether it is old enough to ask the tool again.
+    pub fn stale(&self, now: SystemTime) -> bool {
+        now.duration_since(self.written_at)
+            .is_ok_and(|age| age > VERSION_TTL)
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum CacheError {
     #[error(transparent)]
     Directory(#[from] PathError),
-    #[error("could not encode the git cache: {0}")]
+    #[error("could not encode a prompt cache entry: {0}")]
     Encode(#[from] serde_json::Error),
     #[error("could not write {path}: {source}")]
     Write { path: PathBuf, source: io::Error },
@@ -43,7 +63,7 @@ pub enum CacheError {
 
 #[derive(Serialize, Deserialize)]
 struct Entry<I> {
-    /// Guards against two roots that hash alike.
+    /// Guards against two entries that hash alike.
     root: String,
     written_at_ms: u64,
     info: I,
@@ -64,7 +84,31 @@ impl PromptCache {
 
     /// The cached status, or `None` when there is none or it cannot be trusted.
     pub fn load(&self, repo_root: &Path) -> Option<CachedGit> {
-        let path = self.entry_path(repo_root);
+        let id = repo_root.to_string_lossy();
+        let (info, written_at) = self.load_entry(GIT, &id)?;
+        Some(CachedGit { info, written_at })
+    }
+
+    /// Replaces the entry atomically, so a concurrent render sees the old or the new one.
+    pub fn store(&self, repo_root: &Path, info: &GitInfo) -> Result<(), CacheError> {
+        self.store_entry(GIT, &repo_root.to_string_lossy(), info)
+    }
+
+    /// The version last asked of this program in this project; empty when it gave none.
+    pub fn load_version(&self, key: &VersionKey) -> Option<CachedVersion> {
+        let (version, written_at) = self.load_entry(TOOLCHAIN, &key.id())?;
+        Some(CachedVersion {
+            version,
+            written_at,
+        })
+    }
+
+    pub fn store_version(&self, key: &VersionKey, version: &str) -> Result<(), CacheError> {
+        self.store_entry(TOOLCHAIN, &key.id(), &version)
+    }
+
+    fn load_entry<I: DeserializeOwned>(&self, kind: &str, id: &str) -> Option<(I, SystemTime)> {
+        let path = self.entry_path(kind, id);
         verify_private_file(&path).ok()?;
         let mut bytes = Vec::new();
         File::open(&path)
@@ -75,15 +119,14 @@ impl PromptCache {
         if bytes.len() as u64 > MAX_ENTRY_BYTES {
             return None;
         }
-        let entry: Entry<GitInfo> = serde_json::from_slice(&bytes).ok()?;
-        (entry.root == repo_root.to_string_lossy()).then(|| CachedGit {
-            info: entry.info,
-            written_at: SystemTime::UNIX_EPOCH + Duration::from_millis(entry.written_at_ms),
+        let entry: Entry<I> = serde_json::from_slice(&bytes).ok()?;
+        (entry.root == id).then(|| {
+            let written_at = SystemTime::UNIX_EPOCH + Duration::from_millis(entry.written_at_ms);
+            (entry.info, written_at)
         })
     }
 
-    /// Replaces the entry atomically, so a concurrent render sees the old or the new one.
-    pub fn store(&self, repo_root: &Path, info: &GitInfo) -> Result<(), CacheError> {
+    fn store_entry<I: Serialize>(&self, kind: &str, id: &str, info: &I) -> Result<(), CacheError> {
         ensure_private_dir(&self.dir)?;
         let written_at_ms = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
@@ -91,12 +134,12 @@ impl PromptCache {
                 u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
             });
         let entry = Entry {
-            root: repo_root.to_string_lossy().into_owned(),
+            root: id.to_owned(),
             written_at_ms,
             info,
         };
         let bytes = serde_json::to_vec(&entry)?;
-        let path = self.entry_path(repo_root);
+        let path = self.entry_path(kind, id);
         let temp = path.with_extension(format!("{}.tmp", std::process::id()));
         write_then_rename(&temp, &path, &bytes).map_err(|source| {
             // The write error is the one worth reporting; a leftover temp file is harmless.
@@ -105,9 +148,9 @@ impl PromptCache {
         })
     }
 
-    fn entry_path(&self, repo_root: &Path) -> PathBuf {
-        let hash = fnv1a64(repo_root.as_os_str().as_bytes());
-        self.dir.join(format!("git-{hash:016x}.json"))
+    fn entry_path(&self, kind: &str, id: &str) -> PathBuf {
+        let hash = fnv1a64(id.as_bytes());
+        self.dir.join(format!("{kind}-{hash:016x}.json"))
     }
 }
 
@@ -184,7 +227,10 @@ mod tests {
             .unwrap()
             .map(|entry| entry.unwrap().path())
             .collect();
-        assert_eq!(entries, vec![cache.entry_path(root)]);
+        assert_eq!(
+            entries,
+            vec![cache.entry_path(GIT, &root.to_string_lossy())]
+        );
         assert_eq!(mode(&entries[0]), 0o600);
 
         fs::set_permissions(&entries[0], fs::Permissions::from_mode(0o644)).unwrap();
@@ -207,7 +253,7 @@ mod tests {
         let cache = PromptCache::new(dir.path().join("prompt"));
         let root = Path::new("/srv/repo");
         cache.store(root, &info()).unwrap();
-        let path = cache.entry_path(root);
+        let path = cache.entry_path(GIT, &root.to_string_lossy());
         fs::write(&path, "{not json").unwrap();
         assert_eq!(cache.load(root), None);
         let foreign = r#"{"root":"/other","written_at_ms":0,"info":{"head":{"kind":"branch","name":"x"},"staged":0,"modified":0,"untracked":0,"conflicted":0,"ahead":0,"behind":0,"complete":true}}"#;

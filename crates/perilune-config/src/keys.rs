@@ -189,6 +189,11 @@ actions!(
         MovePaneToWindow = "move-pane-to-window",
         Palette = "palette",
         Sessions = "sessions",
+        Agents = "agents",
+        AgentsSidebar = "agents-sidebar",
+        FilesSidebar = "files-sidebar",
+        History = "history",
+        Hints = "hints",
         Settings = "settings",
         Copy = "copy",
         Paste = "paste",
@@ -216,13 +221,25 @@ actions!(
     }
 );
 
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, default)]
 pub struct KeysConfig {
+    /// Tab takes the shell's grey suggestion when one is showing, and completes otherwise.
+    pub tab_accepts_suggestion: bool,
     /// App shortcuts, merged over the defaults. Bind a chord to "none" to remove it.
     pub app: BTreeMap<Chord, AppAction>,
     /// Shell widgets, merged over the defaults.
     pub shell: BTreeMap<Chord, ShellAction>,
+}
+
+impl Default for KeysConfig {
+    fn default() -> Self {
+        Self {
+            tab_accepts_suggestion: true,
+            app: BTreeMap::new(),
+            shell: BTreeMap::new(),
+        }
+    }
 }
 
 impl KeysConfig {
@@ -290,6 +307,11 @@ pub fn default_app_bindings() -> BTreeMap<Chord, AppAction> {
         ("cmd-shift-n", MovePaneToWindow),
         ("cmd-shift-p", Palette),
         ("cmd-shift-s", Sessions),
+        ("cmd-shift-a", Agents),
+        ("cmd-b", AgentsSidebar),
+        ("cmd-shift-f", FilesSidebar),
+        ("cmd-shift-h", History),
+        ("cmd-shift-e", Hints),
         ("cmd-,", Settings),
         ("cmd-c", Copy),
         ("cmd-v", Paste),

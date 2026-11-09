@@ -11,10 +11,41 @@ const SUB: u8 = 0x1a;
 pub enum Marker {
     PromptStart,
     InputStart,
-    CommandStart { command: Option<String> },
-    CommandEnd { exit_code: Option<i32> },
-    WorkingDirectory { host: String, path: String },
+    CommandStart {
+        command: Option<String>,
+    },
+    CommandEnd {
+        exit_code: Option<i32>,
+    },
+    WorkingDirectory {
+        host: String,
+        path: String,
+    },
+    /// A program asking for a desktop notification, as agents do when they need input.
+    Notification {
+        title: Option<String>,
+        body: String,
+    },
+    /// `peri agents` asking Perilune to show a session.
+    OpenSession(String),
+    /// `peri agents` has opened, so the agents sidebar beside it can make room.
+    AgentsPanel,
+    /// `peri log` has opened.
+    LogPanel,
+    /// A `peri` panel has closed.
+    PanelClosed,
 }
+
+/// Session ids are eight characters of a-z and 2-7.
+fn is_session_id(text: &str) -> bool {
+    text.len() == 8
+        && text
+            .bytes()
+            .all(|byte| matches!(byte, b'a'..=b'z' | b'2'..=b'7'))
+}
+
+/// Longer notification text is cut, since it only labels the alert.
+const MAX_NOTIFICATION_CHARS: usize = 200;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 enum State {
@@ -36,19 +67,29 @@ impl MarkerScanner {
     /// Returns each marker completed inside `bytes`, paired with the offset just past it.
     pub fn scan(&mut self, bytes: &[u8]) -> Vec<(usize, Marker)> {
         let mut found = Vec::new();
-        for (index, &byte) in bytes.iter().enumerate() {
+        let mut index = 0;
+        while index < bytes.len() {
+            // Outside a sequence, nothing happens before the next escape.
+            if self.state == State::Ground {
+                match memchr::memchr(ESC, &bytes[index..]) {
+                    Some(offset) => index += offset,
+                    None => break,
+                }
+            }
+            let byte = bytes[index];
+            index += 1;
             if self.state == State::OscEscape {
                 self.state = State::Escape;
                 let marker = self.finish();
                 if byte == b'\\' {
                     self.state = State::Ground;
-                    found.extend(marker.map(|marker| (index + 1, marker)));
+                    found.extend(marker.map(|marker| (index, marker)));
                     continue;
                 }
-                found.extend(marker.map(|marker| (index, marker)));
+                found.extend(marker.map(|marker| (index - 1, marker)));
             }
             if let Some(marker) = self.step(byte) {
-                found.push((index + 1, marker));
+                found.push((index, marker));
             }
         }
         found
@@ -96,6 +137,18 @@ fn parse_osc(payload: &[u8]) -> Option<Marker> {
     if let Some(rest) = text.strip_prefix("133;") {
         return parse_semantic_prompt(rest);
     }
+    if let Some(note) = notification(text) {
+        return Some(note);
+    }
+    match text {
+        "5379;agents" => return Some(Marker::AgentsPanel),
+        "5379;log" => return Some(Marker::LogPanel),
+        "5379;closed" => return Some(Marker::PanelClosed),
+        _ => {}
+    }
+    if let Some(id) = text.strip_prefix("5379;open;") {
+        return is_session_id(id).then(|| Marker::OpenSession(id.to_owned()));
+    }
     let url = text.strip_prefix("7;")?;
     let after_scheme = url.strip_prefix("file://")?;
     let slash = after_scheme.find('/')?;
@@ -107,6 +160,46 @@ fn parse_osc(payload: &[u8]) -> Option<Marker> {
     Some(Marker::WorkingDirectory {
         host: host.to_owned(),
         path,
+    })
+}
+
+/// Notifications in the forms terminals accept: iTerm2's `9;body`, `777;notify;title;body`,
+/// and kitty's `99;metadata;text` when the text is plain.
+fn notification(text: &str) -> Option<Marker> {
+    let (title, body) = if let Some(body) = text.strip_prefix("9;") {
+        // ConEmu numbers its other OSC 9 commands, such as `9;4` for progress.
+        let first = body.split(';').next().unwrap_or_default();
+        if !first.is_empty() && first.len() <= 2 && first.bytes().all(|byte| byte.is_ascii_digit())
+        {
+            return None;
+        }
+        (None, body)
+    } else if let Some(rest) = text.strip_prefix("777;notify;") {
+        let (title, body) = rest.split_once(';').unwrap_or(("", rest));
+        (Some(title), body)
+    } else {
+        let rest = text.strip_prefix("99;")?;
+        let (metadata, body) = rest.split_once(';')?;
+        let plain = metadata.split(':').all(|key| {
+            key != "e=1" && !key.starts_with("p=") || key == "p=title" || key == "p=body"
+        });
+        if !plain {
+            return None;
+        }
+        (None, body)
+    };
+    let clean = |text: &str| -> String {
+        text.chars()
+            .filter(|c| !c.is_control())
+            .take(MAX_NOTIFICATION_CHARS)
+            .collect::<String>()
+            .trim()
+            .to_owned()
+    };
+    let body = clean(body);
+    (!body.is_empty()).then(|| Marker::Notification {
+        title: title.map(clean).filter(|title| !title.is_empty()),
+        body,
     })
 }
 
@@ -156,6 +249,55 @@ mod tests {
             .into_iter()
             .map(|(_, marker)| marker)
             .collect()
+    }
+
+    #[test]
+    fn requests_to_open_a_session_carry_a_well_formed_id() {
+        assert_eq!(
+            scan_all(b"\x1b]5379;open;abcdefg2\x07"),
+            [Marker::OpenSession("abcdefg2".into())]
+        );
+        for bad in [
+            &b"\x1b]5379;open;../etc\x07"[..],
+            b"\x1b]5379;open;ABCDEFGH\x07",
+            b"\x1b]5379;open;abc\x07",
+        ] {
+            assert!(scan_all(bad).is_empty());
+        }
+    }
+
+    #[test]
+    fn the_agents_panel_announces_itself() {
+        assert_eq!(scan_all(b"\x1b]5379;agents\x1b\\"), [Marker::AgentsPanel]);
+        assert!(scan_all(b"\x1b]5379;agents;extra\x07").is_empty());
+    }
+
+    #[test]
+    fn the_log_panel_announces_itself_and_panels_say_when_they_close() {
+        assert_eq!(scan_all(b"\x1b]5379;log\x1b\\"), [Marker::LogPanel]);
+        assert_eq!(scan_all(b"\x1b]5379;closed\x1b\\"), [Marker::PanelClosed]);
+        assert!(scan_all(b"\x1b]5379;log;extra\x07").is_empty());
+    }
+
+    #[test]
+    fn desktop_notifications_are_markers_but_progress_is_not() {
+        let note = |body: &str, title: Option<&str>| Marker::Notification {
+            title: title.map(str::to_owned),
+            body: body.to_owned(),
+        };
+        assert_eq!(
+            scan_all(b"\x1b]9;Claude needs your permission\x07"),
+            [note("Claude needs your permission", None)]
+        );
+        assert_eq!(
+            scan_all(b"\x1b]777;notify;Codex;Approve the edit?\x1b\\"),
+            [note("Approve the edit?", Some("Codex"))]
+        );
+        assert_eq!(
+            scan_all(b"\x1b]99;i=1:d=0;Waiting for input\x1b\\"),
+            [note("Waiting for input", None)]
+        );
+        assert!(scan_all(b"\x1b]9;4;1;50\x07\x1b]99;e=1;V2FpdA==\x07").is_empty());
     }
 
     #[test]

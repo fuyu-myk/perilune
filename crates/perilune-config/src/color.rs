@@ -119,10 +119,12 @@ impl fmt::Display for ColorRef {
     }
 }
 
-/// Text styling written as space-separated words, for example `"bold cyan"` or `"#ff8800 italic"`.
+/// Text styling written as space-separated words, for example `"bold cyan"`, `"#ff8800 italic"`
+/// or `"white on #e91e63"`, where the color after `on` fills the cells behind the text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct Style {
     pub color: Option<ColorRef>,
+    pub background: Option<ColorRef>,
     pub bold: bool,
     pub dim: bool,
     pub italic: bool,
@@ -133,6 +135,7 @@ impl Style {
     pub const fn plain() -> Self {
         Self {
             color: None,
+            background: None,
             bold: false,
             dim: false,
             italic: false,
@@ -153,25 +156,33 @@ impl Style {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("{0:?} is not a style; combine one color with bold, dim, italic or underline")]
+#[error(
+    "{0:?} is not a style; combine one color with bold, dim, italic or underline, and `on` a color for the background"
+)]
 pub struct InvalidStyle(pub String);
 
 impl FromStr for Style {
     type Err = InvalidStyle;
 
     fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let invalid = || InvalidStyle(text.to_owned());
         let mut style = Style::plain();
-        for word in text.split_whitespace() {
+        let mut words = text.split_whitespace();
+        while let Some(word) = words.next() {
             match word {
                 "bold" => style.bold = true,
                 "dim" => style.dim = true,
                 "italic" => style.italic = true,
                 "underline" => style.underline = true,
                 "plain" | "none" => {}
-                color if style.color.is_none() => {
-                    style.color = Some(color.parse().map_err(|_| InvalidStyle(text.to_owned()))?);
+                "on" if style.background.is_none() => {
+                    let color = words.next().ok_or_else(invalid)?;
+                    style.background = Some(color.parse().map_err(|_| invalid())?);
                 }
-                _ => return Err(InvalidStyle(text.to_owned())),
+                color if style.color.is_none() => {
+                    style.color = Some(color.parse().map_err(|_| invalid())?);
+                }
+                _ => return Err(invalid()),
             }
         }
         Ok(style)
@@ -193,6 +204,9 @@ impl fmt::Display for Style {
         }
         if let Some(color) = self.color {
             words.push(color.to_string());
+        }
+        if let Some(background) = self.background {
+            words.push(format!("on {background}"));
         }
         if words.is_empty() {
             return f.write_str("plain");
@@ -237,7 +251,7 @@ string_serde!(
 string_serde!(
     Style,
     "Style",
-    "A color plus any of bold, dim, italic, underline"
+    "A color plus any of bold, dim, italic, underline, and `on` a color for the background"
 );
 
 #[cfg(test)]
@@ -270,6 +284,32 @@ mod tests {
         ] {
             let style: Style = text.parse().unwrap();
             assert_eq!(style.to_string().parse::<Style>().unwrap(), style);
+        }
+    }
+
+    #[test]
+    fn a_background_follows_on() {
+        let style: Style = "bold white on #e91e63".parse().unwrap();
+        assert_eq!(style.color, Some(ColorRef::Ansi(AnsiColor(7))));
+        assert_eq!(style.background, Some(ColorRef::Rgb(Rgb(0xe9, 0x1e, 0x63))));
+        assert!(style.bold);
+        let style: Style = "on blue".parse().unwrap();
+        assert_eq!(
+            (style.color, style.background),
+            (None, Some(ColorRef::Ansi(AnsiColor(4))))
+        );
+        for text in ["bold white on #e91e63", "on blue", "dim on bright-black"] {
+            let style: Style = text.parse().unwrap();
+            assert_eq!(style.to_string().parse::<Style>().unwrap(), style, "{text}");
+        }
+        for bad in [
+            "on",
+            "white on",
+            "on bold",
+            "on red on blue",
+            "on red blue green",
+        ] {
+            assert!(bad.parse::<Style>().is_err(), "{bad}");
         }
     }
 

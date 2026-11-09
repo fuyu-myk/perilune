@@ -24,6 +24,8 @@ pub struct SavedLayout {
 pub struct SavedWindow {
     pub tabs: Vec<SavedNode>,
     pub active: usize,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub files_sidebar: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -127,6 +129,7 @@ pub fn capture(window: &WindowState, seed: &impl Fn(PaneId) -> PaneSeed) -> Save
             .map(|tab| capture_node(&tab.grid, tab.grid.layout(), seed))
             .collect(),
         active: window.active,
+        files_sidebar: window.files.is_some() || window.tui.holds_files(),
     }
 }
 

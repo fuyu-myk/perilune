@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Perilune
+GenericName=Terminal
+Comment=A native terminal with persistent sessions, tabs and splits
+Exec=perilune
+Icon=perilune
+Terminal=false
+Categories=System;TerminalEmulator;
+Keywords=shell;terminal;command line;
+StartupWMClass=perilune

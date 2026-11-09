@@ -142,15 +142,20 @@ impl VirtualTerminal {
     }
 
     pub fn wait_for(&mut self, needle: &str) -> String {
+        self.wait_until(&format!("{needle:?}"), |text| text.contains(needle))
+    }
+
+    /// Waits for the screen to pass `done`, which `what` names should it never.
+    pub fn wait_until(&mut self, what: &str, done: impl Fn(&str) -> bool) -> String {
         let deadline = Instant::now() + WAIT;
         loop {
             let text = self.text();
-            if text.contains(needle) {
+            if done(&text) {
                 return text;
             }
             assert!(
                 Instant::now() < deadline,
-                "never saw {needle:?}; screen:\n{text}"
+                "never saw {what}; screen:\n{text}"
             );
             self.pump(Duration::from_millis(50));
         }
@@ -239,6 +244,21 @@ pub fn sandbox() -> (tempfile::TempDir, Paths) {
 }
 
 pub fn start_shell(paths: &Paths, cwd: &Path, shell: PathBuf) -> Option<SessionId> {
+    start_shell_with(
+        paths,
+        cwd,
+        shell,
+        env!("CARGO_BIN_EXE_perilune-host").into(),
+    )
+}
+
+/// Starts `shell` from `host`, whose sessions use the `peri` beside it.
+pub fn start_shell_with(
+    paths: &Paths,
+    cwd: &Path,
+    shell: PathBuf,
+    host: PathBuf,
+) -> Option<SessionId> {
     if !peri_next_to_host() {
         eprintln!("skipping: build peri first (cargo build -p perilune-cli)");
         return None;
@@ -247,7 +267,7 @@ pub fn start_shell(paths: &Paths, cwd: &Path, shell: PathBuf) -> Option<SessionI
     options.command = vec![shell.into_os_string()];
     options.login = false;
     options.cwd = Some(cwd.to_path_buf());
-    options.host_binary = Some(env!("CARGO_BIN_EXE_perilune-host").into());
+    options.host_binary = Some(host);
     Some(spawn_host(paths, &options).unwrap())
 }
 

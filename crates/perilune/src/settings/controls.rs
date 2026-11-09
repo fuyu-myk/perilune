@@ -111,6 +111,29 @@ impl<'a> Controls<'a> {
         )
     }
 
+    /// A choice among owned names, such as the themes found on disk.
+    pub fn choice_of(
+        &self,
+        label: &'a str,
+        field: Field,
+        options: &'a [String],
+    ) -> Element<'a, Message> {
+        let shown = self.text_of(field);
+        let selected = options.iter().find(|option| **option == shown).cloned();
+        labelled(
+            label,
+            pick_list(options, selected, move |picked: String| {
+                send(SettingsMessage::Set(field, Value::Text(picked)))
+            })
+            .text_size(13)
+            .into(),
+        )
+    }
+
+    pub fn themes(&self) -> &'a [String] {
+        self.state.themes()
+    }
+
     pub fn switch(&self, label: &'a str, field: Field) -> Element<'a, Message> {
         let on = matches!(self.value(field), Value::Bool(true));
         labelled(

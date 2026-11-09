@@ -7,7 +7,7 @@ use iced::Subscription;
 use iced::futures::stream::{self, Stream};
 use perilune_client::SessionSender;
 use perilune_config::Config;
-use perilune_proto::{CommandRecord, ExitStatus, SessionInfo};
+use perilune_proto::{CommandRecord, ExitStatus, SessionId, SessionInfo};
 use tokio::sync::mpsc;
 
 use crate::pane::PaneId;
@@ -31,6 +31,8 @@ pub enum AppEvent {
     WorkingDirectory {
         pane: PaneId,
         path: String,
+        /// The machine the shell reported, when it is not this one.
+        remote: Option<String>,
     },
     ClipboardWrite {
         pane: PaneId,
@@ -47,8 +49,26 @@ pub enum AppEvent {
     },
     AttachedElsewhere(PaneId),
     Disconnected(PaneId),
+    /// A program in a pane asked to show a session, as `peri agents` does.
+    OpenSession {
+        pane: PaneId,
+        session: SessionId,
+    },
+    /// `peri agents` opened in a pane.
+    AgentsPanel(PaneId),
+    /// `peri log` opened in a pane.
+    LogPanel(PaneId),
+    /// A `peri` panel in a pane closed.
+    PanelClosed(PaneId),
+    /// A pane switched to or from the alternate screen full-screen programs use.
+    Tui(PaneId),
     ConfigChanged(Result<Box<Config>, String>),
     Menu(String),
+    /// A step from the FIFO that drives debug builds.
+    #[cfg(debug_assertions)]
+    Drive(crate::drive::Step),
+    /// Folders a files sidebar watches, or their entries, changed on disk.
+    FilesChanged(Vec<std::path::PathBuf>),
 }
 
 impl fmt::Debug for AppEvent {
@@ -65,8 +85,16 @@ impl fmt::Debug for AppEvent {
             Self::Exited { pane, status } => write!(f, "Exited({pane}, {status:?})"),
             Self::AttachedElsewhere(pane) => write!(f, "AttachedElsewhere({pane})"),
             Self::Disconnected(pane) => write!(f, "Disconnected({pane})"),
+            Self::OpenSession { pane, session } => write!(f, "OpenSession({pane}, {session})"),
+            Self::AgentsPanel(pane) => write!(f, "AgentsPanel({pane})"),
+            Self::LogPanel(pane) => write!(f, "LogPanel({pane})"),
+            Self::PanelClosed(pane) => write!(f, "PanelClosed({pane})"),
+            Self::Tui(pane) => write!(f, "Tui({pane})"),
             Self::ConfigChanged(result) => write!(f, "ConfigChanged(ok: {})", result.is_ok()),
+            Self::FilesChanged(paths) => write!(f, "FilesChanged({})", paths.len()),
             Self::Menu(id) => write!(f, "Menu({id})"),
+            #[cfg(debug_assertions)]
+            Self::Drive(step) => write!(f, "Drive({step:?})"),
         }
     }
 }

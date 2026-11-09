@@ -1,6 +1,7 @@
-use perilune_config::{PromptConfig, PromptLayout, Roles, Style};
+use perilune_config::{PromptBlocks, PromptConfig, PromptLayout, Roles, Style};
 use unicode_width::UnicodeWidthChar;
 
+use crate::blocks::{Blocks, Side};
 use crate::color::{ColorMode, StyledText, paint};
 use crate::format::{Format, FormatItem, SegmentKind};
 use crate::git::GitInfo;
@@ -34,6 +35,17 @@ pub fn render(
     plugins: &dyn SegmentProvider,
     colors: ColorMode,
 ) -> RenderedPrompt {
+    // Blocks are made of color; without it only their edges would show.
+    let uncolored;
+    let config = if colors == ColorMode::None && config.blocks != PromptBlocks::Off {
+        uncolored = PromptConfig {
+            blocks: PromptBlocks::Off,
+            ..config.clone()
+        };
+        &uncolored
+    } else {
+        config
+    };
     let styled = lay_out(input, config, roles, git, plugins);
     let lines: Vec<String> = styled
         .lines
@@ -62,12 +74,19 @@ pub fn lay_out(
         plugins,
         directory_keep: None,
     };
-    let character = prompt_character(input, config, roles);
+    let character = segments::character(input, config, roles);
+    let character_style = character
+        .last()
+        .map_or_else(Style::plain, |piece| piece.style);
     if input.final_rendering && config.transient {
         let transient = Format::parse_lenient(&config.transient_format);
-        let items = resolve(&transient, &ctx);
+        let lines = split_lines(resolve(&transient, &ctx))
+            .iter()
+            .map(|line| join(line, character_style, blocks(&ctx, Side::Left)))
+            .filter(|line| !line.is_empty())
+            .collect();
         return StyledPrompt {
-            lines: vec![join(&items, character.style)],
+            lines,
             right: Vec::new(),
         };
     }
@@ -75,47 +94,92 @@ pub fn lay_out(
         Format::parse_lenient(&config.format),
         Format::parse_lenient(&config.right_format),
     );
-    let left = resolve(&left_format, &ctx);
     let right = resolve(&right_format, &ctx);
     let columns = usize::from(input.columns);
-    match config.layout {
-        PromptLayout::TwoLine => {
-            let info = info_line(&ctx, left, &right, columns);
-            let lines = if info.is_empty() {
-                vec![vec![character]]
-            } else {
-                vec![info, vec![character]]
-            };
-            StyledPrompt {
-                lines,
-                right: Vec::new(),
-            }
-        }
-        PromptLayout::SingleLine => {
-            let reserved = character.width() + 2;
-            let mut line = fit_left(&ctx, left, columns.saturating_sub(reserved));
+    let placed = left_format
+        .items()
+        .contains(&FormatItem::Segment(SegmentKind::Character));
+    let single_line = config.layout == PromptLayout::SingleLine;
+    let mut format_lines = split_lines(resolve(&left_format, &ctx));
+    // A newline ending the format, as a TOML block often has, adds no line.
+    while format_lines.len() > 1 && format_lines.last().is_some_and(Vec::is_empty) {
+        format_lines.pop();
+    }
+    // The right segments join the first line with anything on it, unless that line
+    // ends at the character, where they would sit beside the typing.
+    let anchor = format_lines
+        .iter()
+        .position(|items| !items.is_empty())
+        .unwrap_or(0);
+    let separate = single_line || format_lines[anchor].iter().any(Resolved::is_character);
+    let spacers = format_lines.len() > 1;
+    let last = format_lines.len() - 1;
+    let mut lines: Vec<Vec<StyledText>> = Vec::new();
+    for (index, items) in format_lines.into_iter().enumerate() {
+        // A line written empty is kept as a spacer; one whose segments are all hidden goes.
+        let spacer = spacers && items.is_empty();
+        let ends_with_character = single_line && !placed && index == last;
+        let reserved = if ends_with_character {
+            width(&character) + 2
+        } else if items.iter().any(Resolved::is_character) {
+            2
+        } else {
+            0
+        };
+        let mut line = if index == anchor && !separate {
+            info_line(&ctx, items, &right, columns)
+        } else {
+            fit_left(&ctx, items, columns.saturating_sub(reserved))
+        };
+        if ends_with_character {
             if !line.is_empty() {
                 line.push(StyledText::plain(" "));
             }
-            line.push(character);
-            StyledPrompt {
-                lines: vec![line],
-                right: join(&right, Style::plain()),
+            line.extend(character.iter().cloned());
+        }
+        if spacer || !line.is_empty() {
+            lines.push(line);
+        }
+    }
+    if !single_line && !placed {
+        lines.push(character);
+    }
+    StyledPrompt {
+        lines,
+        right: if separate {
+            join(&right, Style::plain(), blocks(&ctx, Side::Right))
+        } else {
+            Vec::new()
+        },
+    }
+}
+
+/// Breaks the items into lines at each newline written in the format's text.
+fn split_lines(items: Vec<Resolved<'_>>) -> Vec<Vec<Resolved<'_>>> {
+    let mut lines = vec![Vec::new()];
+    for item in items {
+        let Resolved::Literal { text, style } = item else {
+            lines.last_mut().expect("there is always a line").push(item);
+            continue;
+        };
+        for (index, part) in text.split('\n').enumerate() {
+            if index > 0 {
+                lines.push(Vec::new());
+            }
+            if !part.is_empty() {
+                let line = lines.last_mut().expect("there is always a line");
+                line.push(Resolved::Literal { text: part, style });
             }
         }
     }
-}
-
-fn prompt_character(input: &PromptInput, config: &PromptConfig, roles: &Roles) -> StyledText {
-    if input.failed() {
-        StyledText::new(&config.error_character, roles.prompt_error)
-    } else {
-        StyledText::new(&config.character, roles.prompt_success)
-    }
+    lines
 }
 
 enum Resolved<'a> {
-    Literal(&'a str),
+    Literal {
+        text: &'a str,
+        style: Option<Style>,
+    },
     Segment {
         kind: Option<SegmentKind>,
         pieces: Vec<StyledText>,
@@ -126,6 +190,16 @@ impl Resolved<'_> {
     fn is_shown_segment(&self) -> bool {
         matches!(self, Resolved::Segment { pieces, .. } if !pieces.is_empty())
     }
+
+    fn is_character(&self) -> bool {
+        matches!(
+            self,
+            Resolved::Segment {
+                kind: Some(SegmentKind::Character),
+                ..
+            }
+        )
+    }
 }
 
 fn resolve<'a>(format: &'a Format, ctx: &Context<'_>) -> Vec<Resolved<'a>> {
@@ -133,7 +207,11 @@ fn resolve<'a>(format: &'a Format, ctx: &Context<'_>) -> Vec<Resolved<'a>> {
         .items()
         .iter()
         .map(|item| match item {
-            FormatItem::Literal(text) => Resolved::Literal(text),
+            FormatItem::Literal(text) => Resolved::Literal { text, style: None },
+            FormatItem::Styled { text, style } => Resolved::Literal {
+                text,
+                style: Some(*style),
+            },
             FormatItem::Segment(kind) => Resolved::Segment {
                 kind: Some(*kind),
                 pieces: segments::render(*kind, ctx),
@@ -146,42 +224,133 @@ fn resolve<'a>(format: &'a Format, ctx: &Context<'_>) -> Vec<Resolved<'a>> {
         .collect()
 }
 
+fn blocks<'a>(ctx: &Context<'a>, side: Side) -> Blocks<'a> {
+    Blocks {
+        shape: ctx.config.blocks,
+        side,
+        roles: ctx.roles,
+    }
+}
+
+/// A line once blocks are drawn: text as written, and what segments show.
+enum Part<'r> {
+    Literal {
+        text: &'r str,
+        style: Option<Style>,
+    },
+    Shown(Vec<StyledText>),
+    /// A segment with nothing to show, which still means the line has begun.
+    Hidden,
+}
+
+/// Chains shown segments that sit side by side into blocks, when they are on. Spaces
+/// between blocks give way to their edges; any other text ends a chain, as does the
+/// prompt character, which is never a block.
+fn parts<'r, 'a: 'r>(
+    items: impl IntoIterator<Item = &'r Resolved<'a>>,
+    blocks: Blocks<'_>,
+) -> Vec<Part<'r>> {
+    let mut parts = Vec::new();
+    let mut chain: Vec<(Option<SegmentKind>, &'r [StyledText])> = Vec::new();
+    // Plain spaces after a block, dropped if another block follows.
+    let mut held: Vec<Part<'r>> = Vec::new();
+    let end_chain = |parts: &mut Vec<Part<'r>>, chain: &mut Vec<_>| {
+        if !chain.is_empty() {
+            parts.push(Part::Shown(blocks.chain(chain)));
+            chain.clear();
+        }
+    };
+    for item in items {
+        match item {
+            Resolved::Segment { pieces, .. } if pieces.is_empty() => {
+                if chain.is_empty() {
+                    parts.push(Part::Hidden);
+                }
+            }
+            Resolved::Segment { kind, pieces }
+                if blocks.on() && *kind != Some(SegmentKind::Character) =>
+            {
+                held.clear();
+                chain.push((*kind, pieces));
+            }
+            Resolved::Literal { text, style }
+                if !chain.is_empty()
+                    && text.trim().is_empty()
+                    && style.is_none_or(|style| style.background.is_none()) =>
+            {
+                held.push(Part::Literal {
+                    text,
+                    style: *style,
+                });
+            }
+            Resolved::Literal { text, style } => {
+                end_chain(&mut parts, &mut chain);
+                parts.append(&mut held);
+                parts.push(Part::Literal {
+                    text,
+                    style: *style,
+                });
+            }
+            Resolved::Segment { pieces, .. } => {
+                end_chain(&mut parts, &mut chain);
+                parts.append(&mut held);
+                parts.push(Part::Shown(pieces.clone()));
+            }
+        }
+    }
+    end_chain(&mut parts, &mut chain);
+    parts.append(&mut held);
+    parts
+}
+
 /// Joins adjacent shown segments with one space; literals sit as written, but never
 /// double a space or leave one at either end.
 fn join<'r, 'a: 'r>(
     items: impl IntoIterator<Item = &'r Resolved<'a>>,
     literal_style: Style,
+    blocks: Blocks<'_>,
 ) -> Vec<StyledText> {
     let mut line: Vec<StyledText> = Vec::new();
     let mut after_segment = false;
-    for item in items {
-        match item {
-            Resolved::Segment { pieces, .. } if pieces.is_empty() => {}
-            Resolved::Segment { pieces, .. } => {
+    // Text that opens a line keeps its leading spaces, so lines can be indented.
+    let mut opening = true;
+    for part in parts(items, blocks) {
+        match part {
+            Part::Hidden => {}
+            Part::Shown(pieces) => {
                 if after_segment {
                     line.push(StyledText::plain(" "));
                 }
-                line.extend(pieces.iter().cloned());
+                line.extend(pieces);
                 after_segment = true;
             }
-            Resolved::Literal(text) => {
-                let at_space = line
-                    .last()
-                    .and_then(|piece| piece.text.chars().last())
-                    .is_none_or(char::is_whitespace);
-                let text = if at_space { text.trim_start() } else { text };
+            Part::Literal { text, style } => {
+                let at_space = line.last().is_none_or(|piece| {
+                    piece.style.background.is_none()
+                        && piece.text.chars().last().is_none_or(char::is_whitespace)
+                });
+                let text = if at_space && !opening {
+                    text.trim_start()
+                } else {
+                    text
+                };
                 if !text.is_empty() {
-                    line.push(StyledText::new(text, literal_style));
+                    line.push(StyledText::new(text, style.unwrap_or(literal_style)));
                 }
                 after_segment = false;
             }
         }
+        opening = false;
     }
     trim_end(line)
 }
 
+/// Drops trailing spaces, except those on a background, which show.
 fn trim_end(mut line: Vec<StyledText>) -> Vec<StyledText> {
     while let Some(last) = line.last_mut() {
+        if last.style.background.is_some() {
+            break;
+        }
         let kept = last.text.trim_end().len();
         if kept > 0 {
             last.text.truncate(kept);
@@ -202,9 +371,13 @@ fn info_line(
     right: &[Resolved<'_>],
     columns: usize,
 ) -> Vec<StyledText> {
-    let left_line = join(&left, Style::plain());
+    let left_line = join(&left, Style::plain(), blocks(ctx, Side::Left));
     if columns == 0 {
-        return beside(left_line, join(right, Style::plain()), 1);
+        return beside(
+            left_line,
+            join(right, Style::plain(), blocks(ctx, Side::Right)),
+            1,
+        );
     }
     let shown: Vec<usize> = right
         .iter()
@@ -219,7 +392,7 @@ fn info_line(
             .enumerate()
             .filter(|(index, _)| !hidden.contains(index))
             .map(|(_, item)| item);
-        let right_line = join(kept, Style::plain());
+        let right_line = join(kept, Style::plain(), blocks(ctx, Side::Right));
         let (left_width, right_width) = (width(&left_line), width(&right_line));
         if right_line.is_empty() && left_width <= columns {
             return left_line;
@@ -239,9 +412,10 @@ fn beside(mut left: Vec<StyledText>, right: Vec<StyledText>, gap: usize) -> Vec<
     left
 }
 
-/// Shortens the directory one component at a time, then cuts the line, to fit `max` cells.
+/// Shortens the directory one component at a time, then leaves out whole blocks from the
+/// end, then cuts the line, to fit `max` cells.
 fn fit_left(ctx: &Context<'_>, mut items: Vec<Resolved<'_>>, max: usize) -> Vec<StyledText> {
-    let line = join(&items, Style::plain());
+    let line = join(&items, Style::plain(), blocks(ctx, Side::Left));
     if ctx.input.columns == 0 || width(&line) <= max {
         return line;
     }
@@ -265,12 +439,42 @@ fn fit_left(ctx: &Context<'_>, mut items: Vec<Resolved<'_>>, max: usize) -> Vec<
                 *pieces = segments::render(SegmentKind::Directory, &shorter);
             }
         }
-        let line = join(&items, Style::plain());
+        let line = join(&items, Style::plain(), blocks(ctx, Side::Left));
         if width(&line) <= max {
             return line;
         }
     }
-    clip(join(&items, Style::plain()), max)
+    if blocks(ctx, Side::Left).on()
+        && let Some(line) = without_last_blocks(ctx, &items, max)
+    {
+        return line;
+    }
+    clip(join(&items, Style::plain(), blocks(ctx, Side::Left)), max)
+}
+
+/// The line with the fewest blocks left out from the end that fits, keeping at least one
+/// and the prompt character. A cut block would lose its end edge.
+fn without_last_blocks(
+    ctx: &Context<'_>,
+    items: &[Resolved<'_>],
+    max: usize,
+) -> Option<Vec<StyledText>> {
+    let shown: Vec<usize> = items
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| item.is_shown_segment() && !item.is_character())
+        .map(|(index, _)| index)
+        .collect();
+    (1..shown.len()).find_map(|dropped| {
+        let hidden = &shown[shown.len() - dropped..];
+        let kept = items
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| !hidden.contains(index))
+            .map(|(_, item)| item);
+        let line = join(kept, Style::plain(), blocks(ctx, Side::Left));
+        (width(&line) <= max).then_some(line)
+    })
 }
 
 fn clip(line: Vec<StyledText>, max: usize) -> Vec<StyledText> {
@@ -305,7 +509,7 @@ mod tests {
     use super::*;
 
     fn literal(text: &str) -> Resolved<'_> {
-        Resolved::Literal(text)
+        Resolved::Literal { text, style: None }
     }
 
     fn segment(text: &str) -> Resolved<'static> {
@@ -318,7 +522,12 @@ mod tests {
     }
 
     fn joined(items: &[Resolved<'_>]) -> String {
-        join(items, Style::plain())
+        let off = Blocks {
+            shape: PromptBlocks::Off,
+            side: Side::Left,
+            roles: &Roles::default(),
+        };
+        join(items, Style::plain(), off)
             .into_iter()
             .map(|piece| piece.text)
             .collect()

@@ -8,6 +8,8 @@ use crate::pane::PaneId;
 pub struct Tab {
     pub grid: pane_grid::State<PaneId>,
     pub focus: pane_grid::Pane,
+    /// The pane zoomed while a `peri` panel in it is open.
+    panel_zoom: Option<pane_grid::Pane>,
 }
 
 /// The side of a pane something is dropped against.
@@ -22,13 +24,21 @@ pub enum Edge {
 impl Tab {
     pub fn new(pane: PaneId) -> Self {
         let (grid, focus) = pane_grid::State::new(pane);
-        Self { grid, focus }
+        Self {
+            grid,
+            focus,
+            panel_zoom: None,
+        }
     }
 
     pub fn from_configuration(configuration: pane_grid::Configuration<PaneId>) -> Option<Self> {
         let grid = pane_grid::State::with_configuration(configuration);
         let focus = *grid.iter().next()?.0;
-        Some(Self { grid, focus })
+        Some(Self {
+            grid,
+            focus,
+            panel_zoom: None,
+        })
     }
 
     pub fn focused_pane(&self) -> Option<PaneId> {
@@ -117,6 +127,34 @@ impl Tab {
             self.grid.maximize(self.focus);
         }
     }
+
+    /// Gives a `peri` panel opened in the focused pane the whole tab, unless the pane is
+    /// alone or a pane is zoomed already.
+    pub fn zoom_for_panel(&mut self, pane: PaneId) {
+        if self.focused_pane() != Some(pane)
+            || self.grid.len() < 2
+            || self.grid.maximized().is_some()
+        {
+            return;
+        }
+        self.grid.maximize(self.focus);
+        self.panel_zoom = Some(self.focus);
+    }
+
+    /// Brings the split back once the panel that zoomed it closes, unless it was put
+    /// back by hand meanwhile.
+    pub fn unzoom_after_panel(&mut self, pane: PaneId) {
+        let Some(zoomed) = self
+            .panel_zoom
+            .filter(|&zoomed| self.handle_of(pane) == Some(zoomed))
+        else {
+            return;
+        };
+        self.panel_zoom = None;
+        if self.grid.maximized() == Some(zoomed) {
+            self.grid.restore();
+        }
+    }
 }
 
 pub struct WindowState {
@@ -128,6 +166,13 @@ pub struct WindowState {
     pub cell: Size,
     /// Content extends under the macOS title bar, so this much stays clear at the top.
     pub titlebar: f32,
+    pub agents_sidebar: bool,
+    /// The files sidebar down the left, when open.
+    pub files: Option<crate::files::FilesPanel>,
+    /// `peri agents` floating over the window, which takes the keyboard while open.
+    pub floating: Option<PaneId>,
+    /// Sidebars put away while a full-screen program shows.
+    pub tui: crate::tui::Tui,
 }
 
 /// The usual macOS title bar height, until the window reports its own.
@@ -143,7 +188,26 @@ impl WindowState {
             size: Size::new(960.0, 640.0),
             cell: Size::new(8.0, 16.0),
             titlebar: DEFAULT_TITLEBAR,
+            agents_sidebar: false,
+            files: None,
+            floating: None,
+            tui: crate::tui::Tui::default(),
         }
+    }
+
+    /// Widths of the sidebars open on the left (files) and right (agents).
+    pub fn sidebar_widths(&self) -> (f32, f32) {
+        let left = if self.files.is_some() {
+            crate::files::WIDTH
+        } else {
+            0.0
+        };
+        let right = if self.agents_sidebar {
+            crate::agents_sidebar::WIDTH
+        } else {
+            0.0
+        };
+        (left, right)
     }
 
     pub fn active_tab(&self) -> Option<&Tab> {
@@ -155,7 +219,8 @@ impl WindowState {
     }
 
     pub fn focused_pane(&self) -> Option<PaneId> {
-        self.active_tab().and_then(Tab::focused_pane)
+        self.floating
+            .or_else(|| self.active_tab().and_then(Tab::focused_pane))
     }
 
     pub fn panes(&self) -> impl Iterator<Item = PaneId> + '_ {
@@ -282,9 +347,35 @@ pub fn find_window<'a>(
         .find_map(|(id, state)| state.locate(pane).map(|tab| (*id, tab)))
 }
 
+/// The window showing a pane, in a tab or floating over it.
+pub fn window_of<'a>(
+    windows: impl Iterator<Item = (&'a window::Id, &'a WindowState)>,
+    pane: PaneId,
+) -> Option<window::Id> {
+    windows
+        .into_iter()
+        .find(|(_, state)| state.floating == Some(pane) || state.locate(pane).is_some())
+        .map(|(id, _)| *id)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_floating_pane_takes_the_keyboard_while_open() {
+        let mut state = WindowState::new();
+        state.add_tab(1);
+        assert_eq!(state.focused_pane(), Some(1));
+        state.floating = Some(9);
+        assert_eq!(state.focused_pane(), Some(9));
+        let id = window::Id::unique();
+        let windows = [(id, state)];
+        let all = || windows.iter().map(|(id, state)| (id, state));
+        assert_eq!(window_of(all(), 9), Some(id), "floating");
+        assert_eq!(window_of(all(), 1), Some(id), "in a tab");
+        assert_eq!(window_of(all(), 2), None);
+    }
 
     #[test]
     fn splitting_focuses_the_new_pane_and_closing_refocuses_a_sibling() {
@@ -294,6 +385,53 @@ mod tests {
         assert!(tab.remove(2));
         assert_eq!(tab.focused_pane(), Some(1));
         assert!(!tab.remove(1), "the last pane closes its tab");
+    }
+
+    #[test]
+    fn a_panel_in_a_split_gets_the_whole_tab_until_it_closes() {
+        let mut tab = Tab::new(1);
+        tab.split(axis_for_split_right(), 2).unwrap();
+        tab.zoom_for_panel(2);
+        assert_eq!(tab.grid.maximized(), tab.handle_of(2));
+        tab.unzoom_after_panel(1);
+        assert_eq!(
+            tab.grid.maximized(),
+            tab.handle_of(2),
+            "another pane's panel"
+        );
+        tab.unzoom_after_panel(2);
+        assert_eq!(tab.grid.maximized(), None);
+    }
+
+    #[test]
+    fn a_panel_leaves_a_lone_pane_a_pane_out_of_focus_and_a_zoom_by_hand() {
+        let mut tab = Tab::new(1);
+        tab.zoom_for_panel(1);
+        assert_eq!(tab.grid.maximized(), None, "alone");
+        tab.split(axis_for_split_right(), 2).unwrap();
+        tab.zoom_for_panel(1);
+        assert_eq!(tab.grid.maximized(), None, "not focused");
+        tab.toggle_zoom();
+        tab.zoom_for_panel(2);
+        tab.unzoom_after_panel(2);
+        assert_eq!(tab.grid.maximized(), tab.handle_of(2), "zoomed by hand");
+    }
+
+    #[test]
+    fn a_split_put_back_by_hand_meanwhile_stays_put() {
+        let mut tab = Tab::new(1);
+        tab.split(axis_for_split_right(), 2).unwrap();
+        tab.zoom_for_panel(2);
+        tab.toggle_zoom();
+        tab.unzoom_after_panel(2);
+        assert_eq!(tab.grid.maximized(), None);
+        tab.toggle_zoom();
+        tab.unzoom_after_panel(2);
+        assert_eq!(
+            tab.grid.maximized(),
+            tab.handle_of(2),
+            "the panel is long gone"
+        );
     }
 
     #[test]

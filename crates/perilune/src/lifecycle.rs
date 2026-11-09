@@ -33,6 +33,12 @@ impl App {
         let mut active = 0;
         if let Some(saved) = saved {
             active = saved.active;
+            // Open before the panes start, so their first size leaves room for it.
+            if saved.files_sidebar
+                && let Some(state) = self.windows.get_mut(&window)
+            {
+                state.files = Some(crate::files::FilesPanel::new(false));
+            }
             for node in saved.tabs {
                 let mut start = |seed: PaneSeed| self.pane_from_seed(window, seed);
                 if let Some(tab) = node.into_tab(&mut start) {
@@ -152,14 +158,28 @@ impl App {
                     pane.title = title;
                 }
             }
-            AppEvent::WorkingDirectory { pane, path } => {
+            AppEvent::WorkingDirectory { pane, path, remote } => {
                 if let Some(pane) = self.panes.get_mut(&pane) {
                     pane.cwd = Some(path);
+                    pane.remote = remote;
                 }
             }
             AppEvent::ClipboardWrite { pane, text } => return self.on_clipboard_write(pane, text),
             AppEvent::Bell(pane) => return self.attention_for(pane),
-            AppEvent::CommandFinished { pane, record } => self.maybe_notify(pane, &record),
+            AppEvent::OpenSession { pane, session } => return self.open_session(pane, session),
+            AppEvent::AgentsPanel(pane) => {
+                self.hide_agents_sidebar(pane);
+                self.panel_opened(pane);
+            }
+            AppEvent::LogPanel(pane) => self.panel_opened(pane),
+            AppEvent::PanelClosed(pane) => self.panel_closed(pane),
+            // Every update looks for full-screen programs coming and going.
+            AppEvent::Tui(_) => {}
+            AppEvent::CommandFinished { pane, record } => {
+                // Also covers a panel that ended without saying so, as when killed.
+                self.panel_closed(pane);
+                self.maybe_notify(pane, &record);
+            }
             AppEvent::Exited { pane, .. } => return self.close_pane(pane, Closing::Detach),
             AppEvent::AttachedElsewhere(pane) => {
                 if let Some(pane) = self.panes.get_mut(&pane) {
@@ -183,6 +203,20 @@ impl App {
                 self.notice = Some(format!("Kept the previous settings: {err}").into())
             }
             AppEvent::Menu(id) => return self.on_menu(&id),
+            #[cfg(debug_assertions)]
+            AppEvent::Drive(crate::drive::Step::Action(action)) => {
+                return self.on_menu(action.id());
+            }
+            #[cfg(debug_assertions)]
+            AppEvent::Drive(crate::drive::Step::Page(page)) => {
+                return self.on_settings(crate::settings::SettingsMessage::Page(page));
+            }
+            #[cfg(debug_assertions)]
+            AppEvent::Drive(crate::drive::Step::Scroll(y)) => {
+                let offset = iced::widget::operation::RelativeOffset { x: 0.0, y };
+                return iced::widget::operation::snap_to(crate::settings::PAGE_ID, offset);
+            }
+            AppEvent::FilesChanged(paths) => return self.files_changed(&paths),
         }
         Task::none()
     }
@@ -217,7 +251,7 @@ impl App {
         (self.windows.get(&window)?.active == tab).then_some(window)
     }
 
-    fn attention_for(&self, pane: PaneId) -> Task<Message> {
+    pub(crate) fn attention_for(&self, pane: PaneId) -> Task<Message> {
         match crate::workspace::find_window(self.windows.iter(), pane) {
             Some((window, _)) if !self.windows.get(&window).is_some_and(|state| state.focused) => {
                 window::request_user_attention(window, Some(window::UserAttention::Informational))
@@ -228,6 +262,9 @@ impl App {
 
     /// Menu items act on the terminal window last in front, even while settings has focus.
     fn on_menu(&mut self, id: &str) -> Task<Message> {
+        if let Some(op) = crate::files::actions::MenuOp::from_id(id) {
+            return self.on_files_menu(op);
+        }
         let Some(action) = crate::menu::action_for(id) else {
             return Task::none();
         };
@@ -288,6 +325,16 @@ impl App {
                 }
                 return crate::glass::measure_titlebar(window);
             }
+            // Files dragged in from Finder are typed at the focused pane's prompt.
+            window::Event::FileDropped(path) => {
+                if let Some(pane) = self
+                    .windows
+                    .get(&window)
+                    .and_then(crate::workspace::WindowState::focused_pane)
+                {
+                    return self.insert_paths(pane, &[path]);
+                }
+            }
             window::Event::Rescaled(scale) => {
                 if let Some(state) = self.windows.get_mut(&window) {
                     state.scale = scale;
@@ -322,6 +369,11 @@ impl App {
     pub fn close_pane(&mut self, pane: PaneId, closing: Closing) -> Task<Message> {
         let Some((window, tab_index)) = crate::workspace::find_window(self.windows.iter(), pane)
         else {
+            for state in self.windows.values_mut() {
+                if state.floating == Some(pane) {
+                    state.floating = None;
+                }
+            }
             self.drop_pane(pane, closing);
             return Task::none();
         };
@@ -375,7 +427,7 @@ impl App {
         }
     }
 
-    fn drop_pane(&mut self, pane: PaneId, closing: Closing) {
+    pub(crate) fn drop_pane(&mut self, pane: PaneId, closing: Closing) {
         let Some(mut pane) = self.panes.remove(&pane) else {
             return;
         };
@@ -428,6 +480,7 @@ impl App {
     }
 
     pub fn close_window(&mut self, window: window::Id) -> Task<Message> {
+        self.close_floating(window);
         if let Some(state) = self.windows.remove(&window) {
             for pane in state.panes().collect::<Vec<_>>() {
                 self.drop_pane(pane, Closing::Detach);
@@ -443,6 +496,10 @@ impl App {
 
     /// Quitting keeps the layout so every pane reattaches on the next launch.
     pub fn quit(&mut self) -> Task<Message> {
+        let windows: Vec<window::Id> = self.windows.keys().copied().collect();
+        for window in windows {
+            self.close_floating(window);
+        }
         self.save_layout();
         for pane in self.panes.values_mut() {
             pane.detach();

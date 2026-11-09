@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+<title>Perilune icon layer: moon</title>
+<defs>
+  <clipPath id="p-tile"><rect x="100" y="100" width="824" height="824" rx="185"/></clipPath>
+  <clipPath id="p-cres"><path d="M533.21 315.49 A200 200 0 1 1 312.45 591.44 A178 178 0 0 0 533.21 315.49 Z"/></clipPath>
+  <clipPath id="p-front" clipPathUnits="userSpaceOnUse"><rect x="-600" y="-1" width="1200" height="400"/></clipPath>
+  <clipPath id="p-back" clipPathUnits="userSpaceOnUse"><rect x="-600" y="-400" width="1200" height="401"/></clipPath>
+  <linearGradient id="p-bg" x1="0" y1="0" x2="0" y2="1">
+    <stop offset="0" stop-color="#262B78"/><stop offset="0.55" stop-color="#171A4C"/><stop offset="1" stop-color="#0B0C26"/>
+  </linearGradient>
+  <radialGradient id="p-light" gradientUnits="userSpaceOnUse" cx="790" cy="250" r="560">
+    <stop offset="0" stop-color="#5A5FC0" stop-opacity="0.42"/><stop offset="1" stop-color="#5A5FC0" stop-opacity="0"/>
+  </radialGradient>
+  <radialGradient id="p-lit" gradientUnits="userSpaceOnUse" cx="620" cy="452" r="270">
+    <stop offset="0" stop-color="#FFFDF7"/><stop offset="0.55" stop-color="#E4E4F1"/><stop offset="1" stop-color="#B3B7D5"/>
+  </radialGradient>
+  <radialGradient id="p-earth" gradientUnits="userSpaceOnUse" cx="426" cy="432" r="260">
+    <stop offset="0" stop-color="#272C6A"/><stop offset="1" stop-color="#181C4C"/>
+  </radialGradient>
+  <linearGradient id="p-ring" gradientUnits="userSpaceOnUse" x1="0" y1="-150" x2="0" y2="150">
+    <stop offset="0" stop-color="#B9802C"/><stop offset="0.5" stop-color="#E7AA47"/><stop offset="1" stop-color="#FBCB66"/>
+  </linearGradient>
+</defs>
+<circle cx="496" cy="512" r="200" fill="url(#p-earth)"/><path d="M533.21 315.49 A200 200 0 1 1 312.45 591.44 A178 178 0 0 0 533.21 315.49 Z" fill="url(#p-lit)"/><g clip-path="url(#p-cres)"><g transform="translate(496 512) rotate(-24)"><ellipse cx="0" cy="0" rx="340" ry="150" fill="none" stroke="#0E1030" stroke-width="50" clip-path="url(#p-front)"/></g></g>
+</svg>

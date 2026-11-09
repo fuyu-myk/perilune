@@ -10,6 +10,7 @@ use crate::color::StyledText;
 use crate::format::SegmentKind;
 use crate::git::GitInfo;
 use crate::input::PromptInput;
+use crate::toolchain::Toolchain;
 
 pub use clock::{format_duration, format_time};
 pub(crate) use directory::directory_depth;
@@ -69,6 +70,78 @@ pub(crate) fn render(kind: SegmentKind, ctx: &Context<'_>) -> Vec<StyledText> {
             &format!("{}{}", config.jobs.symbol, input.jobs),
             roles.jobs,
         ),
+        SegmentKind::User => single(true, &strip(&input.user), user_style(input, roles)),
+        SegmentKind::Hostname => single(true, &strip(&input.hostname), roles.host),
+        SegmentKind::Character => character(input, config, roles),
+        SegmentKind::Toolchain(tool) => toolchain(input, config, roles, tool),
+    }
+}
+
+/// The version last asked of the project's toolchain; nothing while it is unknown.
+fn toolchain(
+    input: &PromptInput,
+    config: &PromptConfig,
+    roles: &Roles,
+    tool: Toolchain,
+) -> Vec<StyledText> {
+    let Some((_, version)) = input
+        .toolchains
+        .iter()
+        .find(|(known, version)| *known == tool && !version.is_empty())
+    else {
+        return Vec::new();
+    };
+    let symbol = &tool.settings(config).symbol;
+    let style = match tool {
+        Toolchain::Dotnet => roles.dotnet,
+        Toolchain::Node => roles.node,
+        Toolchain::Rust => roles.rust,
+        Toolchain::Python => roles.python,
+        Toolchain::Go => roles.go,
+        Toolchain::Java => roles.java,
+        Toolchain::Ruby => roles.ruby,
+        Toolchain::Php => roles.php,
+        Toolchain::Deno => roles.deno,
+        Toolchain::Bun => roles.bun,
+    };
+    vec![StyledText::new(
+        format!("{symbol}{}", strip(version)),
+        style,
+    )]
+}
+
+/// The prompt character after the last command succeeded or failed, behind the design
+/// both share and, when asked for, the status.
+pub(crate) fn character(
+    input: &PromptInput,
+    config: &PromptConfig,
+    roles: &Roles,
+) -> Vec<StyledText> {
+    let mut pieces = vec![StyledText::new(
+        &config.character_prefix,
+        roles.prompt_prefix,
+    )];
+    if config.character_status {
+        let shown = status::render(input, &config.status, roles);
+        if !shown.is_empty() {
+            pieces.extend(shown);
+            pieces.push(StyledText::plain(" "));
+        }
+    }
+    pieces.push(if input.failed() {
+        StyledText::new(&config.error_character, roles.prompt_error)
+    } else {
+        StyledText::new(&config.character, roles.prompt_success)
+    });
+    pieces.retain(|piece| !piece.text.is_empty());
+    pieces
+}
+
+fn user_style(input: &PromptInput, roles: &Roles) -> perilune_config::Style {
+    if input.is_root {
+        roles.root
+    } else {
+        roles.host
     }
 }
 
@@ -102,12 +175,7 @@ fn host(input: &PromptInput, config: &PromptConfig, roles: &Roles) -> Vec<Styled
         .filter(|part| !part.is_empty())
         .collect::<Vec<_>>()
         .join("@");
-    let style = if input.is_root {
-        roles.root
-    } else {
-        roles.host
-    };
-    single(shown, &text, style)
+    single(shown, &text, user_style(input, roles))
 }
 
 #[cfg(test)]
