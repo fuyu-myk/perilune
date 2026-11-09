@@ -1,0 +1,47 @@
+[package]
+name = "perilune-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+# Kept out of the main workspace, since it builds only on nightly.
+[workspace]
+
+[dependencies]
+base64 = "0.22"
+libfuzzer-sys = "0.4.13"
+perilune-proto = { path = "../crates/perilune-proto" }
+perilune-safety = { path = "../crates/perilune-safety" }
+perilune-term = { path = "../crates/perilune-term" }
+serde = "1"
+
+[[bin]]
+name = "markers"
+path = "fuzz_targets/markers.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "graphics"
+path = "fuzz_targets/graphics.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "frame"
+path = "fuzz_targets/frame.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "safety"
+path = "fuzz_targets/safety.rs"
+test = false
+doc = false
+bench = false

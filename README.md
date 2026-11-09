@@ -278,6 +278,14 @@ cargo run -p perilune-render --example render_png -- grid.png
 
 The fish integration tests drive a real fish through a session and need `cargo build -p perilune-cli` first so `peri` sits next to the host binary.
 
+The code that reads untrusted bytes (program output, pastes and socket frames) has fuzz targets in `fuzz/`: `markers`, `graphics`, `frame` and `safety`. They need nightly Rust and [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz), and CI runs each for a minute. A crash leaves its input in `fuzz/artifacts/<target>/`, and `cargo +nightly fuzz run <target> <file>` replays it.
+
+```bash
+cargo install cargo-fuzz
+mkdir -p fuzz/corpus/graphics
+cargo +nightly fuzz run graphics fuzz/corpus/graphics fuzz/seeds/graphics
+```
+
 On macOS, `scripts/smoke-macos.sh` runs a debug app in a throwaway sandbox and drives it through splits, tabs, both sidebars, a full-screen program and the settings window, failing if the app quits or sessions don't come and go with their panes. It saves a screenshot of each step in `target/smoke`, and the terminal running it needs Screen Recording permission. Debug builds take these steps from the FIFO named by `PERILUNE_DRIVE`, one per line: an action id from the key bindings such as `split-right`, `page prompt`, or `scroll 0.5`.
 
 ## License
