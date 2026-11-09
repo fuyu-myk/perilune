@@ -16,7 +16,7 @@ Perilune needs Rust 1.90 or newer. Fish 4.1 or newer is the default shell and zs
 cargo build --release
 ```
 
-This builds three binaries in `target/release`: `perilune` (the app), `peri` (the CLI) and `perilune-host` (started by the other two, never by hand). Keep them in the same directory. On macOS, `scripts/bundle-macos.sh` assembles `Perilune.app`. Pushing a `v*` tag builds a universal macOS app and Linux binaries and publishes them, with checksums, as a GitHub release; the app is signed ad hoc only, so macOS asks before its first launch.
+This builds three binaries in `target/release`: `perilune` (the app), `peri` (the CLI) and `perilune-host` (started by the other two, never by hand). Keep them in the same directory. On macOS, `scripts/bundle-macos.sh` assembles `Perilune.app`. Pushing a `v*` tag builds a universal macOS app and Linux binaries and publishes them, with checksums, as a GitHub release; the app is signed ad hoc only, so macOS asks before its first launch. The Linux archive's `share` folder holds the launcher entry and icons: copy it into `~/.local/share` and put `perilune` on your PATH to start Perilune from your desktop's app list.
 
 To run `peri` from any shell, symlink it into a directory on your PATH that you own; `/usr/local/bin` belongs to root on macOS.
 

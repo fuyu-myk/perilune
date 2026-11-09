@@ -386,12 +386,12 @@ impl App {
         if let Some(settings) = &self.settings {
             return window::gain_focus(settings.id);
         }
-        let (id, opened) = window::open(window::Settings {
+        let (id, opened) = window::open(crate::identity::apply(window::Settings {
             size: Size::new(820.0, 720.0),
             min_size: Some(Size::new(640.0, 420.0)),
             exit_on_close_request: false,
             ..window::Settings::default()
-        });
+        }));
         self.settings = Some(SettingsWindow {
             id,
             state: SettingsState::from_config(&self.config).with_themes(&self.paths.themes_dir()),

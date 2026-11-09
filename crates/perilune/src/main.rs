@@ -16,6 +16,7 @@ mod files;
 mod glass;
 mod grid;
 mod hints;
+mod identity;
 mod input;
 mod keys;
 mod layout;

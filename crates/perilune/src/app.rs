@@ -17,6 +17,7 @@ use perilune_term::alacritty_terminal::vte::ansi::{CursorShape as TermCursorShap
 
 use crate::colors::RenderPalette;
 use crate::events::{self, AppEvent};
+use crate::identity;
 use crate::layout::SavedWindow;
 use crate::overlay::Overlay;
 use crate::pane::{Origin, Pane, PaneId, StartOptions};
@@ -216,14 +217,14 @@ fn font_spec(config: &Config, delta: f32) -> FontSpec {
 
 impl App {
     pub fn open_window(&mut self) -> Task<Message> {
-        let (id, opened) = window::open(window::Settings {
+        let (id, opened) = window::open(identity::apply(window::Settings {
             size: Size::new(960.0, 640.0),
             min_size: Some(Size::new(320.0, 200.0)),
             exit_on_close_request: false,
             transparent: cfg!(target_os = "macos") || self.config.app.opacity < 1.0,
             platform_specific: content_under_titlebar(),
             ..window::Settings::default()
-        });
+        }));
         self.windows.insert(id, WindowState::new());
         self.refresh_cells();
         opened.map(Message::WindowOpened)

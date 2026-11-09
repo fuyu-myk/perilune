@@ -15,6 +15,7 @@ app=target/release/Perilune.app
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$binaries/perilune" "$binaries/peri" "$binaries/perilune-host" "$app/Contents/MacOS/"
+cp assets/icons/macos/Perilune.icns "$app/Contents/Resources/"
 
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -25,6 +26,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
     <key>CFBundleDisplayName</key><string>Perilune</string>
     <key>CFBundleIdentifier</key><string>io.github.fuyu-myk.perilune</string>
     <key>CFBundleExecutable</key><string>perilune</string>
+    <key>CFBundleIconFile</key><string>Perilune</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>${version}</string>
     <key>CFBundleVersion</key><string>${version}</string>

@@ -65,6 +65,10 @@ jobs:
           folder="perilune-${version}-linux-x86_64"
           mkdir "$folder"
           cp target/release/perilune target/release/peri target/release/perilune-host README.md SECURITY.md "$folder/"
+          # TODO: an installer or distro package that copies share/ into $PREFIX/share.
+          mkdir -p "$folder/share/applications" "$folder/share/icons"
+          cp assets/linux/perilune.desktop "$folder/share/applications/"
+          cp -R assets/icons/linux/hicolor "$folder/share/icons/"
           tar -czf "$folder.tar.gz" "$folder"
       - uses: actions/upload-artifact@v4
         with:

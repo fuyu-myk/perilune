@@ -31,9 +31,13 @@ perilune-trust.workspace = true
 perilune-pty.workspace = true
 trash = "5"
 percent-encoding = "2.3"
+png = "0.18"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 muda = { version = "0.20", default-features = false }
+
+[build-dependencies]
+winresource = { version = "0.1", default-features = false }
 
 [dev-dependencies]
 tempfile.workspace = true
