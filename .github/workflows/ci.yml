@@ -50,6 +50,27 @@ jobs:
       - run: cargo build --workspace
       - run: cargo test --workspace
 
+  fuzz:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly
+      - run: cargo install cargo-fuzz --locked
+      - name: Fuzz each target for a minute
+        run: |
+          targets=$(cargo fuzz list)
+          for target in $targets; do
+            mkdir -p "fuzz/corpus/$target"
+            cargo fuzz run "$target" "fuzz/corpus/$target" "fuzz/seeds/$target" -- -max_total_time=60 -timeout=10
+          done
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-artifacts
+          path: fuzz/artifacts
+
   deny:
     runs-on: ubuntu-24.04
     steps:

