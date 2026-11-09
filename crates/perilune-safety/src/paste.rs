@@ -82,13 +82,18 @@ fn count(n: usize, one: &str, many: &str) -> String {
 }
 
 /// Removes every bracketed paste marker, including ones that only form once an inner one is gone.
+/// A marker is dropped as soon as it ends, so nested ones cost one pass, not one pass each.
 pub fn bracketed_payload(text: &str) -> String {
-    let mut payload = text.to_string();
-    while let Some(marker) = BRACKET_MARKERS
-        .iter()
-        .find(|marker| payload.contains(*marker))
-    {
-        payload = payload.replace(marker, "");
+    let mut payload = String::with_capacity(text.len());
+    for c in text.chars() {
+        payload.push(c);
+        if c == '~'
+            && let Some(marker) = BRACKET_MARKERS
+                .iter()
+                .find(|marker| payload.ends_with(*marker))
+        {
+            payload.truncate(payload.len() - marker.len());
+        }
     }
     payload
 }
@@ -208,5 +213,18 @@ mod tests {
         assert!(analyze_paste("a\u{1b}[201~b").contains_bracket_end);
         assert!(analyze_paste("a\u{9b}201~b").contains_bracket_end);
         assert!(!analyze_paste("a\u{1b}[200~b").contains_bracket_end);
+    }
+
+    #[test]
+    fn deeply_nested_markers_do_not_stall_a_paste() {
+        let depth = 50_000;
+        let text = format!(
+            "{}\u{1b}[200~{}x",
+            "\u{1b}[20".repeat(depth),
+            "0~".repeat(depth)
+        );
+        let started = std::time::Instant::now();
+        assert_eq!(bracketed_payload(&text), "x");
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
     }
 }
