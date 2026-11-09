@@ -66,7 +66,30 @@ pub fn window<'a>(controls: &Controls<'a>) -> Vec<Element<'a, Message>> {
                 controls.number("Padding", Field::Padding, 0.0..=32.0, 1.0),
             ],
         ),
+        quick_terminal(controls),
     ]
+}
+
+fn quick_terminal<'a>(controls: &Controls<'a>) -> Element<'a, Message> {
+    let mut rows = vec![controls.switch("Drop down on a global shortcut", Field::QuickTerminal)];
+    if matches!(controls.value(Field::QuickTerminal), Value::Bool(true)) {
+        rows.push(controls.entry(
+            "Shortcut (Return to apply)",
+            Field::QuickTerminalHotkey,
+            "ctrl-`",
+            160.0,
+        ));
+        rows.push(controls.number(
+            "Height, share of the screen",
+            Field::QuickTerminalHeight,
+            0.1..=1.0,
+            0.05,
+        ));
+    }
+    rows.push(controls.note(
+        "A terminal opens at the top of the screen over any app, and goes away on the same shortcut or when you click elsewhere. Its session keeps running in between.",
+    ));
+    controls.section("Quick terminal", rows)
 }
 
 pub fn shell<'a>(controls: &Controls<'a>) -> Vec<Element<'a, Message>> {

@@ -8,9 +8,11 @@ use crate::units::Millis;
 
 mod fetch;
 mod prompt;
+mod quick;
 
 pub use fetch::*;
 pub use prompt::*;
+pub use quick::*;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, default)]

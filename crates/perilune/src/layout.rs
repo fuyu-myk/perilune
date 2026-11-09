@@ -18,6 +18,9 @@ const VERSION: u32 = 1;
 pub struct SavedLayout {
     pub version: u32,
     pub windows: Vec<SavedWindow>,
+    /// The quick terminal, which reopens on its shortcut rather than at launch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quick: Option<SavedWindow>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -71,9 +74,11 @@ impl SavedLayout {
         fs::rename(tmp, path)
     }
 
-    pub fn sessions(&self) -> impl Iterator<Item = SessionId> + '_ {
+    /// Every saved session, the quick terminal's too when `with_quick`.
+    pub fn sessions(&self, with_quick: bool) -> impl Iterator<Item = SessionId> + '_ {
         self.windows
             .iter()
+            .chain(self.quick.iter().filter(move |_| with_quick))
             .flat_map(|window| window.tabs.iter())
             .flat_map(SavedNode::sessions)
     }
@@ -181,13 +186,14 @@ mod tests {
         let layout = SavedLayout {
             version: VERSION,
             windows: vec![saved],
+            quick: None,
         };
         let dir = tempfile_dir();
         let path = dir.join("layout.json");
         layout.save(&path).unwrap();
         let loaded = SavedLayout::load(&path).unwrap();
         assert_eq!(loaded, layout);
-        assert_eq!(loaded.sessions().collect::<Vec<_>>(), vec![session]);
+        assert_eq!(loaded.sessions(true).collect::<Vec<_>>(), vec![session]);
 
         let mut seeds = Vec::new();
         let mut next = 10;
@@ -200,6 +206,36 @@ mod tests {
         assert_eq!(seeds[0].session, Some(session));
         assert_eq!(seeds[1].cwd.as_deref(), Some("/dir/2"));
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_quick_terminal_is_saved_apart_and_its_sessions_count() {
+        let session: SessionId = "quickses".parse().unwrap();
+        let quick = SavedWindow {
+            tabs: vec![SavedNode::Pane {
+                session: Some(session),
+                cwd: None,
+            }],
+            active: 0,
+            files_sidebar: false,
+        };
+        let layout = SavedLayout {
+            version: VERSION,
+            windows: Vec::new(),
+            quick: Some(quick),
+        };
+        let json = serde_json::to_string(&layout).unwrap();
+        assert_eq!(serde_json::from_str::<SavedLayout>(&json).unwrap(), layout);
+        assert_eq!(layout.sessions(true).collect::<Vec<_>>(), vec![session]);
+        assert_eq!(layout.sessions(false).count(), 0, "while it is off");
+        let before: SavedLayout = serde_json::from_str(r#"{"version":1,"windows":[]}"#).unwrap();
+        assert_eq!(before.quick, None, "layouts saved before it still load");
+        let without = SavedLayout {
+            quick: None,
+            ..layout
+        };
+        let json = serde_json::to_string(&without).unwrap();
+        assert!(!json.contains("quick"), "{json}");
     }
 
     fn tempfile_dir() -> std::path::PathBuf {

@@ -66,6 +66,7 @@ pub enum Message {
     OpenAgent(window::Id, SessionId),
     CloseFloating(window::Id),
     Files(window::Id, crate::files::FilesMessage),
+    Quick(crate::quick::QuickMessage),
 }
 
 pub struct App {
@@ -111,6 +112,12 @@ pub struct App {
     /// Each sidebar's revision when the watched folders were last worked out.
     pub files_watch_key: Vec<(window::Id, u64)>,
     pub files_watcher: Option<crate::files::watch::Watcher>,
+    pub quick: crate::quick::QuickTerminal,
+    /// The app in front when the quick terminal came down, which gets the keyboard back.
+    pub quick_previous: Option<perilune_macos::ForegroundApp>,
+    /// The quick terminal's saved tabs, until it first opens.
+    pub pending_quick: Option<SavedWindow>,
+    pub shortcut: Option<crate::hotkey::GlobalShortcut>,
     _watcher: Option<ConfigWatcher>,
 }
 
@@ -174,6 +181,10 @@ pub fn boot() -> (App, Task<Message>) {
         files_menu_for: None,
         files_watch_key: Vec::new(),
         files_watcher: None,
+        quick: crate::quick::QuickTerminal::default(),
+        quick_previous: None,
+        pending_quick: None,
+        shortcut: None,
         _watcher: watcher
             .map_err(|err| eprintln!("perilune: config changes will need a restart: {err}"))
             .ok(),
@@ -185,9 +196,10 @@ pub fn boot() -> (App, Task<Message>) {
     #[cfg(debug_assertions)]
     crate::drive::listen();
     let open = app.open_window();
+    let quick = app.sync_quick_terminal();
     (
         app,
-        Task::batch([open, iced::system::theme().map(Message::SystemTheme)]),
+        Task::batch([open, quick, iced::system::theme().map(Message::SystemTheme)]),
     )
 }
 
@@ -342,7 +354,13 @@ impl App {
                     crate::glass::appearance(window, self.dark()),
                     crate::glass::measure_titlebar(window),
                 ]);
-                Task::batch([scale, chrome, self.restore_or_start(window)])
+                let content = if self.quick.is(window) {
+                    let step = self.quick.opened(window);
+                    self.quick_step(step)
+                } else {
+                    self.restore_or_start(window)
+                };
+                Task::batch([scale, chrome, content])
             }
             Message::ScaleFactor(window, scale) => {
                 if let Some(state) = self.windows.get_mut(&window) {
@@ -485,6 +503,7 @@ impl App {
                 Task::none()
             }
             Message::Files(window, message) => self.on_files(window, message),
+            Message::Quick(message) => self.on_quick(message),
         }
     }
 
@@ -656,6 +675,7 @@ impl App {
 
     pub fn apply_config(&mut self, config: Config) -> Task<Message> {
         let backdrops = self.restyle_backdrops(&config);
+        let quick_changed = config.quick_terminal != self.config.quick_terminal;
         self.config = config;
         if let Some(settings) = self.settings.as_mut() {
             settings.state.refresh(&self.config);
@@ -672,7 +692,12 @@ impl App {
         for pane in self.panes.values() {
             pane.screen().term_mut().set_options(term_config.clone());
         }
-        Task::batch([backdrops, self.match_appearance()])
+        let quick = if quick_changed {
+            self.sync_quick_terminal()
+        } else {
+            Task::none()
+        };
+        Task::batch([backdrops, self.match_appearance(), quick])
     }
 
     /// Updates every window's backdrop if `config` would change it. Call it before
