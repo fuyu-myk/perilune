@@ -23,6 +23,8 @@ pub enum Format {
     /// Claude Code. A subagent's own transcript is all `sidechain`; the main one's side
     /// chain records belong to its subagents and are skipped.
     Claude { sidechain: bool },
+    /// The Codex CLI.
+    Codex,
     /// Gemini CLI, whose lines can change or remove earlier messages.
     Gemini,
 }
@@ -212,6 +214,7 @@ impl Transcript {
     fn records(&self, line: &[u8]) -> Vec<Record> {
         match self.format {
             Format::Claude { sidechain } => crate::claude::parse(line, sidechain),
+            Format::Codex => crate::codex::parse(line),
             Format::Gemini => Vec::new(),
         }
     }

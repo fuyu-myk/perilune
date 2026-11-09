@@ -213,3 +213,26 @@ fn a_gemini_chat_is_followed_through_edits_to_earlier_messages() {
         "a rewind moves items"
     );
 }
+
+#[test]
+fn a_codex_call_gets_its_output_when_it_arrives() {
+    let call = r#"{"timestamp":"t","type":"response_item","payload":{"type":"function_call","name":"exec_command","arguments":"{\"cmd\":\"cargo test\"}","call_id":"call_1"}}"#;
+    let output = r#"{"timestamp":"t","type":"response_item","payload":{"type":"function_call_output","call_id":"call_1","output":"Wall time: 1.0 seconds\nProcess exited with code 0\nOutput:\nok\n"}}"#;
+    let mut transcript = Transcript::new(PathBuf::from("unused"), Format::Codex);
+    transcript.feed(lines(&[call]).as_bytes());
+    let Some(Item::Tool(running)) = transcript.items().last() else {
+        panic!("no call");
+    };
+    assert_eq!(running.output, None);
+    transcript.feed(lines(&[output]).as_bytes());
+    let Some(Item::Tool(done)) = transcript.items().last() else {
+        panic!("no call");
+    };
+    assert_eq!(
+        done.output,
+        Some(Output {
+            text: "ok".into(),
+            failed: false
+        })
+    );
+}

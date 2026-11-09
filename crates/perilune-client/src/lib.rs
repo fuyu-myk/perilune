@@ -3,6 +3,7 @@
 mod agents;
 pub mod chat;
 pub mod claude;
+pub mod codex;
 mod discovery;
 pub mod gemini;
 mod spawn;

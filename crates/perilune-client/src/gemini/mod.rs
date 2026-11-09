@@ -12,7 +12,7 @@ use serde_json::Value;
 
 pub(crate) use chat::{Change, Chat};
 
-use crate::chat::{is_plain_id, str_of, unix_of};
+use crate::chat::{is_plain_id, same_dir, str_of, unix_of};
 
 /// The program name Gemini CLI runs as.
 pub const PROGRAM: &str = "gemini";
@@ -130,16 +130,6 @@ fn summary(path: &Path) -> Option<(String, u64)> {
                 .find_map(|key| unix_of(str_of(&meta, key)))
         })?;
     Some((id.to_owned(), updated))
-}
-
-/// Whether two paths name the same folder, however each was written.
-fn same_dir(a: &str, b: &str) -> bool {
-    let trimmed = |path: &str| path.trim_end_matches('/').to_owned();
-    trimmed(a) == trimmed(b)
-        || std::fs::canonicalize(a)
-            .ok()
-            .zip(std::fs::canonicalize(b).ok())
-            .is_some_and(|(a, b)| a == b)
 }
 
 /// The command that resumes chat `id`, run in its project folder.
