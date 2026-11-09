@@ -31,7 +31,15 @@ jobs:
           echo PERILUNE_REQUIRE_NERD_FONT=1 >> "$GITHUB_ENV"
       - name: Install Linux build dependencies and zsh
         if: runner.os == 'Linux'
-        run: sudo apt-get install -y libxkbcommon-dev libwayland-dev zsh
+        run: |
+          sudo apt-get install -y libxkbcommon-dev libwayland-dev zsh
+          # Ubuntu's zshrc runs compinit, which stops to ask about the completion folders
+          # the runner leaves group-writable.
+          insecure=$(zsh -c 'autoload -U compaudit && compaudit' 2>/dev/null) || true
+          if [ -n "$insecure" ]; then
+            echo "Making these private to their owners: $insecure"
+            echo "$insecure" | xargs sudo chmod g-w,o-w
+          fi
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo build --workspace
