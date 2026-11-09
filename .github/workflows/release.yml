@@ -64,7 +64,7 @@ jobs:
           version="${GITHUB_REF_NAME#v}"
           folder="perilune-${version}-linux-x86_64"
           mkdir "$folder"
-          cp target/release/perilune target/release/peri target/release/perilune-host README.md SECURITY.md "$folder/"
+          cp target/release/perilune target/release/peri target/release/perilune-host README.md SECURITY.md LICENSE "$folder/"
           # TODO: an installer or distro package that copies share/ into $PREFIX/share.
           mkdir -p "$folder/share/applications" "$folder/share/icons"
           cp assets/linux/perilune.desktop "$folder/share/applications/"

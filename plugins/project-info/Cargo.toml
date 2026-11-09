@@ -3,7 +3,7 @@ name = "project-info"
 version = "0.1.0"
 edition = "2024"
 description = "Perilune plugin that shows the project name and version"
-license = "MIT OR Apache-2.0"
+license = "MIT"
 publish = false
 
 [lib]

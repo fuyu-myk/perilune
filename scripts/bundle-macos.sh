@@ -15,7 +15,7 @@ app=target/release/Perilune.app
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$binaries/perilune" "$binaries/peri" "$binaries/perilune-host" "$app/Contents/MacOS/"
-cp assets/icons/macos/Perilune.icns "$app/Contents/Resources/"
+cp assets/icons/macos/Perilune.icns LICENSE "$app/Contents/Resources/"
 
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
