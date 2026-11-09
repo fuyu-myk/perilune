@@ -184,11 +184,7 @@ impl Transcript {
                 continue;
             }
             if let Some(chat) = &mut self.chat {
-                change = match (change, chat.apply(line)) {
-                    (Change::Restructured, _) | (_, Change::Restructured) => Change::Restructured,
-                    (Change::Updated, _) | (_, Change::Updated) => Change::Updated,
-                    _ => Change::Unchanged,
-                };
+                change = change.and(chat.apply(line));
                 continue;
             }
             for record in self.records(line) {
@@ -227,7 +223,10 @@ impl Transcript {
         match record {
             Record::Items(items) => {
                 for item in items {
-                    if let Item::Tool(call) = &item {
+                    // A call without an id cannot be told from another, so gets no result.
+                    if let Item::Tool(call) = &item
+                        && !call.id.is_empty()
+                    {
                         self.calls
                             .insert(call.id.clone(), self.dropped + self.items.len());
                     }

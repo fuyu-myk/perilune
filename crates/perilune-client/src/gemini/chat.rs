@@ -3,7 +3,7 @@
 //! snapshot in older versions), `$rewindTo` and `$patch`. The items are rebuilt from the
 //! messages left.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde_json::{Map, Value};
 
@@ -17,11 +17,26 @@ const INJECTED: [&str; 2] = ["<session_context>", "<hook_context>"];
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Change {
     Unchanged,
-    /// Messages were added or changed in place.
+    /// Messages were added, or changed in place without moving the items after them.
     Updated,
-    /// Messages were removed or reordered, so items moved.
+    /// Messages were removed or reordered, or one before the last grew or shrank, so
+    /// items moved.
     Restructured,
 }
+
+impl Change {
+    /// The larger of two changes, for lines taken in together.
+    pub(crate) fn and(self, other: Change) -> Change {
+        match (self, other) {
+            (Change::Restructured, _) | (_, Change::Restructured) => Change::Restructured,
+            (Change::Updated, _) | (_, Change::Updated) => Change::Updated,
+            _ => Change::Unchanged,
+        }
+    }
+}
+
+/// Messages kept; older ones are dropped, since tool results can hold whole files.
+const MAX_MESSAGES: usize = 2000;
 
 #[derive(Debug, Default)]
 pub(crate) struct Chat {
@@ -31,12 +46,15 @@ pub(crate) struct Chat {
 
 impl Chat {
     pub(crate) fn apply(&mut self, line: &[u8]) -> Change {
-        let Ok(Value::Object(record)) = serde_json::from_slice::<Value>(line) else {
+        let Ok(Value::Object(mut record)) = serde_json::from_slice::<Value>(line) else {
             return Change::Unchanged;
         };
-        if let Some(set) = record.get("$set") {
-            return match set.get("messages") {
-                Some(Value::Array(messages)) => self.replace(messages),
+        if let Some(set) = record.remove("$set") {
+            return match set {
+                Value::Object(mut set) => match set.remove("messages") {
+                    Some(Value::Array(messages)) => self.replace(messages),
+                    _ => Change::Unchanged,
+                },
                 _ => Change::Unchanged,
             };
         }
@@ -44,13 +62,13 @@ impl Chat {
             self.rewind(target.as_str().unwrap_or_default());
             return Change::Restructured;
         }
-        if let Some(Value::Object(patch)) = record.get("$patch") {
+        if let Some(Value::Object(patch)) = record.remove("$patch") {
             return self.patch(patch);
         }
         match record.get("id").and_then(Value::as_str) {
             Some(id) if record.contains_key("type") => {
-                self.upsert(id.to_owned(), Value::Object(record));
-                Change::Updated
+                let id = id.to_owned();
+                self.upsert(id, Value::Object(record))
             }
             _ => Change::Unchanged,
         }
@@ -65,19 +83,46 @@ impl Chat {
     }
 
     /// Adds a message, or replaces one already there without moving it.
-    fn upsert(&mut self, id: String, message: Value) {
+    fn upsert(&mut self, id: String, message: Value) -> Change {
+        let moved = self.resized(&id, &message);
         if !self.messages.contains_key(&id) {
             self.order.push(id.clone());
         }
         self.messages.insert(id, message);
+        if self.trim() || moved {
+            Change::Restructured
+        } else {
+            Change::Updated
+        }
     }
 
-    fn replace(&mut self, messages: &[Value]) -> Change {
+    /// Whether message `id`, when it is not the last, would show a different number of
+    /// items as `message`, moving the items after it.
+    fn resized(&self, id: &str, message: &Value) -> bool {
+        let last = self.order.last().is_some_and(|last| last == id);
+        !last
+            && self
+                .messages
+                .get(id)
+                .is_some_and(|old| message_items(old).len() != message_items(message).len())
+    }
+
+    /// Drops the oldest messages past `MAX_MESSAGES`; returns whether any went.
+    fn trim(&mut self) -> bool {
+        let over = self.order.len().saturating_sub(MAX_MESSAGES);
+        for gone in self.order.drain(..over) {
+            self.messages.remove(&gone);
+        }
+        over > 0
+    }
+
+    fn replace(&mut self, messages: Vec<Value>) -> Change {
         self.order.clear();
         self.messages.clear();
         for message in messages {
             if let Some(id) = message.get("id").and_then(Value::as_str) {
-                self.upsert(id.to_owned(), message.clone());
+                let id = id.to_owned();
+                self.upsert(id, message);
             }
         }
         Change::Restructured
@@ -91,34 +136,31 @@ impl Chat {
         }
     }
 
-    fn patch(&mut self, patch: &Map<String, Value>) -> Change {
-        self.update(patch);
-        for update in patch
-            .get("updates")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-        {
-            if let Value::Object(update) = update {
-                self.update(update);
+    fn patch(&mut self, mut patch: Map<String, Value>) -> Change {
+        let mut change = self.update(&mut patch);
+        if let Some(Value::Array(updates)) = patch.remove("updates") {
+            for update in updates {
+                if let Value::Object(mut update) = update {
+                    change = change.and(self.update(&mut update));
+                }
             }
         }
-        let mut change = Change::Updated;
         if let Some(Value::Array(gone)) = patch.get("removeIds") {
-            for id in gone.iter().filter_map(Value::as_str) {
-                self.messages.remove(id);
-                self.order.retain(|kept| kept != id);
-            }
+            let gone: HashSet<&str> = gone.iter().filter_map(Value::as_str).collect();
+            self.order.retain(|kept| !gone.contains(kept.as_str()));
+            self.messages.retain(|id, _| !gone.contains(id.as_str()));
             change = Change::Restructured;
         }
         if let Some(Value::Array(listed)) = patch.get("orderIds") {
+            let mut seen = HashSet::new();
             let listed: Vec<String> = listed
                 .iter()
                 .filter_map(Value::as_str)
-                .filter(|id| self.messages.contains_key(*id))
+                .filter(|id| self.messages.contains_key(*id) && seen.insert(*id))
                 .map(str::to_owned)
                 .collect();
-            self.order.retain(|id| !listed.contains(id));
+            let moving: HashSet<&str> = listed.iter().map(String::as_str).collect();
+            self.order.retain(|id| !moving.contains(id.as_str()));
             self.order.extend(listed);
             change = Change::Restructured;
         }
@@ -126,28 +168,38 @@ impl Chat {
     }
 
     /// One message's new content, and results for its tool calls.
-    fn update(&mut self, update: &Map<String, Value>) {
-        let Some(message) = update
-            .get("id")
-            .and_then(Value::as_str)
-            .and_then(|id| self.messages.get_mut(id))
-        else {
-            return;
+    fn update(&mut self, update: &mut Map<String, Value>) -> Change {
+        let Some(id) = update.get("id").and_then(Value::as_str) else {
+            return Change::Unchanged;
         };
-        if let Some(content) = update.get("content") {
-            message["content"] = content.clone();
+        let last = self.order.last().is_some_and(|last| last == id);
+        let Some(message) = self.messages.get_mut(id) else {
+            return Change::Unchanged;
+        };
+        let before = (!last).then(|| message_items(message).len());
+        if let Some(content) = update.remove("content") {
+            message["content"] = content;
         }
-        let results = update.get("toolCalls").and_then(Value::as_array);
-        let Some(Value::Array(calls)) = message.get_mut("toolCalls") else {
-            return;
-        };
-        for result in results.into_iter().flatten() {
-            let id = str_of(result, "id");
-            let same =
-                |call: &&mut Value| call.is_object() && !id.is_empty() && str_of(call, "id") == id;
-            if let Some(call) = calls.iter_mut().find(same) {
-                call["result"] = result.get("result").cloned().unwrap_or(Value::Null);
+        if let (Some(Value::Array(results)), Some(Value::Array(calls))) =
+            (update.remove("toolCalls"), message.get_mut("toolCalls"))
+        {
+            for mut result in results {
+                let id = str_of(&result, "id").to_owned();
+                let same = |call: &&mut Value| {
+                    call.is_object() && !id.is_empty() && str_of(call, "id") == id
+                };
+                if let Some(call) = calls.iter_mut().find(same) {
+                    call["result"] = result
+                        .get_mut("result")
+                        .map(Value::take)
+                        .unwrap_or(Value::Null);
+                }
             }
+        }
+        if before.is_some_and(|before| before != message_items(message).len()) {
+            Change::Restructured
+        } else {
+            Change::Updated
         }
     }
 }

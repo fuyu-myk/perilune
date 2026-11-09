@@ -209,14 +209,16 @@ fn patch(call: &mut ToolCall, text: &str) {
         let file = ["*** Update File: ", "*** Add File: ", "*** Delete File: "]
             .into_iter()
             .find_map(|marker| line.strip_prefix(marker));
+        let room = call.diff.len() < MAX_DIFF_LINES;
         if let Some(file) = file {
             files.push(file.trim().to_owned());
-            call.diff.push(format!("@@ {}", file.trim()));
-        } else if line.starts_with(['@', '+', '-', ' ']) && !line.starts_with("***") {
+            if room {
+                call.diff.push(format!("@@ {}", file.trim()));
+            }
+        } else if room && line.starts_with(['@', '+', '-', ' ']) && !line.starts_with("***") {
             call.diff.push(line.to_owned());
         }
     }
-    call.diff.truncate(MAX_DIFF_LINES);
     call.summary = match files.as_slice() {
         [] => "a patch".into(),
         [one] => one.clone(),

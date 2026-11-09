@@ -65,7 +65,11 @@ fn a_conversation_reads_as_prompts_thinking_replies_and_calls() {
 #[test]
 fn a_message_sent_again_keeps_its_place() {
     let mut chat = replayed(&[PROMPT, REPLY, ANSWER]);
-    assert_eq!(chat.apply(REPLY_WITH_CALL.as_bytes()), Change::Updated);
+    assert_eq!(
+        chat.apply(REPLY_WITH_CALL.as_bytes()),
+        Change::Restructured,
+        "its new call moves the items after it"
+    );
     let items = chat.items();
     assert_eq!(items[3], shell("42", false), "{items:#?}");
     assert_eq!(
@@ -193,4 +197,31 @@ fn typed_text_wins_over_the_expanded_prompt_and_tool_responses_are_skipped() {
         replayed(&[typed, RESPONSES]).items(),
         vec![Item::Prompt("Explain @src/lib.rs".into())]
     );
+}
+
+#[test]
+fn the_last_message_growing_moves_nothing() {
+    let mut chat = replayed(&[PROMPT, REPLY]);
+    assert_eq!(chat.apply(REPLY_WITH_CALL.as_bytes()), Change::Updated);
+    let same_size = REPLY_WITH_CALL.replace("I'll count them", "I will count them");
+    assert_eq!(chat.apply(same_size.as_bytes()), Change::Updated);
+}
+
+#[test]
+fn an_id_listed_twice_in_a_new_order_shows_once() {
+    let mut chat = replayed(&[PROMPT, ANSWER]);
+    chat.apply(br#"{"$patch":{"orderIds":["u1","u1"]}}"#);
+    assert_eq!(chat.items().len(), 2);
+}
+
+#[test]
+fn only_the_latest_messages_are_kept() {
+    let mut chat = Chat::default();
+    for index in 0..=MAX_MESSAGES {
+        let line = format!(r#"{{"id":"m{index}","type":"info","content":"note {index}"}}"#);
+        chat.apply(line.as_bytes());
+    }
+    let items = chat.items();
+    assert_eq!(items.len(), MAX_MESSAGES);
+    assert_eq!(items[0], Item::Note("note 1".into()), "the first went");
 }

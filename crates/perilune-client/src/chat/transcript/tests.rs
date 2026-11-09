@@ -236,3 +236,24 @@ fn a_codex_call_gets_its_output_when_it_arrives() {
         })
     );
 }
+
+#[test]
+fn calls_without_ids_never_take_another_calls_result() {
+    let call = |command: &str| {
+        format!(
+            r#"{{"timestamp":"t","type":"response_item","payload":{{"type":"function_call","name":"exec_command","arguments":"{{\"cmd\":\"{command}\"}}","call_id":""}}}}"#
+        )
+    };
+    let output = r#"{"timestamp":"t","type":"response_item","payload":{"type":"function_call_output","call_id":"","output":"stray"}}"#;
+    let mut transcript = Transcript::new(PathBuf::from("unused"), Format::Codex);
+    transcript.feed(lines(&[&call("first"), &call("second"), output]).as_bytes());
+    let outputs: Vec<_> = transcript
+        .items()
+        .iter()
+        .filter_map(|item| match item {
+            Item::Tool(call) => Some(call.output.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(outputs, [None, None]);
+}
