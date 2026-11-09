@@ -12,7 +12,9 @@ use serde_json::Value;
 
 pub(crate) use chat::{Change, Chat};
 
-use crate::chat::{is_plain_id, same_dir, str_of, unix_of};
+use crate::chat::{
+    Found, is_plain_file, is_plain_id, modified_unix, pick, read_capped, same_dir, str_of, unix_of,
+};
 
 /// The program name Gemini CLI runs as.
 pub const PROGRAM: &str = "gemini";
@@ -24,6 +26,9 @@ const START_SLACK_SECS: u64 = 10;
 /// Enough of a chat's start for its first line, and of its end for its last update.
 const HEAD_BYTES: u64 = 64 << 10;
 const TAIL_BYTES: u64 = 64 << 10;
+/// More than any project list or marker file needs.
+const REGISTRY_BYTES: u64 = 4 << 20;
+const SMALL_FILE_BYTES: u64 = 64 << 10;
 
 /// Where Gemini CLI keeps its state: `.gemini` in `$GEMINI_CLI_HOME`, else in `$HOME`.
 pub fn home() -> Option<PathBuf> {
@@ -38,11 +43,10 @@ pub fn home() -> Option<PathBuf> {
 pub fn project_dir(home: &Path, cwd: &str) -> Option<PathBuf> {
     let tmp = home.join("tmp");
     let marked = |dir: &Path| {
-        std::fs::read_to_string(dir.join(".project_root"))
-            .is_ok_and(|root| same_dir(root.trim(), cwd))
+        read_capped(&dir.join(".project_root"), SMALL_FILE_BYTES)
+            .is_some_and(|root| same_dir(String::from_utf8_lossy(&root).trim(), cwd))
     };
-    let registered = std::fs::read(home.join("projects.json"))
-        .ok()
+    let registered = read_capped(&home.join("projects.json"), REGISTRY_BYTES)
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
         .and_then(|registry| {
             let projects = registry.get("projects")?.as_object()?;
@@ -62,31 +66,39 @@ pub fn project_dir(home: &Path, cwd: &str) -> Option<PathBuf> {
     })
 }
 
-/// The chat a Gemini CLI process in `cwd`, started at `started_unix`, is in: the one
-/// updated last since then.
-pub fn session_of(home: &Path, cwd: &str, started_unix: u64) -> Option<(String, PathBuf)> {
-    latest(
-        home,
-        cwd,
-        started_unix.saturating_sub(START_SLACK_SECS),
-        u64::MAX,
-    )
+/// The chat a Gemini CLI process in `cwd`, started at `started_unix`, is in, among those
+/// updated since then; `known` is the one shown so far.
+pub fn session_of(
+    home: &Path,
+    cwd: &str,
+    started_unix: u64,
+    known: Option<&str>,
+) -> Option<(String, PathBuf)> {
+    let from = started_unix.saturating_sub(START_SLACK_SECS);
+    let found = chats_in(home, cwd, from, u64::MAX);
+    pick(found, started_unix, START_SLACK_SECS, known)
 }
 
-/// The chat last updated in `cwd` between `from_unix` and `to_unix`, for an agent that
-/// has ended.
+/// The chat an agent that ran in `cwd` between `from_unix` and `to_unix` was in.
 pub fn ended_in(home: &Path, cwd: &str, from_unix: u64, to_unix: u64) -> Option<(String, PathBuf)> {
-    latest(
+    let found = chats_in(
         home,
         cwd,
         from_unix.saturating_sub(SLACK_SECS),
         to_unix.saturating_add(SLACK_SECS),
-    )
+    );
+    pick(found, from_unix, SLACK_SECS, None)
 }
 
-fn latest(home: &Path, cwd: &str, from_unix: u64, to_unix: u64) -> Option<(String, PathBuf)> {
-    std::fs::read_dir(project_dir(home, cwd)?.join("chats"))
-        .ok()?
+/// The main chats in `cwd`'s project updated between the two times.
+fn chats_in(home: &Path, cwd: &str, from_unix: u64, to_unix: u64) -> Vec<Found> {
+    let Some(dir) = project_dir(home, cwd) else {
+        return Vec::new();
+    };
+    let Ok(entries) = std::fs::read_dir(dir.join("chats")) else {
+        return Vec::new();
+    };
+    entries
         .filter_map(Result::ok)
         .map(|entry| entry.path())
         .filter(|path| {
@@ -94,19 +106,27 @@ fn latest(home: &Path, cwd: &str, from_unix: u64, to_unix: u64) -> Option<(Strin
                 .and_then(|name| name.to_str())
                 .is_some_and(|name| name.starts_with("session-") && name.ends_with(".jsonl"))
         })
+        // A file is written no earlier than the update it records, so one last written
+        // before the window holds no update in it.
+        .filter(|path| modified_unix(path).is_some_and(|at| at + SLACK_SECS >= from_unix))
         .filter_map(|path| {
-            let (id, updated) = summary(&path)?;
-            (from_unix..=to_unix)
-                .contains(&updated)
-                .then_some((updated, id, path))
+            let (id, started_unix, updated) = summary(&path)?;
+            (from_unix..=to_unix).contains(&updated).then_some(Found {
+                id,
+                path,
+                started_unix,
+                written_unix: updated,
+            })
         })
-        .max_by_key(|(updated, _, _)| *updated)
-        .map(|(_, id, path)| (id, path))
+        .collect()
 }
 
-/// A main chat's id and when it was last updated: the last `lastUpdated` written, which
-/// a summary added later leaves alone, unlike the file's own time.
-fn summary(path: &Path) -> Option<(String, u64)> {
+/// A main chat's id, when it began, and when it was last updated: the last `lastUpdated`
+/// written, which a summary added later leaves alone, unlike the file's own time.
+fn summary(path: &Path) -> Option<(String, Option<u64>, u64)> {
+    if !is_plain_file(path) {
+        return None;
+    }
     let mut file = File::open(path).ok()?;
     let mut first = Vec::new();
     BufReader::new((&mut file).take(HEAD_BYTES))
@@ -121,7 +141,8 @@ fn summary(path: &Path) -> Option<(String, u64)> {
     file.seek(SeekFrom::Start(len.saturating_sub(TAIL_BYTES)))
         .ok()?;
     let mut tail = Vec::new();
-    file.read_to_end(&mut tail).ok()?;
+    file.take(TAIL_BYTES).read_to_end(&mut tail).ok()?;
+    let started = unix_of(str_of(&meta, "startTime"));
     let updated = tail
         .split(|byte| *byte == b'\n')
         .rev()
@@ -132,12 +153,9 @@ fn summary(path: &Path) -> Option<(String, u64)> {
                 .and_then(Value::as_str)
                 .and_then(unix_of)
         })
-        .or_else(|| {
-            ["lastUpdated", "startTime"]
-                .into_iter()
-                .find_map(|key| unix_of(str_of(&meta, key)))
-        })?;
-    Some((id.to_owned(), updated))
+        .or_else(|| unix_of(str_of(&meta, "lastUpdated")))
+        .or(started)?;
+    Some((id.to_owned(), started, updated))
 }
 
 /// The command that resumes chat `id`, run in its project folder.

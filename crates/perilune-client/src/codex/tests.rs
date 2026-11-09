@@ -43,11 +43,11 @@ fn a_running_agent_is_in_its_folders_session_written_last_since_it_started() {
         6_000,
     );
     assert_eq!(
-        session_of(home, CWD, 4_000),
+        session_of(home, CWD, 4_000, None),
         Some(("019a-new".into(), current))
     );
-    assert_eq!(session_of(home, "/elsewhere", 4_000), None);
-    assert_eq!(session_of(home, CWD, 7_000), None, "no prompt yet");
+    assert_eq!(session_of(home, "/elsewhere", 4_000, None), None);
+    assert_eq!(session_of(home, CWD, 7_000, None), None, "no prompt yet");
 }
 
 #[test]
@@ -55,7 +55,7 @@ fn a_resumed_session_in_an_older_folder_is_found_by_its_last_write() {
     let home = tempfile::tempdir().expect("a temp dir");
     let resumed = session(home.path(), "2026/10/01", "019a-resumed", "", 5_000);
     assert_eq!(
-        session_of(home.path(), CWD, 4_000),
+        session_of(home.path(), CWD, 4_000, None),
         Some(("019a-resumed".into(), resumed))
     );
 }

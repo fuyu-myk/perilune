@@ -5,15 +5,20 @@
 
 mod record;
 
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
 pub(crate) use record::parse;
 
-use crate::chat::{is_plain_id, modified_unix, same_dir, str_of};
+use crate::chat::{
+    Found, is_plain_file, is_plain_id, modified_unix, pick, same_dir, str_of, unix_of,
+};
 
 /// The program name the Codex CLI runs as.
 pub const PROGRAM: &str = "codex";
@@ -24,6 +29,31 @@ const SLACK_SECS: u64 = 2;
 const START_SLACK_SECS: u64 = 10;
 /// A session's first line carries the whole system prompt, so it can be long.
 const HEAD_BYTES: u64 = 1 << 20;
+/// A walk of `sessions/` looks at every file, so one serves the refreshes that follow
+/// for this long.
+const WALK_EVERY: Duration = Duration::from_secs(5);
+/// First lines kept; past this many the cache starts again.
+const MAX_HEADS: usize = 1000;
+
+/// The session files under one `sessions/` folder and when each was last written.
+struct Walk {
+    dir: PathBuf,
+    at: Instant,
+    files: Vec<(PathBuf, u64)>,
+}
+
+/// What a session's first line says, which never changes once written.
+#[derive(Debug, Clone)]
+struct Head {
+    id: String,
+    cwd: String,
+    started_unix: Option<u64>,
+    /// Started by a person, not by another agent, a review or Codex itself.
+    by_person: bool,
+}
+
+static WALK: Mutex<Option<Walk>> = Mutex::new(None);
+static HEADS: Mutex<Option<HashMap<PathBuf, Head>>> = Mutex::new(None);
 
 /// Where Codex keeps its state: `$CODEX_HOME`, else `~/.codex`.
 pub fn home() -> Option<PathBuf> {
@@ -33,36 +63,68 @@ pub fn home() -> Option<PathBuf> {
     std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".codex"))
 }
 
-/// The session a Codex process in `cwd`, started at `started_unix`, is in: the one in
-/// that folder written last since then. A new session has no file until its first prompt.
-pub fn session_of(home: &Path, cwd: &str, started_unix: u64) -> Option<(String, PathBuf)> {
-    latest(
-        home,
-        cwd,
-        started_unix.saturating_sub(START_SLACK_SECS),
-        u64::MAX,
-    )
+/// The session a Codex process in `cwd`, started at `started_unix`, is in, among those
+/// written since then; `known` is the one shown so far. A new session has no file until
+/// its first prompt.
+pub fn session_of(
+    home: &Path,
+    cwd: &str,
+    started_unix: u64,
+    known: Option<&str>,
+) -> Option<(String, PathBuf)> {
+    let from = started_unix.saturating_sub(START_SLACK_SECS);
+    let found = sessions_in(home, cwd, from, u64::MAX);
+    pick(found, started_unix, START_SLACK_SECS, known)
 }
 
-/// The session last written in `cwd` between `from_unix` and `to_unix`, for an agent that
-/// has ended.
+/// The session an agent that ran in `cwd` between `from_unix` and `to_unix` was in.
 pub fn ended_in(home: &Path, cwd: &str, from_unix: u64, to_unix: u64) -> Option<(String, PathBuf)> {
-    latest(
+    let found = sessions_in(
         home,
         cwd,
         from_unix.saturating_sub(SLACK_SECS),
         to_unix.saturating_add(SLACK_SECS),
-    )
+    );
+    pick(found, from_unix, SLACK_SECS, None)
 }
 
-fn latest(home: &Path, cwd: &str, from_unix: u64, to_unix: u64) -> Option<(String, PathBuf)> {
-    session_files(&home.join("sessions"))
+/// The sessions people started in `cwd` that were written between the two times.
+fn sessions_in(home: &Path, cwd: &str, from_unix: u64, to_unix: u64) -> Vec<Found> {
+    written(&home.join("sessions"))
+        .into_iter()
+        .filter(|(_, at)| (from_unix..=to_unix).contains(at))
+        .filter_map(|(path, written_unix)| {
+            let head = head_of(&path)?;
+            (head.by_person && same_dir(&head.cwd, cwd)).then_some(Found {
+                id: head.id,
+                path,
+                started_unix: head.started_unix,
+                written_unix,
+            })
+        })
+        .collect()
+}
+
+/// Every session file and when it was last written, from a walk at most `WALK_EVERY` old.
+fn written(sessions: &Path) -> Vec<(PathBuf, u64)> {
+    let mut walk = WALK.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(walk) = walk
+        .as_ref()
+        .filter(|walk| walk.dir == sessions && walk.at.elapsed() < WALK_EVERY)
+    {
+        return walk.files.clone();
+    }
+    let files: Vec<(PathBuf, u64)> = session_files(sessions)
         .into_iter()
         .filter_map(|path| Some((modified_unix(&path)?, path)))
-        .filter(|(at, _)| (from_unix..=to_unix).contains(at))
-        .filter_map(|(at, path)| Some((at, root_session_in(&path, cwd)?, path)))
-        .max_by_key(|(at, _, _)| *at)
-        .map(|(_, id, path)| (id, path))
+        .map(|(at, path)| (path, at))
+        .collect();
+    *walk = Some(Walk {
+        dir: sessions.to_owned(),
+        at: Instant::now(),
+        files: files.clone(),
+    });
+    files
 }
 
 /// Every `rollout-*.jsonl` under `sessions/YYYY/MM/DD/`.
@@ -90,9 +152,25 @@ fn session_files(sessions: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// The session's id when it was started in `cwd` by a person, not by another agent, a
-/// review or Codex itself.
-fn root_session_in(path: &Path, cwd: &str) -> Option<String> {
+/// A session's first line, read once; one not yet whole is read again next time.
+fn head_of(path: &Path) -> Option<Head> {
+    let mut heads = HEADS.lock().unwrap_or_else(PoisonError::into_inner);
+    let heads = heads.get_or_insert_with(HashMap::new);
+    if let Some(head) = heads.get(path) {
+        return Some(head.clone());
+    }
+    let head = read_head(path)?;
+    if heads.len() >= MAX_HEADS {
+        heads.clear();
+    }
+    heads.insert(path.to_owned(), head.clone());
+    Some(head)
+}
+
+fn read_head(path: &Path) -> Option<Head> {
+    if !is_plain_file(path) {
+        return None;
+    }
     let mut first = Vec::new();
     BufReader::new(File::open(path).ok()?.take(HEAD_BYTES))
         .read_until(b'\n', &mut first)
@@ -102,12 +180,18 @@ fn root_session_in(path: &Path, cwd: &str) -> Option<String> {
         return None;
     }
     let meta = line.get("payload")?;
-    let started_by_person = meta.get("parent_thread_id").is_none()
-        && str_of(meta, "thread_source") != "subagent"
-        && meta.get("source").is_none_or(Value::is_string);
     let id = str_of(meta, "id");
-    (started_by_person && is_plain_id(id) && same_dir(str_of(meta, "cwd"), cwd))
-        .then(|| id.to_owned())
+    if !is_plain_id(id) {
+        return None;
+    }
+    Some(Head {
+        id: id.to_owned(),
+        cwd: str_of(meta, "cwd").to_owned(),
+        started_unix: unix_of(str_of(meta, "timestamp")),
+        by_person: meta.get("parent_thread_id").is_none()
+            && str_of(meta, "thread_source") != "subagent"
+            && meta.get("source").is_none_or(Value::is_string),
+    })
 }
 
 /// The command that resumes session `id`.

@@ -1,4 +1,5 @@
 use std::path::Path;
+use std::time::{Duration, UNIX_EPOCH};
 
 use super::*;
 
@@ -31,7 +32,15 @@ fn chat(home: &Path, name: &str, id: &str, kind: &str, updates: &[&str]) {
     // A summary written later by another process carries no update time.
     text.push_str(r#"{"$set":{"summary":"Count files"}}"#);
     text.push('\n');
-    std::fs::write(home.join("tmp/demo/chats").join(name), text).expect("a chat");
+    let path = home.join("tmp/demo/chats").join(name);
+    std::fs::write(&path, text).expect("a chat");
+    // As on disk, the file was last written when it was last updated.
+    let last = unix(updates.last().expect("an update"));
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .and_then(|file| file.set_modified(UNIX_EPOCH + Duration::from_secs(last)))
+        .expect("a time");
 }
 
 fn unix(iso: &str) -> u64 {
@@ -96,13 +105,13 @@ fn a_running_agent_is_in_the_chat_updated_last_since_it_started() {
         "subagent",
         &["2026-11-09T14:07:00Z"],
     );
-    let found = session_of(home.path(), CWD, unix("2026-11-09T14:05:10Z"));
+    let found = session_of(home.path(), CWD, unix("2026-11-09T14:05:10Z"), None);
     let path = home
         .path()
         .join("tmp/demo/chats/session-2026-11-09T14-05-bbbb.jsonl");
     assert_eq!(found, Some(("bbbb".into(), path)));
     assert_eq!(
-        session_of(home.path(), CWD, unix("2026-11-09T15:00:00Z")),
+        session_of(home.path(), CWD, unix("2026-11-09T15:00:00Z"), None),
         None,
         "nothing since"
     );
@@ -118,7 +127,7 @@ fn a_resumed_chat_is_found_by_its_last_update() {
         "main",
         &["2026-11-01T09:00:00Z", "2026-11-09T14:06:00Z"],
     );
-    let found = session_of(home.path(), CWD, unix("2026-11-09T14:05:00Z"));
+    let found = session_of(home.path(), CWD, unix("2026-11-09T14:05:00Z"), None);
     assert_eq!(found.map(|(id, _)| id), Some("aaaa".into()));
 }
 

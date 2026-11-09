@@ -131,7 +131,13 @@ pub fn of_session(
         let cwd = session.cwd.as_deref().or(status.cwd.as_deref());
         return Conversation::claude(session.id.clone(), cwd, home, known);
     }
-    running(harness, home, status.cwd.as_deref()?, status.started_unix)
+    running(
+        harness,
+        home,
+        status.cwd.as_deref()?,
+        status.started_unix,
+        known,
+    )
 }
 
 pub fn of_elsewhere(
@@ -147,15 +153,25 @@ pub fn of_elsewhere(
         let cwd = session.cwd.as_deref().or(cwd);
         return Conversation::claude(session.id.clone(), cwd, home, known);
     }
-    running(harness, home, cwd?, agent.started_unix)
+    running(harness, home, cwd?, agent.started_unix, known)
 }
 
 /// The session a Codex or Gemini agent in `cwd` started at `started_unix` is in, found by
-/// folder and time since neither says which process writes it.
-fn running(harness: Harness, home: &Path, cwd: &str, started_unix: u64) -> Option<Conversation> {
+/// folder and time since neither says which process writes it; the one `known` stays
+/// while it still fits.
+fn running(
+    harness: Harness,
+    home: &Path,
+    cwd: &str,
+    started_unix: u64,
+    known: Option<&Conversation>,
+) -> Option<Conversation> {
+    let known = known
+        .filter(|known| known.harness == harness)
+        .map(|known| known.id.as_str());
     let found = match harness {
-        Harness::Codex => codex::session_of(home, cwd, started_unix),
-        Harness::Gemini => gemini::session_of(home, cwd, started_unix),
+        Harness::Codex => codex::session_of(home, cwd, started_unix, known),
+        Harness::Gemini => gemini::session_of(home, cwd, started_unix, known),
         Harness::Claude => None,
     }?;
     Some(Conversation::without_subagents(harness, found))
