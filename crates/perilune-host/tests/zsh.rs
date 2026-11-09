@@ -155,3 +155,40 @@ fn a_shell_carries_on_as_plain_zsh_while_peri_is_gone() {
     );
     terminal.type_line("exit");
 }
+
+#[test]
+fn the_first_prompt_ignores_how_the_startup_files_ended() {
+    let (root, paths) = sandbox();
+    // Like macOS's /etc/zshrc outside Terminal.app, this .zshrc ends in a failed test.
+    let dotdir = root.path().join("dotdir");
+    std::fs::create_dir_all(&dotdir).unwrap();
+    std::fs::write(
+        dotdir.join(".zshrc"),
+        "[[ -f \"$ZDOTDIR/.aliases\" ]] && source \"$ZDOTDIR/.aliases\"\n",
+    )
+    .unwrap();
+    // Named zsh, so the session loads Perilune's plugin, which then hands over to dotdir.
+    let zsh = root.path().join("bin").join("zsh");
+    std::fs::create_dir_all(zsh.parent().unwrap()).unwrap();
+    std::fs::write(
+        &zsh,
+        format!(
+            "#!/bin/sh\nPERILUNE_ZDOTDIR='{}' exec /bin/zsh \"$@\"\n",
+            dotdir.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&zsh, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let Some(id) = start_shell(&paths, root.path(), zsh) else {
+        return;
+    };
+    let mut terminal = VirtualTerminal::attach(&paths, id);
+    let screen = terminal.wait_for("❯");
+    assert!(
+        !screen.contains('✘'),
+        "no command has failed yet:\n{screen}"
+    );
+    terminal.type_line("false");
+    terminal.wait_for("✘ 1");
+    terminal.type_line("exit");
+}

@@ -40,6 +40,7 @@ __perilune_notice_gone() {
 autoload -Uz add-zsh-hook add-zle-hook-widget
 eval "$("$__perilune_peri" init zsh)"
 typeset -g __perilune_status=0 __perilune_started=0 __perilune_duration=0 __perilune_ran=0
+typeset -g __perilune_prompted=0
 typeset -g __perilune_env_mtime="" __perilune_command=""
 typeset -ga __perilune_env_keys=()
 zmodload zsh/datetime 2>/dev/null
@@ -84,6 +85,12 @@ __perilune_render() {
 
 __perilune_precmd() {
     __perilune_status=$?
+    # Before the first prompt, the status is how the startup files ended, not a command of
+    # yours: macOS's /etc/zshrc, for one, ends in a test that fails outside Terminal.app.
+    if (( ! __perilune_prompted )); then
+        __perilune_prompted=1
+        __perilune_status=0
+    fi
     if (( __perilune_ran )); then
         print -n "\e]133;D;${__perilune_status}\e\\"
         __perilune_duration=$(( (EPOCHREALTIME - __perilune_started) * 1000 ))
