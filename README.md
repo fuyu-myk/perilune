@@ -21,15 +21,22 @@ A native terminal for macOS and Linux whose panes are persistent sessions. Close
 - **Safety by default.** Destructive commands are previewed before they run, risky pastes need confirmation, secrets stay out of history, untrusted repositories and project files never run code, and programs cannot read your clipboard.
 - **One declarative config** for the app, prompt, theme and keys, with a settings screen that edits the same file, hot reload, eight built-in themes and sandboxed WASM plugins.
 
+## Install
+
+Download the latest build from the [releases page](https://github.com/fuyu-myk/perilune/releases); `SHA256SUMS` there lists each file's checksum. Fish 4.1 or newer is the default shell and zsh is supported too; any other shell works without the prompt and safety features.
+
+- **macOS 13 or newer**, Apple silicon or Intel: unzip `Perilune-<version>-macos-universal.zip` and move `Perilune.app` to Applications. The app is signed ad hoc, not notarized, so macOS refuses its first launch. Click Open Anyway under System Settings, Privacy & Security, or run `xattr -dr com.apple.quarantine /Applications/Perilune.app`. `peri` is inside the app at `Perilune.app/Contents/MacOS/peri`.
+- **Linux on x86_64** with glibc 2.39 or newer (Ubuntu 24.04, Fedora 40, Debian 13 and later): unpack `perilune-<version>-linux-x86_64.tar.gz` and keep `perilune`, `peri` and `perilune-host` together in a directory on your PATH. Copy the archive's `share` folder into `~/.local/share` to start Perilune from your desktop's app list.
+
 ## Build
 
-Perilune needs Rust 1.96 or newer. Fish 4.1 or newer is the default shell and zsh is supported too; any other shell works without the prompt and safety features.
+Perilune needs Rust 1.96 or newer.
 
 ```bash
 cargo build --release
 ```
 
-This builds three binaries in `target/release`: `perilune` (the app), `peri` (the CLI) and `perilune-host` (started by the other two, never by hand). Keep them in the same directory. On macOS, `scripts/bundle-macos.sh` assembles `Perilune.app`. Pushing a `v*` tag builds a universal macOS app and Linux binaries and publishes them, with checksums, as a GitHub release; the app is signed ad hoc only, so macOS asks before its first launch. The Linux archive's `share` folder holds the launcher entry and icons: copy it into `~/.local/share` and put `perilune` on your PATH to start Perilune from your desktop's app list.
+This builds three binaries in `target/release`: `perilune` (the app), `peri` (the CLI) and `perilune-host` (started by the other two, never by hand). Keep them in the same directory. On macOS, `scripts/bundle-macos.sh` assembles `Perilune.app`. Pushing a `v*` tag builds a universal macOS app and Linux binaries and publishes them, with checksums, as a GitHub release.
 
 To run `peri` from any shell, symlink it into a directory on your PATH that you own; `/usr/local/bin` belongs to root on macOS.
 
