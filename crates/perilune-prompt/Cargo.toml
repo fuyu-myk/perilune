@@ -20,6 +20,11 @@ jiff = "0.2"
 
 [dev-dependencies]
 tempfile.workspace = true
+perilune-bench.workspace = true
+
+[[bench]]
+name = "segments"
+harness = false
 
 [lints]
 workspace = true
