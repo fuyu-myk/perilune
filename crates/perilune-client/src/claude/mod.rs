@@ -4,7 +4,6 @@
 
 mod record;
 mod subagents;
-mod transcript;
 
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
@@ -12,8 +11,8 @@ use std::time::UNIX_EPOCH;
 use perilune_proto::AgentState;
 use serde_json::Value;
 
+pub(crate) use record::parse;
 pub use subagents::{Subagent, subagents, subagents_after};
-pub use transcript::{Item, Output, ToolCall, Transcript};
 
 /// The program name Claude Code runs as.
 pub const PROGRAM: &str = "claude";

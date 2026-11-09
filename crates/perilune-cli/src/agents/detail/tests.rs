@@ -1,11 +1,14 @@
-use perilune_client::claude::ToolCall;
+use perilune_client::chat::{Format, ToolCall};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 
 use super::*;
 
 fn prompts(count: usize) -> Detail {
-    let mut detail = Detail::new(Some((PathBuf::from("unused"), false)), false);
+    let mut detail = Detail::new(
+        Some((PathBuf::from("unused"), Format::Claude { sidechain: false })),
+        false,
+    );
     let lines: String = (0..count)
         .map(|n| format!(r#"{{"type":"user","message":{{"content":"prompt {n}"}}}}"#) + "\n")
         .collect();
@@ -128,7 +131,10 @@ fn a_transcript_read_again_from_the_start_forgets_old_positions() {
     let prompt =
         |text: &str| format!(r#"{{"type":"user","message":{{"content":"{text}"}}}}"#) + "\n";
     std::fs::write(&path, prompt("one") + &prompt("two")).expect("a transcript");
-    let mut detail = Detail::new(Some((path.clone(), false)), false);
+    let mut detail = Detail::new(
+        Some((path.clone(), Format::Claude { sidechain: false })),
+        false,
+    );
     let refresh = |detail: &mut Detail| {
         detail
             .transcript

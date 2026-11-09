@@ -2,25 +2,13 @@
 
 use serde_json::Value;
 
-use super::transcript::{Item, Output, ToolCall, text_of};
+use crate::chat::{
+    Item, Output, Record, ToolCall, cap, clip, first_line, non_empty, str_of, text_of,
+};
 
-/// Text kept from any one field, so a huge output cannot fill memory.
-const MAX_TEXT: usize = 64 << 10;
 const MAX_DIFF_LINES: usize = 2000;
-const SUMMARY_CHARS: usize = 200;
 /// Record kinds that carry nothing to show; skipped before parsing, since some are large.
 const SHOWN_KINDS: [&str; 4] = ["user", "assistant", "system", "attachment"];
-const CUT: &str = "\n… (cut short)";
-
-pub(crate) enum Record {
-    Items(Vec<Item>),
-    Result {
-        id: String,
-        output: Output,
-        /// The harness's own account of the result, such as the patch an edit made.
-        extra: Value,
-    },
-}
 
 pub(crate) fn parse(line: &[u8], sidechain: bool) -> Vec<Record> {
     if skippable(line) {
@@ -94,7 +82,7 @@ fn user(value: &Value) -> Vec<Record> {
     if value.get("isCompactSummary").and_then(Value::as_bool) == Some(true) {
         return items(vec![Item::Note("The conversation was compacted.".into())]);
     }
-    let extra = value.get("toolUseResult").cloned().unwrap_or(Value::Null);
+    let extra = value.get("toolUseResult").unwrap_or(&Value::Null);
     match content(value) {
         Some(Value::String(text)) => items(said(text).into_iter().collect()),
         Some(Value::Array(blocks)) => {
@@ -102,6 +90,12 @@ fn user(value: &Value) -> Vec<Record> {
                 .iter()
                 .filter(|block| block.get("type").and_then(Value::as_str) == Some("tool_result"))
                 .count();
+            // The extra account belongs to the one result when there is only one.
+            let (diff, agent) = if results == 1 {
+                added(extra)
+            } else {
+                (Vec::new(), None)
+            };
             let mut records = Vec::new();
             let mut typed = Vec::new();
             for block in blocks {
@@ -112,11 +106,8 @@ fn user(value: &Value) -> Vec<Record> {
                             text: cap(&block.get("content").map(text_of).unwrap_or_default()),
                             failed: block.get("is_error").and_then(Value::as_bool) == Some(true),
                         },
-                        extra: if results == 1 {
-                            extra.clone()
-                        } else {
-                            Value::Null
-                        },
+                        diff: diff.clone(),
+                        agent: agent.clone(),
                     }),
                     Some("text") => typed.extend(said(str_of(block, "text"))),
                     Some("image") => typed.push(Item::Prompt("[an image]".into())),
@@ -294,13 +285,12 @@ fn todos(input: &Value, call: &mut ToolCall) {
         .join("\n");
 }
 
-/// What the harness adds once a call returns: the patch an edit made, the subagent a
-/// call started.
-pub(crate) fn enrich(call: &mut ToolCall, extra: &Value) {
-    if let Some(Value::Array(hunks)) = extra.get("structuredPatch")
-        && !hunks.is_empty()
-    {
-        call.diff = hunks
+/// What the harness adds once a call returns: the patch an edit made, empty when there is
+/// none, and the subagent a call started.
+fn added(extra: &Value) -> (Vec<String>, Option<String>) {
+    let mut diff = Vec::new();
+    if let Some(Value::Array(hunks)) = extra.get("structuredPatch") {
+        diff = hunks
             .iter()
             .flat_map(|hunk| {
                 let number = |key: &str| hunk.get(key).and_then(Value::as_u64).unwrap_or(0);
@@ -323,13 +313,12 @@ pub(crate) fn enrich(call: &mut ToolCall, extra: &Value) {
             .take(MAX_DIFF_LINES)
             .collect();
     }
-    if let Some(agent) = extra
+    let agent = extra
         .get("agentId")
         .and_then(Value::as_str)
         .filter(|id| super::is_session_id(id))
-    {
-        call.agent = Some(agent.to_owned());
-    }
+        .map(str::to_owned);
+    (diff, agent)
 }
 
 fn replaced(old: &str, new: &str) -> Vec<String> {
@@ -338,49 +327,4 @@ fn replaced(old: &str, new: &str) -> Vec<String> {
         .chain(new.lines().map(|line| format!("+{line}")))
         .take(MAX_DIFF_LINES)
         .collect()
-}
-
-fn str_of<'a>(value: &'a Value, key: &str) -> &'a str {
-    value.get(key).and_then(Value::as_str).unwrap_or_default()
-}
-
-fn non_empty(text: &str) -> Option<String> {
-    let text = text.trim();
-    (!text.is_empty()).then(|| cap(text))
-}
-
-fn first_line(text: &str) -> String {
-    let mut lines = text.trim().lines();
-    let first = lines.next().unwrap_or_default();
-    if lines.next().is_some() {
-        format!("{} …", clip(first))
-    } else {
-        clip(first)
-    }
-}
-
-/// At most `SUMMARY_CHARS` characters on one line.
-fn clip(text: &str) -> String {
-    let line: String = text
-        .chars()
-        .map(|c| if c == '\n' { ' ' } else { c })
-        .take(SUMMARY_CHARS + 1)
-        .collect();
-    if line.chars().count() > SUMMARY_CHARS {
-        line.chars().take(SUMMARY_CHARS - 1).chain(['…']).collect()
-    } else {
-        line
-    }
-}
-
-/// At most `MAX_TEXT` bytes, cut at a character boundary.
-fn cap(text: &str) -> String {
-    if text.len() <= MAX_TEXT {
-        return text.to_owned();
-    }
-    let end = (0..=MAX_TEXT)
-        .rev()
-        .find(|index| text.is_char_boundary(*index))
-        .unwrap_or(0);
-    format!("{}{CUT}", &text[..end])
 }

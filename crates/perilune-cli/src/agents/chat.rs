@@ -4,7 +4,7 @@
 
 use std::collections::HashSet;
 
-use perilune_client::claude::{Item, ToolCall};
+use perilune_client::chat::{Item, ToolCall};
 use perilune_safety::text::strip;
 use ratatui::style::{Color, Modifier, Style, Stylize};
 use ratatui::text::{Line, Span};

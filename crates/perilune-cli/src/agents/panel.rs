@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use crossterm::event::{
     Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
+use perilune_client::chat::Format;
 use perilune_client::claude::Subagent;
 use perilune_config::AgentsConfig;
 use ratatui::widgets::TableState;
@@ -256,14 +257,17 @@ impl Panel {
         self.detail = Detail::new(transcript, self.has_screen());
     }
 
-    /// The selection's transcript, and whether it is a subagent's own.
-    fn transcript(&self) -> Option<(PathBuf, bool)> {
+    /// The selection's transcript, and how it reads.
+    fn transcript(&self) -> Option<(PathBuf, Format)> {
         let pick = self.pick()?;
         if let Some(agent) = self.subagent_of(pick) {
-            return Some((agent.transcript.clone(), true));
+            return Some((agent.transcript.clone(), Format::Claude { sidechain: true }));
         }
         let conversation = self.conversation_of(self.entry_at(pick.entry)?)?;
-        Some((conversation.transcript.clone(), false))
+        Some((
+            conversation.transcript.clone(),
+            Format::Claude { sidechain: false },
+        ))
     }
 
     /// Agents in sessions show their screen; finished ones what was last on it.

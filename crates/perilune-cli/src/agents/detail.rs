@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
 
-use perilune_client::claude::Transcript;
+use perilune_client::chat::{Format, Transcript};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Style, Stylize};
@@ -84,8 +84,8 @@ impl Default for Detail {
 
 impl Detail {
     /// A fresh pane for a conversation at `transcript`, if there is one.
-    pub fn new(transcript: Option<(PathBuf, bool)>, has_screen: bool) -> Self {
-        let transcript = transcript.map(|(path, sidechain)| Transcript::new(path, sidechain));
+    pub fn new(transcript: Option<(PathBuf, Format)>, has_screen: bool) -> Self {
+        let transcript = transcript.map(|(path, format)| Transcript::new(path, format));
         Self {
             tab: if transcript.is_none() && has_screen {
                 Tab::Screen
@@ -188,7 +188,7 @@ pub struct DetailLook<'a> {
     pub header: &'a Header,
     pub focused: bool,
     pub pulse: bool,
-    pub subagent_of: &'a dyn Fn(&perilune_client::claude::ToolCall) -> Option<String>,
+    pub subagent_of: &'a dyn Fn(&perilune_client::chat::ToolCall) -> Option<String>,
     pub empty: &'a str,
     pub cwd: Option<&'a str>,
 }

@@ -17,7 +17,8 @@ fn lines(lines: &[&str]) -> String {
 }
 
 fn fed(text: &str) -> Transcript {
-    let mut transcript = Transcript::new(PathBuf::from("unused"), false);
+    let mut transcript =
+        Transcript::new(PathBuf::from("unused"), Format::Claude { sidechain: false });
     transcript.feed(text.as_bytes());
     transcript
 }
@@ -113,7 +114,7 @@ fn side_chains_and_bookkeeping_are_left_out() {
         PROMPT,
     ]);
     assert_eq!(fed(&text).items(), [Item::Prompt("Fix the parser".into())]);
-    let mut own = Transcript::new(PathBuf::from("unused"), true);
+    let mut own = Transcript::new(PathBuf::from("unused"), Format::Claude { sidechain: true });
     own.feed(
         lines(&[r#"{"type":"user","isSidechain":true,"message":{"content":"do it"}}"#]).as_bytes(),
     );
@@ -135,7 +136,7 @@ fn the_file_is_followed_and_read_again_when_replaced() {
     let dir = tempfile::tempdir().expect("a temp dir");
     let path = dir.path().join("s.jsonl");
     std::fs::write(&path, lines(&[PROMPT])).expect("a transcript");
-    let mut transcript = Transcript::new(path.clone(), false);
+    let mut transcript = Transcript::new(path.clone(), Format::Claude { sidechain: false });
     assert!(transcript.refresh().expect("a read"));
     assert!(!transcript.refresh().expect("a read"), "nothing new");
     let mut file = std::fs::OpenOptions::new()
@@ -162,7 +163,7 @@ fn long_transcripts_are_read_from_near_their_end() {
     let mut text = filler.repeat(usize::try_from(TAIL_BYTES).expect("small") / filler.len() + 10);
     text.push_str(&lines(&[PROMPT]));
     std::fs::write(&path, text).expect("a transcript");
-    let mut transcript = Transcript::new(path, false);
+    let mut transcript = Transcript::new(path, Format::Claude { sidechain: false });
     assert!(transcript.refresh().expect("a read"));
     assert!(transcript.cut);
     assert_eq!(transcript.items(), [Item::Prompt("Fix the parser".into())]);

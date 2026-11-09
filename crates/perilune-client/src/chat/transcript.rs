@@ -1,16 +1,11 @@
-//! A Claude Code conversation read from its transcript, as the things a person would want
-//! to see: prompts, replies, thinking, and tool calls with their results. The file only
-//! grows, so it is followed from where the last read stopped; a long one is read from
-//! near its end.
+//! A conversation read from its transcript, as the things a person would want to see:
+//! prompts, replies, thinking, and tool calls with their results. The file only grows, so
+//! it is followed from where the last read stopped; a long one is read from near its end.
 
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-
-use serde_json::Value;
-
-use super::record::{self, Record};
 
 /// How much of the end of a transcript is read when it is first opened.
 const TAIL_BYTES: u64 = 8 << 20;
@@ -19,6 +14,27 @@ const TAIL_BYTES: u64 = 8 << 20;
 const MAX_READ: u64 = 2 * TAIL_BYTES;
 /// Items kept; older ones are dropped from the front.
 const MAX_ITEMS: usize = 2000;
+
+/// Which harness wrote a transcript, and so how its lines read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Format {
+    /// Claude Code. A subagent's own transcript is all `sidechain`; the main one's side
+    /// chain records belong to its subagents and are skipped.
+    Claude { sidechain: bool },
+}
+
+/// What one line of a transcript adds.
+pub(crate) enum Record {
+    Items(Vec<Item>),
+    /// A tool call's result, with what the harness adds once it returns: the patch an
+    /// edit made, empty when there is none, and the subagent a call started.
+    Result {
+        id: String,
+        output: Output,
+        diff: Vec<String>,
+        agent: Option<String>,
+    },
+}
 
 /// One thing that happened in a conversation.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,8 +74,7 @@ pub struct Output {
 #[derive(Debug)]
 pub struct Transcript {
     path: PathBuf,
-    /// A subagent's own transcript, where every record is on the side chain.
-    sidechain: bool,
+    format: Format,
     file: Option<(u64, u64)>,
     offset: u64,
     partial: Vec<u8>,
@@ -77,10 +92,10 @@ pub struct Transcript {
 }
 
 impl Transcript {
-    pub fn new(path: PathBuf, sidechain: bool) -> Self {
+    pub fn new(path: PathBuf, format: Format) -> Self {
         Self {
             path,
-            sidechain,
+            format,
             file: None,
             offset: 0,
             partial: Vec::new(),
@@ -131,7 +146,7 @@ impl Transcript {
     fn restart(&mut self, identity: (u64, u64), len: u64) {
         let fresh = self.file.is_none();
         let (version, generation) = (self.version + 1, self.generation + u64::from(!fresh));
-        *self = Self::new(std::mem::take(&mut self.path), self.sidechain);
+        *self = Self::new(std::mem::take(&mut self.path), self.format);
         self.version = version;
         self.generation = generation;
         self.file = Some(identity);
@@ -154,11 +169,17 @@ impl Transcript {
             if line.first() == Some(&0) {
                 continue;
             }
-            for record in record::parse(line, self.sidechain) {
+            for record in self.records(line) {
                 self.take(record);
             }
         }
         self.trim();
+    }
+
+    fn records(&self, line: &[u8]) -> Vec<Record> {
+        match self.format {
+            Format::Claude { sidechain } => crate::claude::parse(line, sidechain),
+        }
     }
 
     fn take(&mut self, record: Record) {
@@ -172,7 +193,12 @@ impl Transcript {
                     self.items.push(item);
                 }
             }
-            Record::Result { id, output, extra } => {
+            Record::Result {
+                id,
+                output,
+                diff,
+                agent,
+            } => {
                 let Some(call) = self
                     .calls
                     .get(&id)
@@ -183,7 +209,12 @@ impl Transcript {
                 };
                 if let Item::Tool(call) = call {
                     call.output = Some(output);
-                    record::enrich(call, &extra);
+                    if !diff.is_empty() {
+                        call.diff = diff;
+                    }
+                    if agent.is_some() {
+                        call.agent = agent;
+                    }
                 }
             }
         }
@@ -206,19 +237,6 @@ impl Transcript {
 fn file_identity(meta: &std::fs::Metadata) -> (u64, u64) {
     use std::os::unix::fs::MetadataExt;
     (meta.dev(), meta.ino())
-}
-
-/// A value's text: a string, or the text blocks of a content list joined by newlines.
-pub(crate) fn text_of(value: &Value) -> String {
-    match value {
-        Value::String(text) => text.clone(),
-        Value::Array(blocks) => blocks
-            .iter()
-            .filter_map(|block| block.get("text").and_then(Value::as_str))
-            .collect::<Vec<_>>()
-            .join("\n"),
-        _ => String::new(),
-    }
 }
 
 #[cfg(test)]

@@ -12,7 +12,8 @@ use ratatui::widgets::Paragraph;
 use unicode_width::UnicodeWidthStr;
 
 use perilune_client::ago;
-use perilune_client::claude::{Subagent, ToolCall};
+use perilune_client::chat::ToolCall;
+use perilune_client::claude::Subagent;
 use perilune_safety::text::strip;
 
 use super::Entry;

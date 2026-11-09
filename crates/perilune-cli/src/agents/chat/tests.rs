@@ -1,4 +1,4 @@
-use perilune_client::claude::Output;
+use perilune_client::chat::Output;
 
 use super::*;
 
