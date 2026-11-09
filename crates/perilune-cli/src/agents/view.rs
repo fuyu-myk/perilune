@@ -11,6 +11,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use unicode_width::UnicodeWidthStr;
 
+use perilune_client::Harness;
 use perilune_client::ago;
 use perilune_client::chat::ToolCall;
 use perilune_client::claude::Subagent;
@@ -255,12 +256,17 @@ fn empty_note(panel: &Panel) -> String {
         Some(Entry::Elsewhere(agent)) => agent.agent.program.as_str(),
         None => "",
     };
-    if program == "claude" {
-        "Its conversation was not found among Claude Code's transcripts.".into()
-    } else {
-        format!(
-            "Perilune reads conversations from Claude Code; {program} keeps its own, so only its screen can be shown."
-        )
+    match Harness::of(program) {
+        Some(Harness::Claude) => {
+            "Its conversation was not found among Claude Code's transcripts.".into()
+        }
+        Some(Harness::Codex) => {
+            "Its conversation was not found among Codex's sessions; Codex writes one at the first prompt.".into()
+        }
+        Some(Harness::Gemini) => "Its conversation was not found among Gemini CLI's chats.".into(),
+        None => format!(
+            "Perilune reads conversations from Claude Code, Codex and Gemini CLI; {program} keeps its own, so only its screen can be shown."
+        ),
     }
 }
 
@@ -301,7 +307,10 @@ fn header_of(panel: &Panel, pulse: bool, back: bool) -> Option<Header> {
     }
     let conversation = panel
         .conversation_of(entry)
-        .map(|conversation| format!(" · Claude session {}", short(&conversation.id)))
+        .map(|conversation| {
+            let harness = conversation.harness.name();
+            format!(" · {harness} session {}", short(&conversation.id))
+        })
         .unwrap_or_default();
     Some(Header {
         dot: Span::styled(fields.glyph, dot_style(entry, pulse, Tone::PLAIN)),

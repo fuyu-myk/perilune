@@ -1,26 +1,26 @@
-//! The conversation behind an agent: its Claude Code session, transcript and subagents.
+//! The conversation behind an agent: its harness's session and transcript, and for
+//! Claude Code its subagents.
 
 use std::path::{Path, PathBuf};
 
-use perilune_client::ExternalAgent;
 use perilune_client::claude::{self, Subagent};
+use perilune_client::{ExternalAgent, Harness, Homes, codex, gemini};
 use perilune_proto::{AgentRun, AgentStatus};
 
 /// A subagent whose transcript changed this recently counts as working.
 const BUSY_SECS: u64 = 30;
-/// The only harness whose conversations are read, and resumed by id.
-const CLAUDE: &str = claude::PROGRAM;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Conversation {
+    pub harness: Harness,
     pub id: String,
     pub transcript: PathBuf,
     pub subagents: Vec<Subagent>,
 }
 
 impl Conversation {
-    /// The conversation `id`, reusing what `known` found when it is the same one.
-    fn at(
+    /// Claude Code conversation `id`, reusing what `known` found when it is the same one.
+    fn claude(
         id: String,
         cwd: Option<&str>,
         home: &Path,
@@ -28,6 +28,7 @@ impl Conversation {
     ) -> Option<Self> {
         if let Some(known) = known.filter(|known| known.id == id) {
             return Some(Self {
+                harness: Harness::Claude,
                 subagents: claude::subagents_after(&known.transcript, &known.subagents),
                 id,
                 transcript: known.transcript.clone(),
@@ -35,10 +36,21 @@ impl Conversation {
         }
         let transcript = claude::transcript_of(home, &id, cwd)?;
         Some(Self {
+            harness: Harness::Claude,
             subagents: claude::subagents(&transcript),
             id,
             transcript,
         })
+    }
+
+    /// A conversation in a harness that keeps no subagents of its own.
+    fn without_subagents(harness: Harness, (id, transcript): (String, PathBuf)) -> Self {
+        Self {
+            harness,
+            id,
+            transcript,
+            subagents: Vec::new(),
+        }
     }
 
     pub fn subagent(&self, id: &str) -> Option<&Subagent> {
@@ -105,59 +117,81 @@ pub fn sub_state(agent: &Subagent, now_unix: u64) -> SubState {
     }
 }
 
-/// An agent's conversation, when it is Claude Code; `known` is what was found last time.
+/// An agent's conversation, when its harness's are read; `known` is what was found last
+/// time.
 pub fn of_session(
-    home: Option<&Path>,
+    homes: &Homes,
     status: &AgentStatus,
     known: Option<&Conversation>,
 ) -> Option<Conversation> {
-    if status.program != CLAUDE {
-        return None;
+    let harness = Harness::of(&status.program)?;
+    let home = homes.of(harness)?;
+    if harness == Harness::Claude {
+        let session = claude::session_of(home, status.pid?, 0)?;
+        let cwd = session.cwd.as_deref().or(status.cwd.as_deref());
+        return Conversation::claude(session.id.clone(), cwd, home, known);
     }
-    let home = home?;
-    let session = claude::session_of(home, status.pid?, 0)?;
-    let cwd = session.cwd.as_deref().or(status.cwd.as_deref());
-    Conversation::at(session.id.clone(), cwd, home, known)
+    running(harness, home, status.cwd.as_deref()?, status.started_unix)
 }
 
 pub fn of_elsewhere(
-    home: Option<&Path>,
+    homes: &Homes,
     agent: &ExternalAgent,
     known: Option<&Conversation>,
 ) -> Option<Conversation> {
-    if agent.program != CLAUDE {
-        return None;
+    let harness = Harness::of(&agent.program)?;
+    let home = homes.of(harness)?;
+    let cwd = agent.cwd.as_deref().and_then(Path::to_str);
+    if harness == Harness::Claude {
+        let session = claude::session_of(home, agent.pid, agent.started_unix)?;
+        let cwd = session.cwd.as_deref().or(cwd);
+        return Conversation::claude(session.id.clone(), cwd, home, known);
     }
-    let home = home?;
-    let session = claude::session_of(home, agent.pid, agent.started_unix)?;
-    let cwd = session
-        .cwd
-        .clone()
-        .or_else(|| Some(agent.cwd.as_deref()?.to_str()?.to_owned()));
-    Conversation::at(session.id.clone(), cwd.as_deref(), home, known)
+    running(harness, home, cwd?, agent.started_unix)
 }
 
-/// The conversation an ended Claude Code run was last in, as its host recorded it.
-pub fn of_finished(home: Option<&Path>, run: &AgentRun) -> Option<Conversation> {
-    if run.program != CLAUDE {
-        return None;
+/// The session a Codex or Gemini agent in `cwd` started at `started_unix` is in, found by
+/// folder and time since neither says which process writes it.
+fn running(harness: Harness, home: &Path, cwd: &str, started_unix: u64) -> Option<Conversation> {
+    let found = match harness {
+        Harness::Codex => codex::session_of(home, cwd, started_unix),
+        Harness::Gemini => gemini::session_of(home, cwd, started_unix),
+        Harness::Claude => None,
+    }?;
+    Some(Conversation::without_subagents(harness, found))
+}
+
+/// The conversation an ended run was last in: as its host recorded it for Claude Code,
+/// else by folder and times.
+pub fn of_finished(homes: &Homes, run: &AgentRun) -> Option<Conversation> {
+    let harness = Harness::of(&run.program)?;
+    let home = homes.of(harness)?;
+    let cwd = run.cwd.as_deref()?;
+    let (start, end) = (run.started_unix, run.ended_unix);
+    match harness {
+        Harness::Claude => {
+            if let Some(id) = &run.conversation {
+                return Conversation::claude(id.clone(), Some(cwd), home, None);
+            }
+            // Older hosts leave only the folder and times, which another agent there may
+            // share.
+            let (id, transcript) = claude::ended_in(home, cwd, start, end)?;
+            Some(Conversation {
+                harness,
+                subagents: claude::subagents(&transcript),
+                id,
+                transcript,
+            })
+        }
+        Harness::Codex => codex::ended_in(home, cwd, start, end)
+            .map(|found| Conversation::without_subagents(harness, found)),
+        Harness::Gemini => gemini::ended_in(home, cwd, start, end)
+            .map(|found| Conversation::without_subagents(harness, found)),
     }
-    let home = home?;
-    if let Some(id) = &run.conversation {
-        return Conversation::at(id.clone(), run.cwd.as_deref(), home, None);
-    }
-    // Older hosts leave only the folder and times, which another agent there may share.
-    let (id, transcript) =
-        claude::ended_in(home, run.cwd.as_deref()?, run.started_unix, run.ended_unix)?;
-    Some(Conversation {
-        subagents: claude::subagents(&transcript),
-        id,
-        transcript,
-    })
 }
 
 pub fn resumable(program: &str) -> bool {
-    program == CLAUDE
+    Harness::of(program).is_some()
 }
 
 #[cfg(test)]
@@ -179,14 +213,18 @@ mod tests {
                 .unwrap();
         }
         let found = |conversation: Option<&str>| {
-            let Entry::Finished(run) = fixtures::finished(CLAUDE) else {
+            let Entry::Finished(run) = fixtures::finished(claude::PROGRAM) else {
                 unreachable!("the fixture is a finished run")
             };
             let run = AgentRun {
                 conversation: conversation.map(str::to_owned),
                 ..run
             };
-            of_finished(Some(home.path()), &run).map(|found| found.id)
+            let homes = Homes {
+                claude: Some(home.path().to_owned()),
+                ..Homes::default()
+            };
+            of_finished(&homes, &run).map(|found| found.id)
         };
         assert_eq!(found(Some("mine")).as_deref(), Some("mine"));
         assert_eq!(
@@ -218,6 +256,7 @@ mod tests {
     #[test]
     fn running_and_recent_subagents_are_shown_under_their_parents() {
         let conversation = Conversation {
+            harness: Harness::Claude,
             id: "s".into(),
             transcript: PathBuf::new(),
             subagents: vec![

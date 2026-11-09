@@ -30,7 +30,13 @@ fn each_kind_of_agent_offers_what_can_be_done_to_it() {
     );
     assert_eq!(
         available(Target::Agent(&finished("codex"), Some(&found)), false, NOW),
-        []
+        [Action::Resume],
+        "Codex conversations are read and resumed too"
+    );
+    assert_eq!(
+        available(Target::Agent(&finished("aider"), Some(&found)), false, NOW),
+        [],
+        "a harness whose conversations are not read"
     );
     assert_eq!(
         available(Target::Agent(&finished("claude"), None), false, NOW),
@@ -234,7 +240,30 @@ fn finished_conversations_resume_by_id_in_their_folder() {
         op,
         Op::Resume {
             cwd: "/work/perilune".into(),
-            id: "cb5c-37".into(),
+            command: "claude --resume cb5c-37".into(),
+        }
+    );
+}
+
+#[test]
+fn a_codex_conversation_resumes_with_codex() {
+    let found = Conversation {
+        harness: perilune_client::Harness::Codex,
+        ..conversation(Vec::new())
+    };
+    let Start::Confirm { question, op } = start(
+        Action::Resume,
+        Target::Agent(&finished("codex"), Some(&found)),
+        Some(&found),
+    ) else {
+        panic!("resuming names the conversation first");
+    };
+    assert!(question.contains("Codex session cb5c-37"), "{question}");
+    assert_eq!(
+        op,
+        Op::Resume {
+            cwd: "/work/perilune".into(),
+            command: "codex resume cb5c-37".into(),
         }
     );
 }

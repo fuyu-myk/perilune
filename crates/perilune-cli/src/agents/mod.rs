@@ -23,7 +23,7 @@ use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
-use perilune_client::{Board, ExternalAgent, SessionAgent};
+use perilune_client::{Board, ExternalAgent, Homes, SessionAgent};
 use perilune_config::{AgentsConfig, Config, Paths};
 use perilune_prompt::Head;
 use perilune_proto::{AgentRun, AgentStatus, SessionId, SessionInfo};
@@ -115,9 +115,9 @@ enum Conversations {
 
 fn gather(paths: &Paths, config: &AgentsConfig, conversations: &Conversations) -> Vec<Section> {
     let board = Board::gather(paths, config, now_unix());
-    let home = match conversations {
+    let homes = match conversations {
         Conversations::Skip => None,
-        Conversations::Find(_) => perilune_client::claude::home(),
+        Conversations::Find(_) => Some(Homes::from_env()),
     };
     let known = |key: Key| match conversations {
         Conversations::Find(known) => known.get(&key),
@@ -137,11 +137,9 @@ fn gather(paths: &Paths, config: &AgentsConfig, conversations: &Conversations) -
             .map(|SessionAgent { session, status }| {
                 Entry::Session(InSession {
                     branch: branch(status.cwd.as_deref()),
-                    conversation: conversation::of_session(
-                        home.as_deref(),
-                        &status,
-                        known(Key::Session(session.id)),
-                    ),
+                    conversation: homes.as_ref().and_then(|homes| {
+                        conversation::of_session(homes, &status, known(Key::Session(session.id)))
+                    }),
                     session,
                     status,
                 })
@@ -157,11 +155,9 @@ fn gather(paths: &Paths, config: &AgentsConfig, conversations: &Conversations) -
         .map(|agent| {
             Entry::Elsewhere(Outside {
                 branch: branch(agent.cwd.as_deref().and_then(Path::to_str)),
-                conversation: conversation::of_elsewhere(
-                    home.as_deref(),
-                    &agent,
-                    known(Key::Elsewhere(agent.pid)),
-                ),
+                conversation: homes.as_ref().and_then(|homes| {
+                    conversation::of_elsewhere(homes, &agent, known(Key::Elsewhere(agent.pid)))
+                }),
                 agent,
             })
         })

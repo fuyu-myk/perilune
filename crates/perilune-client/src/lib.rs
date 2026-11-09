@@ -6,6 +6,7 @@ pub mod claude;
 pub mod codex;
 mod discovery;
 pub mod gemini;
+mod harness;
 mod spawn;
 
 use std::io;
@@ -24,6 +25,7 @@ pub use agents::{
     status_of, still_running,
 };
 pub use discovery::{SessionEntry, list_sessions, live_sessions, prune_stale};
+pub use harness::{Harness, Homes};
 pub use spawn::{SpawnOptions, default_shell, sibling_binary, spawn_host};
 
 const QUERY_TIMEOUT: Duration = Duration::from_secs(3);

@@ -58,7 +58,7 @@ pub fn interact(
 ) -> Result<Option<SessionId>> {
     let _modes = Modes::start()?;
     let started = Instant::now();
-    let home = perilune_client::claude::home();
+    let homes = perilune_client::Homes::from_env();
     let mut config = config.clone();
     let mut panel = Panel::new(Vec::new(), now_unix());
     panel.subagent_window = window_secs(&config);
@@ -82,7 +82,7 @@ pub fn interact(
             panel.live = live(paths, &panel);
             refreshed = Instant::now();
         }
-        panel.sync(home.as_deref());
+        panel.sync(&homes);
         let due = followed.as_ref().is_none_or(|(choice, at)| {
             choice.as_ref() != panel.chosen() || at.elapsed() >= FOLLOW_EVERY
         });

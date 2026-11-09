@@ -19,6 +19,9 @@ use crate::chat::{is_plain_id, modified_unix, same_dir, str_of};
 pub const PROGRAM: &str = "codex";
 /// The two clocks are read at different moments and rounded differently.
 const SLACK_SECS: u64 = 2;
+/// How long before an agent was noticed it may have started: hosts look once a second,
+/// and a session can be written while the program starts.
+const START_SLACK_SECS: u64 = 10;
 /// A session's first line carries the whole system prompt, so it can be long.
 const HEAD_BYTES: u64 = 1 << 20;
 
@@ -33,7 +36,12 @@ pub fn home() -> Option<PathBuf> {
 /// The session a Codex process in `cwd`, started at `started_unix`, is in: the one in
 /// that folder written last since then. A new session has no file until its first prompt.
 pub fn session_of(home: &Path, cwd: &str, started_unix: u64) -> Option<(String, PathBuf)> {
-    latest(home, cwd, started_unix.saturating_sub(SLACK_SECS), u64::MAX)
+    latest(
+        home,
+        cwd,
+        started_unix.saturating_sub(START_SLACK_SECS),
+        u64::MAX,
+    )
 }
 
 /// The session last written in `cwd` between `from_unix` and `to_unix`, for an agent that

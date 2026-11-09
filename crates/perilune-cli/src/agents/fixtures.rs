@@ -88,6 +88,7 @@ pub fn subagent(id: &str, background: bool, finished: bool, active_unix: u64) ->
 
 pub fn conversation(subagents: Vec<Subagent>) -> Conversation {
     Conversation {
+        harness: perilune_client::Harness::Claude,
         id: "cb5c-37".into(),
         transcript: PathBuf::from("/nowhere/cb5c-37.jsonl"),
         subagents,

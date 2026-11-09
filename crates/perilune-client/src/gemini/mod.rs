@@ -18,6 +18,9 @@ use crate::chat::{is_plain_id, same_dir, str_of, unix_of};
 pub const PROGRAM: &str = "gemini";
 /// The two clocks are read at different moments and rounded differently.
 const SLACK_SECS: u64 = 2;
+/// How long before an agent was noticed it may have started: hosts look once a second,
+/// and a session can be written while the program starts.
+const START_SLACK_SECS: u64 = 10;
 /// Enough of a chat's start for its first line, and of its end for its last update.
 const HEAD_BYTES: u64 = 64 << 10;
 const TAIL_BYTES: u64 = 64 << 10;
@@ -62,7 +65,12 @@ pub fn project_dir(home: &Path, cwd: &str) -> Option<PathBuf> {
 /// The chat a Gemini CLI process in `cwd`, started at `started_unix`, is in: the one
 /// updated last since then.
 pub fn session_of(home: &Path, cwd: &str, started_unix: u64) -> Option<(String, PathBuf)> {
-    latest(home, cwd, started_unix.saturating_sub(SLACK_SECS), u64::MAX)
+    latest(
+        home,
+        cwd,
+        started_unix.saturating_sub(START_SLACK_SECS),
+        u64::MAX,
+    )
 }
 
 /// The chat last updated in `cwd` between `from_unix` and `to_unix`, for an agent that

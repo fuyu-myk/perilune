@@ -100,10 +100,10 @@ pub enum Op {
         check: Check,
         done: String,
     },
-    /// A conversation resumed in a new session.
+    /// A conversation resumed in a new session in `cwd`, by typing `command` there.
     Resume {
         cwd: String,
-        id: String,
+        command: String,
     },
     Open,
 }
@@ -260,17 +260,19 @@ pub fn start(action: Action, target: Target, conversation: Option<&Conversation>
             }
         }
         (Action::Resume, Target::Agent(Entry::Finished(run), _)) => {
-            match (run.cwd.clone(), conversation) {
-                (Some(cwd), Some(conversation)) => Start::Confirm {
+            let command = conversation.and_then(|conversation| {
+                let command = conversation.harness.resume_command(&conversation.id)?;
+                Some((conversation, command))
+            });
+            match (run.cwd.clone(), command) {
+                (Some(cwd), Some((conversation, command))) => Start::Confirm {
                     question: format!(
-                        "Resume the conversation shown, Claude session {}, in a new session in {}?",
+                        "Resume the conversation shown, {} session {}, in a new session in {}?",
+                        conversation.harness.name(),
                         conversation.id,
                         crate::pick::display_path(std::path::Path::new(&cwd))
                     ),
-                    op: Op::Resume {
-                        cwd,
-                        id: conversation.id.clone(),
-                    },
+                    op: Op::Resume { cwd, command },
                 },
                 _ => Start::Unavailable("Its conversation was not found.".into()),
             }
@@ -422,7 +424,7 @@ pub fn run(paths: &Paths, op: &Op) -> Outcome {
                 Err(err) => Outcome::Note(format!("Could not stop it: {err}")),
             }
         }
-        Op::Resume { cwd, id } => match resume(paths, cwd, id) {
+        Op::Resume { cwd, command } => match resume(paths, cwd, command) {
             Ok(session) => Outcome::Show(session),
             Err(err) => Outcome::Note(format!("Could not resume it: {err:#}")),
         },
@@ -466,17 +468,16 @@ fn signal(pid: i32, group: bool) -> rustix::io::Result<()> {
     }
 }
 
-/// A new session in `cwd` whose shell is given `claude --resume <id>`, so the session
-/// stays once the agent exits. Ids are plain letters, digits and dashes, so need no quoting.
-fn resume(paths: &Paths, cwd: &str, id: &str) -> anyhow::Result<SessionId> {
+/// A new session in `cwd` whose shell is given the harness's resume command, so the
+/// session stays once the agent exits. The command holds only a plain id, so needs no
+/// quoting.
+fn resume(paths: &Paths, cwd: &str, command: &str) -> anyhow::Result<SessionId> {
     anyhow::ensure!(
-        id.bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_'),
-        "the conversation id is not plain"
+        !command.contains(['\r', '\n']),
+        "the resume command is not one line"
     );
     let session = crate::sessions::spawn_shell(paths, Some(cwd.into()))?;
-    Connection::open(paths, session)?
-        .type_bytes(None, format!("claude --resume {id}\r").as_bytes())?;
+    Connection::open(paths, session)?.type_bytes(None, format!("{command}\r").as_bytes())?;
     Ok(session)
 }
 

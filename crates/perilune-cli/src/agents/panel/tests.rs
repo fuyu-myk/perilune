@@ -367,7 +367,7 @@ fn subagents_are_rows_of_their_own_that_point_at_them() {
         panel.actions(),
         [Action::Stop, Action::Message, Action::Open]
     );
-    panel.sync(None);
+    panel.sync(&perilune_client::Homes::default());
     assert_eq!(
         panel.tabs(),
         [Tab::Chat],

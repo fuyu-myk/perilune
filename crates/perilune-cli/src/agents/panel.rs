@@ -2,12 +2,13 @@
 //! and the sessions so it can be tested.
 
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use crossterm::event::{
     Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
+use perilune_client::Homes;
 use perilune_client::chat::Format;
 use perilune_client::claude::Subagent;
 use perilune_config::AgentsConfig;
@@ -239,10 +240,10 @@ impl Panel {
 
     /// Points the detail pane at the selection, finding a finished run's conversation the
     /// first time it is chosen.
-    pub fn sync(&mut self, home: Option<&Path>) {
+    pub fn sync(&mut self, homes: &Homes) {
         let unknown = match self.entry() {
             Some(entry @ Entry::Finished(run)) if !self.ended.contains_key(&entry.key()) => {
-                Some((entry.key(), conversation::of_finished(home, run)))
+                Some((entry.key(), conversation::of_finished(homes, run)))
             }
             _ => None,
         };
@@ -266,7 +267,7 @@ impl Panel {
         let conversation = self.conversation_of(self.entry_at(pick.entry)?)?;
         Some((
             conversation.transcript.clone(),
-            Format::Claude { sidechain: false },
+            conversation.harness.format(),
         ))
     }
 
