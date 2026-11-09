@@ -2,15 +2,15 @@
 //! Windows executable also gets the app icon.
 
 use std::fmt::Write as _;
-use std::path::Path;
-
-const WINDOWS_ICON: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../../assets/icons/windows/perilune.ico"
-);
+use std::path::{Path, PathBuf};
 
 fn main() {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/icons");
+    // Read as the script runs, not as it is compiled: Cargo reuses a build script compiled
+    // in another checkout that shares this target folder, which may be gone by now.
+    let crate_dir = PathBuf::from(
+        std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR"),
+    );
+    let dir = crate_dir.join("assets/icons");
     println!("cargo:rerun-if-changed={}", dir.display());
     let mut names: Vec<String> = std::fs::read_dir(&dir)
         .expect("assets/icons exists")
@@ -36,9 +36,10 @@ fn main() {
     std::fs::write(out, table).expect("writing the icon table");
 
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
-        println!("cargo:rerun-if-changed={WINDOWS_ICON}");
+        let icon = crate_dir.join("../../assets/icons/windows/perilune.ico");
+        println!("cargo:rerun-if-changed={}", icon.display());
         let mut resource = winresource::WindowsResource::new();
-        resource.set_icon(WINDOWS_ICON);
+        resource.set_icon(icon.to_str().expect("the checkout's path is UTF-8"));
         resource.compile().expect("embedding the Windows icon");
     }
 }
