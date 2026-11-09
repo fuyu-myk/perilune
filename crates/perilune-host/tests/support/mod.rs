@@ -142,15 +142,20 @@ impl VirtualTerminal {
     }
 
     pub fn wait_for(&mut self, needle: &str) -> String {
+        self.wait_until(&format!("{needle:?}"), |text| text.contains(needle))
+    }
+
+    /// Waits for the screen to pass `done`, which `what` names should it never.
+    pub fn wait_until(&mut self, what: &str, done: impl Fn(&str) -> bool) -> String {
         let deadline = Instant::now() + WAIT;
         loop {
             let text = self.text();
-            if text.contains(needle) {
+            if done(&text) {
                 return text;
             }
             assert!(
                 Instant::now() < deadline,
-                "never saw {needle:?}; screen:\n{text}"
+                "never saw {what}; screen:\n{text}"
             );
             self.pump(Duration::from_millis(50));
         }

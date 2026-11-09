@@ -146,13 +146,11 @@ fn a_shell_carries_on_as_plain_zsh_while_peri_is_gone() {
     std::fs::copy(host.with_file_name("peri"), bin.join("peri")).unwrap();
     terminal.type_line("echo back-$(echo again)");
     terminal.wait_for("back-again\n");
-    terminal.settle(Duration::from_millis(500));
-    let screen = terminal.text();
-    let last = screen.lines().rfind(|line| !line.trim().is_empty());
-    assert!(
-        last.is_some_and(|line| line.starts_with('❯')),
-        "Perilune's prompt is back once peri is:\n{screen}"
-    );
+    // The first prompt from the restored peri can take a while on a busy machine.
+    terminal.wait_until("Perilune's prompt back once peri is", |screen| {
+        let last = screen.lines().rfind(|line| !line.trim().is_empty());
+        last.is_some_and(|line| line.starts_with('❯'))
+    });
     terminal.type_line("exit");
 }
 
