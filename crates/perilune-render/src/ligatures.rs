@@ -16,16 +16,20 @@ pub(crate) enum Draw {
 }
 
 /// Runs of at least two cells that may join: side by side on one row, in one style, one
-/// character each and drawn from the font. The cell under the cursor stays apart, so a
-/// ligature splits where the cursor sits.
+/// character each and drawn from the font. The cells under and beside the cursor stay
+/// apart, so a ligature splits where the cursor sits: a font picks a ligature's glyphs by
+/// their neighbours, and Fira Code still changes the `-` of `->` when only `>` is left out.
 pub(crate) fn words(cells: &[FrameCell], cursor: Option<(u16, u16)>) -> Vec<Range<usize>> {
+    let near_cursor = |cell: &FrameCell| {
+        cursor.is_some_and(|(row, column)| row == cell.row && cell.column.abs_diff(column) <= 1)
+    };
     let joinable = |cell: &FrameCell| {
         !cell.style.wide
             && cell.combining.is_none()
             && cell.ch != ' '
             && !builtin::covers(cell.ch)
             && !right_to_left(cell.ch)
-            && cursor != Some((cell.row, cell.column))
+            && !near_cursor(cell)
     };
     let follows = |before: &FrameCell, cell: &FrameCell| {
         before.row == cell.row
@@ -136,9 +140,10 @@ mod tests {
     }
 
     #[test]
-    fn the_cell_under_the_cursor_stays_apart() {
+    fn the_cells_at_and_beside_the_cursor_stay_apart() {
         let cells = line(0, "a->b!=", PLAIN);
-        assert_eq!(words(&cells, Some((0, 2))), vec![0..2, 3..6]);
+        assert_eq!(words(&cells, Some((0, 2))), vec![4..6]);
+        assert_eq!(words(&cells, Some((0, 5))), vec![0..4], "at the end");
         assert_eq!(words(&cells, Some((1, 2))), vec![0..6], "another row");
     }
 
