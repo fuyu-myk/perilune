@@ -69,6 +69,7 @@ Sessions run from a copy of `perilune-host` and `peri` in Perilune's data folder
 | Cmd-W, Cmd-Shift-W | Close pane, close tab (both detach) |
 | Cmd-Option-Arrows | Move between panes |
 | Cmd-Shift-Enter | Zoom the focused pane |
+| Cmd-Shift-I | Broadcast input to every pane of the tab |
 | Cmd-Ctrl-Arrows | Resize the focused split |
 | Cmd-Shift-T, Cmd-Shift-N | Move the pane to its own tab or window |
 | Cmd-Shift-P | Command palette: actions, tabs, sessions and directories |
@@ -82,6 +83,8 @@ Sessions run from a copy of `perilune-host` and `peri` in Perilune's data folder
 | Cmd-, | Settings |
 
 While a full-screen program such as vim, htop or `peri log`, or an AI agent such as Claude Code, shows in the active tab, the files and agents sidebars step aside so it gets the whole width, and they come back when it quits. Opened in a split, `peri agents` and `peri log` also take the whole tab, and the split comes back when they quit.
+
+Broadcast Input sends keys, pastes and dropped paths from one pane to every pane of its tab, each marked with an orange border and a Broadcasting badge, until it is turned off again.
 
 Every shortcut can be changed under `[keys.app]`; `peri config keys` lists them all and where each came from. On macOS the menu bar offers every action with its current shortcut. Drag a tab onto a pane of the tab in front to split that pane and move the tab there.
 
