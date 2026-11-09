@@ -1,7 +1,8 @@
 //! Everything drawn around the terminal grids.
 
 use iced::widget::{
-    Column, Row, Space, button, center, column, container, pane_grid, row, scrollable, stack, text,
+    Column, Row, Space, Stack, button, center, column, container, pane_grid, row, scrollable,
+    stack, text,
 };
 use iced::{Background, Border, Color, Element, Fill, Length, Theme as IcedTheme, window};
 use perilune_config::{AppAction, TabBarPosition, Theme};
@@ -19,6 +20,8 @@ pub const TAB_BAR_HEIGHT: f32 = 32.0;
 const TAB_WIDTH: f32 = 190.0;
 const PREVIEW_LINES: usize = 8;
 const LINK_PREVIEW_CHARS: usize = 160;
+/// The theme's ANSI yellow, which marks the panes of a broadcasting tab.
+const BROADCAST_COLOR: usize = 3;
 
 pub fn iced_theme(theme: &Theme) -> IcedTheme {
     let p = &theme.palette;
@@ -44,17 +47,21 @@ pub fn window_view(app: &App, window: window::Id) -> Element<'_, Message> {
         Some(tab) => {
             let multiple = tab.grid.len() > 1;
             let focus = tab.focus;
+            let broadcast = tab.broadcast;
+            let broadcast_color = to_iced(app.palette.indexed[BROADCAST_COLOR]);
             let grid = pane_grid(&tab.grid, |handle, pane, _| {
                 // While the files sidebar has the keyboard, no pane looks as if it does.
                 let sidebar = state.files.as_ref().is_some_and(|files| files.focused);
                 let focused =
                     handle == focus && state.focused && state.floating.is_none() && !sidebar;
-                pane_grid::Content::new(pane_body(app, state, *pane, focused)).style(
+                pane_grid::Content::new(pane_body(app, state, *pane, focused, broadcast)).style(
                     move |theme: &IcedTheme| {
                         let palette = theme.extended_palette();
                         container::Style {
                             border: Border {
-                                color: if focused && multiple {
+                                color: if broadcast {
+                                    broadcast_color
+                                } else if focused && multiple {
                                     palette.primary.base.color
                                 } else {
                                     Color::TRANSPARENT
@@ -175,7 +182,7 @@ fn floating<'a>(
     let height = (state.size.height * 0.8).max(200.0);
     let border = to_iced(mix(app.palette.background, app.palette.foreground, 0.25));
     let background = to_iced(app.palette.background);
-    let card = container(pane_body(app, state, pane, state.focused))
+    let card = container(pane_body(app, state, pane, state.focused, false))
         .width(Length::Fixed(width))
         .height(Length::Fixed(height))
         .padding(2)
@@ -211,6 +218,7 @@ fn pane_body<'a>(
     window: &WindowState,
     id: PaneId,
     focused: bool,
+    broadcast: bool,
 ) -> Element<'a, Message> {
     let Some(pane) = app.panes.get(&id) else {
         return Space::new().into();
@@ -256,11 +264,36 @@ fn pane_body<'a>(
         .as_ref()
         .filter(|(pane, _)| *pane == id)
         .map(|(_, uri)| link_preview(app, uri));
-    match (banner, link) {
-        (Some(message), _) => stack![view, pane_banner(app, message)].into(),
-        (None, Some(link)) => stack![view, link].into(),
+    let over = match (banner, link) {
+        (Some(message), _) => Some(pane_banner(app, message)),
+        (None, link) => link,
+    };
+    let badge = broadcast.then(|| broadcast_badge(app));
+    match (over, badge) {
         (None, None) => view.into(),
+        (over, badge) => {
+            Stack::with_children([Some(view.into()), over, badge].into_iter().flatten()).into()
+        }
     }
+}
+
+/// "Broadcasting" in the top right corner of each pane of a broadcasting tab.
+fn broadcast_badge<'a>(app: &App) -> Element<'a, Message> {
+    let fill = to_iced(app.palette.indexed[BROADCAST_COLOR]);
+    let ink = to_iced(app.palette.background);
+    let badge = container(text("Broadcasting").size(11))
+        .padding([2, 8])
+        .style(move |_| container::Style {
+            background: Some(Background::Color(fill)),
+            text_color: Some(ink),
+            border: Border::default().rounded(6),
+            ..container::Style::default()
+        });
+    container(badge)
+        .padding(6)
+        .width(Fill)
+        .align_right(Fill)
+        .into()
 }
 
 /// Where a link really points, shown before it is opened.
