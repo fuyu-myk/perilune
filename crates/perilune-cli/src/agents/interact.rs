@@ -19,7 +19,8 @@ use super::actions::{self, Op, Outcome, Start};
 use super::detail::Tab;
 use super::panel::{Choice, Command, Mode, Panel};
 use super::view::{self, Hits, Preview};
-use super::{Conversations, Entry, gather, in_perilune, now_unix, preview};
+use super::{Conversations, Entry, gather, now_unix, preview};
+use crate::announce::in_perilune;
 use crate::sessions::current_session;
 
 const REFRESH: Duration = Duration::from_secs(1);

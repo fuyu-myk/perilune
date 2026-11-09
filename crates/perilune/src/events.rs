@@ -56,6 +56,10 @@ pub enum AppEvent {
     },
     /// `peri agents` opened in a pane.
     AgentsPanel(PaneId),
+    /// `peri log` opened in a pane.
+    LogPanel(PaneId),
+    /// A `peri` panel in a pane closed.
+    PanelClosed(PaneId),
     /// A pane switched to or from the alternate screen full-screen programs use.
     Tui(PaneId),
     ConfigChanged(Result<Box<Config>, String>),
@@ -83,6 +87,8 @@ impl fmt::Debug for AppEvent {
             Self::Disconnected(pane) => write!(f, "Disconnected({pane})"),
             Self::OpenSession { pane, session } => write!(f, "OpenSession({pane}, {session})"),
             Self::AgentsPanel(pane) => write!(f, "AgentsPanel({pane})"),
+            Self::LogPanel(pane) => write!(f, "LogPanel({pane})"),
+            Self::PanelClosed(pane) => write!(f, "PanelClosed({pane})"),
             Self::Tui(pane) => write!(f, "Tui({pane})"),
             Self::ConfigChanged(result) => write!(f, "ConfigChanged(ok: {})", result.is_ok()),
             Self::FilesChanged(paths) => write!(f, "FilesChanged({})", paths.len()),

@@ -81,28 +81,15 @@ pub fn run(paths: &Paths, list: bool) -> Result<ExitCode> {
         print_list(paths, &config)?;
         return Ok(ExitCode::SUCCESS);
     }
-    announce();
+    // The agents sidebar, which shows the same, closes, and a split pane gets the tab.
+    let open = crate::announce::opened("agents");
     let mut terminal = ratatui::init();
     let outcome = interact::interact(&mut terminal, paths, &config);
     ratatui::restore();
+    drop(open);
     match outcome? {
         None => Ok(ExitCode::SUCCESS),
         Some(id) => crate::attach::attach_id(paths, id, false),
-    }
-}
-
-fn in_perilune() -> bool {
-    std::env::var("TERM_PROGRAM").is_ok_and(|program| program == "Perilune")
-}
-
-/// Tells Perilune the panel is up, so its agents sidebar, which shows the same, closes.
-fn announce() {
-    if !in_perilune() {
-        return;
-    }
-    let mut out = io::stdout();
-    if let Err(err) = write!(out, "\x1b]5379;agents\x1b\\").and_then(|()| out.flush()) {
-        eprintln!("peri: could not tell Perilune the agents panel opened: {err}");
     }
 }
 

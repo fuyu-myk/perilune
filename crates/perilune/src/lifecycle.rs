@@ -167,10 +167,19 @@ impl App {
             AppEvent::ClipboardWrite { pane, text } => return self.on_clipboard_write(pane, text),
             AppEvent::Bell(pane) => return self.attention_for(pane),
             AppEvent::OpenSession { pane, session } => return self.open_session(pane, session),
-            AppEvent::AgentsPanel(pane) => self.hide_agents_sidebar(pane),
+            AppEvent::AgentsPanel(pane) => {
+                self.hide_agents_sidebar(pane);
+                self.panel_opened(pane);
+            }
+            AppEvent::LogPanel(pane) => self.panel_opened(pane),
+            AppEvent::PanelClosed(pane) => self.panel_closed(pane),
             // Every update looks for full-screen programs coming and going.
             AppEvent::Tui(_) => {}
-            AppEvent::CommandFinished { pane, record } => self.maybe_notify(pane, &record),
+            AppEvent::CommandFinished { pane, record } => {
+                // Also covers a panel that ended without saying so, as when killed.
+                self.panel_closed(pane);
+                self.maybe_notify(pane, &record);
+            }
             AppEvent::Exited { pane, .. } => return self.close_pane(pane, Closing::Detach),
             AppEvent::AttachedElsewhere(pane) => {
                 if let Some(pane) = self.panes.get_mut(&pane) {

@@ -1,13 +1,13 @@
 //! Full-screen programs and AI agents get the whole window: the sidebars step aside when
 //! one comes up in the active tab and return when it quits. A sidebar opened while one
-//! runs stays.
+//! runs stays. `peri agents` and `peri log` also take the whole tab from a split.
 
 use iced::Task;
 
 use crate::app::{App, Message};
 use crate::files::FilesPanel;
-use crate::pane::Pane;
-use crate::workspace::WindowState;
+use crate::pane::{Pane, PaneId};
+use crate::workspace::{Tab, WindowState};
 
 /// Whether a full-screen program shows in a window, and the sidebars it put away.
 #[derive(Default)]
@@ -71,6 +71,27 @@ impl App {
         } else {
             Task::none()
         }
+    }
+
+    /// A `peri` panel opened in a pane, which zooms if it shares its tab.
+    pub fn panel_opened(&mut self, pane: PaneId) {
+        if let Some(tab) = self.tab_with(pane) {
+            tab.zoom_for_panel(pane);
+        }
+    }
+
+    /// The panel in a pane closed, so the split it zoomed out of comes back.
+    pub fn panel_closed(&mut self, pane: PaneId) {
+        if let Some(tab) = self.tab_with(pane) {
+            tab.unzoom_after_panel(pane);
+        }
+    }
+
+    fn tab_with(&mut self, pane: PaneId) -> Option<&mut Tab> {
+        self.windows
+            .values_mut()
+            .flat_map(|state| state.tabs.iter_mut())
+            .find(|tab| tab.handle_of(pane).is_some())
     }
 }
 

@@ -1,6 +1,7 @@
 //! `peri`: reach Perilune sessions from any terminal, and the helpers the shell plugin calls.
 
 mod agents;
+mod announce;
 mod attach;
 mod check;
 mod config_cmd;

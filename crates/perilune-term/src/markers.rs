@@ -30,6 +30,10 @@ pub enum Marker {
     OpenSession(String),
     /// `peri agents` has opened, so the agents sidebar beside it can make room.
     AgentsPanel,
+    /// `peri log` has opened.
+    LogPanel,
+    /// A `peri` panel has closed.
+    PanelClosed,
 }
 
 /// Session ids are eight characters of a-z and 2-7.
@@ -136,8 +140,11 @@ fn parse_osc(payload: &[u8]) -> Option<Marker> {
     if let Some(note) = notification(text) {
         return Some(note);
     }
-    if text == "5379;agents" {
-        return Some(Marker::AgentsPanel);
+    match text {
+        "5379;agents" => return Some(Marker::AgentsPanel),
+        "5379;log" => return Some(Marker::LogPanel),
+        "5379;closed" => return Some(Marker::PanelClosed),
+        _ => {}
     }
     if let Some(id) = text.strip_prefix("5379;open;") {
         return is_session_id(id).then(|| Marker::OpenSession(id.to_owned()));
@@ -264,6 +271,13 @@ mod tests {
     fn the_agents_panel_announces_itself() {
         assert_eq!(scan_all(b"\x1b]5379;agents\x1b\\"), [Marker::AgentsPanel]);
         assert!(scan_all(b"\x1b]5379;agents;extra\x07").is_empty());
+    }
+
+    #[test]
+    fn the_log_panel_announces_itself_and_panels_say_when_they_close() {
+        assert_eq!(scan_all(b"\x1b]5379;log\x1b\\"), [Marker::LogPanel]);
+        assert_eq!(scan_all(b"\x1b]5379;closed\x1b\\"), [Marker::PanelClosed]);
+        assert!(scan_all(b"\x1b]5379;log;extra\x07").is_empty());
     }
 
     #[test]

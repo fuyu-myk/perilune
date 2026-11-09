@@ -398,7 +398,7 @@ impl Reader {
     fn feed(&self, bytes: &[u8]) {
         let mut cwd = None;
         let mut opens = Vec::new();
-        let mut agents_panel = false;
+        let mut panels = Vec::new();
         let mut screen = self
             .screen
             .lock()
@@ -419,7 +419,9 @@ impl Reader {
             Some(Marker::CommandEnd { .. }) => self.running.store(false, Ordering::Release),
             Some(Marker::InputStart) => marks.input_started(term),
             Some(Marker::OpenSession(id)) => opens.extend(id.parse::<SessionId>().ok()),
-            Some(Marker::AgentsPanel) => agents_panel = true,
+            Some(Marker::AgentsPanel) => panels.push(AppEvent::AgentsPanel(self.id)),
+            Some(Marker::LogPanel) => panels.push(AppEvent::LogPanel(self.id)),
+            Some(Marker::PanelClosed) => panels.push(AppEvent::PanelClosed(self.id)),
             _ => {}
         });
         drop(marks);
@@ -427,8 +429,8 @@ impl Reader {
         if self.tui.swap(alternate, Ordering::AcqRel) != alternate {
             events::send(AppEvent::Tui(self.id));
         }
-        if agents_panel {
-            events::send(AppEvent::AgentsPanel(self.id));
+        for panel in panels {
+            events::send(panel);
         }
         for session in opens {
             events::send(AppEvent::OpenSession {

@@ -45,9 +45,11 @@ pub fn run(path: Option<PathBuf>, print: bool, count: usize) -> Result<ExitCode>
     );
     let mut log = state::Log::new(Git::new(&root), name);
     log.read_more()?;
+    let open = crate::announce::opened("log");
     let mut terminal = ratatui::init();
     let outcome = interact::interact(&mut terminal, &mut log, &root);
     ratatui::restore();
+    drop(open);
     outcome?;
     Ok(ExitCode::SUCCESS)
 }

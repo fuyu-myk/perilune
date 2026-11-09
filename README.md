@@ -59,7 +59,7 @@ Sessions run from a copy of `perilune-host` and `peri` in Perilune's data folder
 | Cmd-Shift-C | Copy the last command's output |
 | Cmd-, | Settings |
 
-While a full-screen program such as vim, htop or `peri log`, or an AI agent such as Claude Code, shows in the active tab, the files and agents sidebars step aside so it gets the whole width, and they come back when it quits.
+While a full-screen program such as vim, htop or `peri log`, or an AI agent such as Claude Code, shows in the active tab, the files and agents sidebars step aside so it gets the whole width, and they come back when it quits. Opened in a split, `peri agents` and `peri log` also take the whole tab, and the split comes back when they quit.
 
 Every shortcut can be changed under `[keys.app]`; `peri config keys` lists them all and where each came from. On macOS the menu bar offers every action with its current shortcut. Drag a tab onto a pane of the tab in front to split that pane and move the tab there.
 
