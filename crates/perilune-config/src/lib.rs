@@ -23,7 +23,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 pub use color::{AnsiColor, ColorRef, InvalidColor, InvalidStyle, Rgb, Style};
-pub use install::{binaries_root, hold_lease, install_binaries, prune_binaries};
+pub use install::{binaries_root, command_dir, hold_lease, install_binaries, prune_binaries};
 pub use keys::{
     AppAction, Chord, InvalidChord, KeysConfig, Modifiers, ShellAction, default_app_bindings,
     default_shell_bindings,

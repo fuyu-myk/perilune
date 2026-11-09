@@ -14,6 +14,8 @@ use crate::Paths;
 const LEASE: &str = ".lease";
 const BINARIES: [&str; 2] = ["perilune-host", "peri"];
 const STAGING: &str = ".staging-";
+/// Inside a copy, the folder holding only what sessions run as commands.
+const COMMANDS: &str = "path";
 /// A staging folder this old was left by an install that never finished.
 const STALE_STAGING: Duration = Duration::from_secs(60 * 60);
 
@@ -63,6 +65,29 @@ fn stage(staging: &Path, source: &Path) -> io::Result<()> {
         .mode(0o600)
         .open(staging.join(LEASE))?;
     Ok(())
+}
+
+/// The folder sessions put on `PATH` so `peri` runs as a command: `path/` in a copy,
+/// holding only a link to the copy's `peri`, made the first time it is asked for. `None`
+/// for a folder that is not a copy, such as a build folder.
+pub fn command_dir(copy: &Path) -> io::Result<Option<PathBuf>> {
+    if !copy.join(LEASE).is_file() {
+        return Ok(None);
+    }
+    let dir = copy.join(COMMANDS);
+    let link = dir.join("peri");
+    if fs::symlink_metadata(&link).is_ok() {
+        return Ok(Some(dir));
+    }
+    // Two hosts starting at once may both get here; whichever is second finds it made.
+    match fs::DirBuilder::new().mode(0o700).create(&dir) {
+        Err(err) if err.kind() != io::ErrorKind::AlreadyExists => return Err(err),
+        _ => {}
+    }
+    match std::os::unix::fs::symlink("../peri", &link) {
+        Err(err) if err.kind() != io::ErrorKind::AlreadyExists => Err(err),
+        _ => Ok(Some(dir)),
+    }
 }
 
 /// Keeps `dir` from being removed for as long as the returned file is open. `None` when
@@ -242,6 +267,37 @@ mod tests {
             fs::read_dir(data.path()).unwrap().count(),
             0,
             "no staging left"
+        );
+    }
+
+    #[test]
+    fn a_copy_offers_a_folder_holding_only_peri() {
+        let build = tempfile::tempdir().expect("a build dir");
+        let data = tempfile::tempdir().expect("a data dir");
+        source(build.path());
+        let copy = install_binaries(&data.path().join("bin"), build.path()).expect("a copy");
+        let dir = command_dir(&copy)
+            .expect("readable")
+            .expect("a copy has one");
+        assert_eq!(dir, copy.join("path"));
+        let names: Vec<_> = fs::read_dir(&dir)
+            .expect("listed")
+            .map(|entry| entry.expect("an entry").file_name())
+            .collect();
+        assert_eq!(names, ["peri"]);
+        let target = fs::canonicalize(dir.join("peri")).expect("a link that resolves");
+        assert_eq!(
+            target,
+            fs::canonicalize(copy.join("peri")).expect("the copy's peri")
+        );
+        assert_eq!(
+            command_dir(&copy).expect("again").as_deref(),
+            Some(dir.as_path())
+        );
+        assert_eq!(
+            command_dir(build.path()).expect("readable"),
+            None,
+            "a build folder"
         );
     }
 }

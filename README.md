@@ -25,7 +25,7 @@ A native terminal for macOS and Linux whose panes are persistent sessions. Close
 
 Download the latest build from the [releases page](https://github.com/fuyu-myk/perilune/releases); `SHA256SUMS` there lists each file's checksum. Fish 4.1 or newer is the default shell and zsh is supported too; any other shell works without the prompt and safety features.
 
-- **macOS 13 or newer**, Apple silicon or Intel: unzip `Perilune-<version>-macos-universal.zip` and move `Perilune.app` to Applications. The app is signed ad hoc, not notarized, so macOS refuses its first launch. Click Open Anyway under System Settings, Privacy & Security, or run `xattr -dr com.apple.quarantine /Applications/Perilune.app`. `peri` is inside the app at `Perilune.app/Contents/MacOS/peri`.
+- **macOS 13 or newer**, Apple silicon or Intel: unzip `Perilune-<version>-macos-universal.zip` and move `Perilune.app` to Applications. The app is signed ad hoc, not notarized, so macOS refuses its first launch. Click Open Anyway under System Settings, Privacy & Security, or run `xattr -dr com.apple.quarantine /Applications/Perilune.app`. Inside Perilune, `peri` is already a command. To run it from other terminals too, link it onto your PATH: `ln -s /Applications/Perilune.app/Contents/MacOS/peri ~/.local/bin/peri`.
 - **Linux on x86_64** with glibc 2.39 or newer (Ubuntu 24.04, Fedora 40, Debian 13 and later): unpack `perilune-<version>-linux-x86_64.tar.gz` and keep `perilune`, `peri` and `perilune-host` together in a directory on your PATH. Copy the archive's `share` folder into `~/.local/share` to start Perilune from your desktop's app list.
 
 ## Build
@@ -56,7 +56,7 @@ ln -sf "$PWD/target/release/peri" ~/.local/bin/peri
 | `peri list` | Running sessions, their state, directory and current job |
 | `peri rename TARGET NAME`, `peri kill TARGET`, `peri prune` | Manage sessions and clean up after crashes |
 
-Tab completion for `peri` loads automatically inside Perilune; elsewhere, add `peri completions zsh` (or `fish`, `bash`) to your shell's completions. Inside `peri attach`, Ctrl-\ detaches. Reattaching from a new SSH connection refreshes `SSH_AUTH_SOCK`, `DISPLAY` and similar variables in the running shell.
+Inside Perilune, `peri` is on PATH in every session, the copy that matches the app, and its tab completion loads automatically; elsewhere, add `peri completions zsh` (or `fish`, `bash`) to your shell's completions. Inside `peri attach`, Ctrl-\ detaches. Reattaching from a new SSH connection refreshes `SSH_AUTH_SOCK`, `DISPLAY` and similar variables in the running shell.
 
 Sessions run from a copy of `perilune-host` and `peri` in Perilune's data folder, so rebuilding, updating or deleting the app leaves running shells and new tabs working. Copies nothing runs from any more are removed when the app starts.
 

@@ -1,9 +1,9 @@
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use perilune_config::{Paths, ensure_private_dir, integration};
+use perilune_config::{Paths, command_dir, ensure_private_dir, integration};
 use perilune_pty::ShellCommand;
 
 use crate::HostConfig;
@@ -51,6 +51,9 @@ pub fn shell_command(config: &HostConfig) -> Result<ShellCommand> {
         .env("PERILUNE_SOCKET", config.paths.socket_path(id))
         .env("PERILUNE_ENV_FILE", config.paths.env_path(id));
     if let Some(peri) = sibling_binary("peri") {
+        if let Some(path) = peri_on_path(&peri) {
+            command = command.env("PATH", path);
+        }
         command = command.env("PERILUNE_BIN", peri);
     }
     if is_shell(program, "fish") {
@@ -59,6 +62,25 @@ pub fn shell_command(config: &HostConfig) -> Result<ShellCommand> {
         command = with_zsh_integration(command, &config.paths)?;
     }
     Ok(command)
+}
+
+/// `PATH` with the folder that holds only this host's `peri` first, so `peri` runs as a
+/// command and matches the host. Hosts run from a build folder add nothing.
+fn peri_on_path(peri: &Path) -> Option<OsString> {
+    let copy = peri.parent()?;
+    let dir = command_dir(copy)
+        .inspect_err(|err| eprintln!("perilune-host: peri is not on PATH in this session: {err}"))
+        .ok()??;
+    path_with(&dir, std::env::var_os("PATH").as_deref())
+}
+
+/// `current` with `dir` at its front, and nowhere else.
+fn path_with(dir: &Path, current: Option<&OsStr>) -> Option<OsString> {
+    let rest = current
+        .map(|path| std::env::split_paths(path).collect::<Vec<_>>())
+        .unwrap_or_default();
+    let others = rest.into_iter().filter(|entry| entry != dir);
+    std::env::join_paths(std::iter::once(dir.to_owned()).chain(others)).ok()
 }
 
 fn is_stripped(key: &OsStr) -> bool {
@@ -137,6 +159,24 @@ mod tests {
         assert!(is_stripped(OsStr::new("PERILUNE_SESSION")));
         assert!(!is_stripped(OsStr::new("PATH")));
         assert!(!is_stripped(OsStr::new("PERILUNE_CONFIG")));
+    }
+
+    #[test]
+    fn peri_comes_first_on_path_once() {
+        let dir = Path::new("/data/bin/abc/path");
+        assert_eq!(
+            path_with(dir, Some(OsStr::new("/usr/bin:/bin"))),
+            Some(OsString::from("/data/bin/abc/path:/usr/bin:/bin"))
+        );
+        assert_eq!(
+            path_with(dir, Some(OsStr::new("/usr/bin:/data/bin/abc/path"))),
+            Some(OsString::from("/data/bin/abc/path:/usr/bin")),
+            "already there, it moves to the front"
+        );
+        assert_eq!(
+            path_with(dir, None),
+            Some(OsString::from("/data/bin/abc/path"))
+        );
     }
 
     #[test]
