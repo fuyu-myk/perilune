@@ -184,3 +184,32 @@ fn old_items_are_dropped_past_the_limit_and_results_still_land() {
             .all(|item| matches!(item, Item::Prompt(_)))
     );
 }
+
+#[test]
+fn a_gemini_chat_is_followed_through_edits_to_earlier_messages() {
+    let prompt = r#"{"id":"u1","type":"user","content":[{"text":"Count the files"}]}"#;
+    let reply = r#"{"id":"g1","type":"gemini","content":"Counting."}"#;
+    let mut transcript = Transcript::new(PathBuf::from("unused"), Format::Gemini);
+    let first = lines(&[prompt, reply]);
+    let (head, rest) = first.split_at(first.len() - 5);
+    transcript.feed(head.as_bytes());
+    assert_eq!(transcript.items(), [Item::Prompt("Count the files".into())]);
+    transcript.feed(rest.as_bytes());
+    assert_eq!(transcript.items().len(), 2, "the reply arrived whole");
+    let (version, generation) = (transcript.version, transcript.generation);
+    transcript.feed(lines(&[r#"{"$set":{"lastUpdated":"2026-11-09T14:05:40Z"}}"#]).as_bytes());
+    assert_eq!(transcript.version, version, "metadata changes nothing");
+    transcript.feed(lines(&[r#"{"id":"g1","type":"gemini","content":"Counted: 42."}"#]).as_bytes());
+    assert_eq!(transcript.items()[1], Item::Reply("Counted: 42.".into()));
+    assert_eq!(
+        transcript.generation, generation,
+        "an edit in place keeps indexes"
+    );
+    transcript.feed(lines(&[r#"{"$rewindTo":"g1"}"#]).as_bytes());
+    assert_eq!(transcript.items(), [Item::Prompt("Count the files".into())]);
+    assert_eq!(
+        transcript.generation,
+        generation + 1,
+        "a rewind moves items"
+    );
+}

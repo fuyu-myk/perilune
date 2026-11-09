@@ -4,6 +4,7 @@ mod agents;
 pub mod chat;
 pub mod claude;
 mod discovery;
+pub mod gemini;
 mod spawn;
 
 use std::io;

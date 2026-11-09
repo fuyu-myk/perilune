@@ -7,6 +7,8 @@ use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
+use crate::gemini::{Change, Chat};
+
 /// How much of the end of a transcript is read when it is first opened.
 const TAIL_BYTES: u64 = 8 << 20;
 /// How much is read per refresh, so a burst of output cannot stall the caller; enough for
@@ -21,6 +23,8 @@ pub enum Format {
     /// Claude Code. A subagent's own transcript is all `sidechain`; the main one's side
     /// chain records belong to its subagents and are skipped.
     Claude { sidechain: bool },
+    /// Gemini CLI, whose lines can change or remove earlier messages.
+    Gemini,
 }
 
 /// What one line of a transcript adds.
@@ -80,6 +84,8 @@ pub struct Transcript {
     partial: Vec<u8>,
     items: Vec<Item>,
     calls: HashMap<String, usize>,
+    /// The messages so far, for a format whose lines edit earlier ones.
+    chat: Option<Chat>,
     /// Items dropped from the front, so indexes stay meaningful across refreshes.
     dropped: usize,
     /// Whether the start of the transcript was skipped.
@@ -101,6 +107,7 @@ impl Transcript {
             partial: Vec::new(),
             items: Vec::new(),
             calls: HashMap::new(),
+            chat: (format == Format::Gemini).then(Chat::default),
             dropped: 0,
             cut: false,
             version: 0,
@@ -165,20 +172,47 @@ impl Transcript {
             return;
         };
         let complete: Vec<u8> = self.partial.drain(..=end).collect();
+        let mut change = Change::Unchanged;
         for line in complete.split(|byte| *byte == b'\n') {
             if line.first() == Some(&0) {
+                continue;
+            }
+            if let Some(chat) = &mut self.chat {
+                change = match (change, chat.apply(line)) {
+                    (Change::Restructured, _) | (_, Change::Restructured) => Change::Restructured,
+                    (Change::Updated, _) | (_, Change::Updated) => Change::Updated,
+                    _ => Change::Unchanged,
+                };
                 continue;
             }
             for record in self.records(line) {
                 self.take(record);
             }
         }
+        self.rebuild(change);
         self.trim();
+    }
+
+    /// Items read again from the messages, when a line changed them.
+    fn rebuild(&mut self, change: Change) {
+        let Some(chat) = &self.chat else {
+            return;
+        };
+        if change == Change::Unchanged {
+            return;
+        }
+        self.items = chat.items();
+        self.dropped = 0;
+        self.version += 1;
+        if change == Change::Restructured {
+            self.generation += 1;
+        }
     }
 
     fn records(&self, line: &[u8]) -> Vec<Record> {
         match self.format {
             Format::Claude { sidechain } => crate::claude::parse(line, sidechain),
+            Format::Gemini => Vec::new(),
         }
     }
 

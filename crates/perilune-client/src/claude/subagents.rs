@@ -6,7 +6,7 @@ use std::time::UNIX_EPOCH;
 
 use serde_json::Value;
 
-use super::is_session_id;
+use crate::chat::is_plain_id;
 
 const META: &str = ".meta.json";
 const PREFIX: &str = "agent-";
@@ -52,7 +52,7 @@ pub fn subagents_after(transcript: &Path, known: &[Subagent]) -> Vec<Subagent> {
             if let Some(done) = known.iter().find(|agent| agent.id == id && agent.finished) {
                 return Some(done.clone());
             }
-            is_session_id(id).then(|| read(&dir, id))?
+            is_plain_id(id).then(|| read(&dir, id))?
         })
         .collect();
     found.sort_by(|a, b| a.active_unix.cmp(&b.active_unix).then(a.id.cmp(&b.id)));
@@ -80,7 +80,7 @@ fn read(dir: &Path, id: &str) -> Option<Subagent> {
         kind: text("agentType"),
         description: text("description"),
         tool_use: text("toolUseId"),
-        parent: text("parentAgentId").filter(|parent| is_session_id(parent)),
+        parent: text("parentAgentId").filter(|parent| is_plain_id(parent)),
         background: text("requestShape").as_deref() == Some("background"),
         finished: meta.get("finished").and_then(Value::as_bool) == Some(true),
         transcript,

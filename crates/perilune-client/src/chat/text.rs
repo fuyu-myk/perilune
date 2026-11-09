@@ -6,6 +6,7 @@ use serde_json::Value;
 const MAX_TEXT: usize = 64 << 10;
 const SUMMARY_CHARS: usize = 200;
 const CUT: &str = "\n… (cut short)";
+const MAX_ID_LEN: usize = 64;
 
 /// A value's text: a string, or the text blocks of a content list joined by newlines.
 pub(crate) fn text_of(value: &Value) -> String {
@@ -63,4 +64,13 @@ pub(crate) fn cap(text: &str) -> String {
         .find(|index| text.is_char_boundary(*index))
         .unwrap_or(0);
     format!("{}{CUT}", &text[..end])
+}
+
+/// Session and agent ids name files, so only plain ones are accepted.
+pub(crate) fn is_plain_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= MAX_ID_LEN
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
 }

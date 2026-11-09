@@ -11,6 +11,8 @@ use std::time::UNIX_EPOCH;
 use perilune_proto::AgentState;
 use serde_json::Value;
 
+use crate::chat::is_plain_id;
+
 pub(crate) use record::parse;
 pub use subagents::{Subagent, subagents, subagents_after};
 
@@ -20,7 +22,6 @@ pub const PROGRAM: &str = "claude";
 /// A session file written within this long before its process started still belongs to it:
 /// the two clocks are read at different moments and rounded differently.
 const START_SLACK_SECS: u64 = 2;
-const MAX_ID_LEN: usize = 64;
 
 /// Where Claude Code keeps its state: `$CLAUDE_CONFIG_DIR`, else `~/.claude`.
 pub fn home() -> Option<PathBuf> {
@@ -63,7 +64,7 @@ pub fn session_of(home: &Path, pid: i32, started_unix: u64) -> Option<ClaudeSess
     let id = value
         .get("sessionId")?
         .as_str()
-        .filter(|id| is_session_id(id))?
+        .filter(|id| is_plain_id(id))?
         .to_owned();
     let text = |key: &str| value.get(key).and_then(Value::as_str).map(str::to_owned);
     let state = match value.get("status").and_then(Value::as_str) {
@@ -98,7 +99,7 @@ pub fn project_dir(home: &Path, cwd: &str) -> PathBuf {
 /// Session `id`'s transcript: in the folder for `cwd` when it is there, else in whichever
 /// project folder holds it.
 pub fn transcript_of(home: &Path, id: &str, cwd: Option<&str>) -> Option<PathBuf> {
-    if !is_session_id(id) {
+    if !is_plain_id(id) {
         return None;
     }
     let file = format!("{id}.jsonl");
@@ -135,17 +136,8 @@ pub fn ended_in(home: &Path, cwd: &str, from_unix: u64, to_unix: u64) -> Option<
         .max_by_key(|(at, _)| *at)
         .and_then(|(_, path)| {
             let id = path.file_stem()?.to_str()?.to_owned();
-            is_session_id(&id).then_some((id, path))
+            is_plain_id(&id).then_some((id, path))
         })
-}
-
-/// Session and agent ids name files, so only plain ones are accepted.
-pub(crate) fn is_session_id(id: &str) -> bool {
-    !id.is_empty()
-        && id.len() <= MAX_ID_LEN
-        && id
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
 }
 
 #[cfg(test)]

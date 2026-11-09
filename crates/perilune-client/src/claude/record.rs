@@ -316,7 +316,7 @@ fn added(extra: &Value) -> (Vec<String>, Option<String>) {
     let agent = extra
         .get("agentId")
         .and_then(Value::as_str)
-        .filter(|id| super::is_session_id(id))
+        .filter(|id| crate::chat::is_plain_id(id))
         .map(str::to_owned);
     (diff, agent)
 }

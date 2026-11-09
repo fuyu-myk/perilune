@@ -3,8 +3,10 @@
 //! items read from them are the same.
 
 mod text;
+mod time;
 mod transcript;
 
-pub(crate) use text::{cap, clip, first_line, non_empty, str_of, text_of};
+pub(crate) use text::{cap, clip, first_line, is_plain_id, non_empty, str_of, text_of};
+pub(crate) use time::unix_of;
 pub(crate) use transcript::Record;
 pub use transcript::{Format, Item, Output, ToolCall, Transcript};
