@@ -66,6 +66,9 @@ pub struct GridFrame {
     pub padding: f32,
     pub cells: Vec<FrameCell>,
     pub cursor: Option<CursorFrame>,
+    /// The cursor's cell while the program shows it, even as a blink hides it. Ligatures
+    /// split there, and where `cursor` is drawn.
+    pub cursor_cell: Option<(u16, u16)>,
     pub images: Vec<FrameImage>,
 }
 

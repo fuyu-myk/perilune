@@ -7,11 +7,13 @@ use iced::wgpu;
 use iced::widget::shader::{self, Viewport};
 
 use crate::atlas::{ATLAS_SIZE, Atlas};
-use crate::builtin;
-use crate::font::{CellMetrics, Rasterizer};
+use crate::font::{CellMetrics, Rasterizer, ShapedKey};
 use crate::frame::{CursorShape, FrameCell, GridFrame, Srgb, Underline};
 use crate::images::{ImageCache, quads};
+use crate::ligatures::Draw;
 use crate::primitive::TerminalPrimitive;
+
+mod text;
 
 const KIND_RECT: u32 = 0;
 const KIND_MASK: u32 = 1;
@@ -74,6 +76,8 @@ pub struct GridPipeline {
     atlas_view: wgpu::TextureView,
     atlas: Atlas,
     glyphs: HashMap<GlyphKey, Option<AtlasGlyph>>,
+    /// Glyphs of words shaped together for ligatures.
+    shaped: HashMap<ShapedKey, Option<AtlasGlyph>>,
     atlas_full: bool,
     scale: f32,
     rasterizer: Rasterizer,
@@ -81,6 +85,7 @@ pub struct GridPipeline {
     panes: HashMap<u64, PaneGpu>,
     images: ImageCache,
     scratch: Vec<Instance>,
+    draws: Vec<Draw>,
 }
 
 impl shader::Pipeline for GridPipeline {
@@ -191,6 +196,7 @@ impl shader::Pipeline for GridPipeline {
             atlas_view,
             atlas: Atlas::default(),
             glyphs: HashMap::new(),
+            shaped: HashMap::new(),
             atlas_full: false,
             scale: 1.0,
             rasterizer: Rasterizer::default(),
@@ -198,14 +204,14 @@ impl shader::Pipeline for GridPipeline {
             panes: HashMap::new(),
             images: ImageCache::new(device, srgb),
             scratch: Vec::new(),
+            draws: Vec::new(),
         }
     }
 
     /// A full atlas is emptied between frames, never while glyphs placed this frame are in use.
     fn trim(&mut self) {
         if std::mem::take(&mut self.atlas_full) {
-            self.atlas.clear();
-            self.glyphs.clear();
+            self.clear_glyphs();
         }
         let dropped = self.images.trim();
         for pane in self.panes.values_mut() {
@@ -229,8 +235,7 @@ impl GridPipeline {
         let scale = viewport.scale_factor();
         self.scale = scale;
         if self.rasterizer.configure(&primitive.font, scale) {
-            self.glyphs.clear();
-            self.atlas.clear();
+            self.clear_glyphs();
         }
         let Some(metrics) = self.rasterizer.metrics() else {
             return;
@@ -378,16 +383,7 @@ impl GridPipeline {
                 1.0,
             ));
         }
-        for cell in &frame.cells {
-            let under_cursor =
-                block_cursor.is_some_and(|c| c.row == cell.row && c.column == cell.column);
-            let fg = match block_cursor {
-                Some(cursor) if under_cursor => cursor.text_color,
-                _ => cell.style.fg,
-            };
-            self.push_glyph(out, cell, fg, &geometry);
-            self.push_decorations(out, cell, fg, &geometry);
-        }
+        self.push_text(out, frame, block_cursor, &geometry);
         if let Some(cursor) = frame
             .cursor
             .filter(|cursor| cursor.shape != CursorShape::Block)
@@ -427,39 +423,6 @@ impl GridPipeline {
             };
         }
         flush(run, out);
-    }
-
-    fn push_glyph(
-        &mut self,
-        out: &mut Vec<Instance>,
-        cell: &FrameCell,
-        fg: Srgb,
-        geometry: &Geometry,
-    ) {
-        if cell.ch == ' ' && cell.combining.is_none() {
-            return;
-        }
-        let Some(glyph) = self.glyph(cell) else {
-            return;
-        };
-        let [x, y, _, _] = geometry.cell(cell.row, cell.column, 1.0);
-        let rect = [
-            x + glyph.left,
-            y + geometry.metrics.baseline - glyph.top,
-            glyph.size[0],
-            glyph.size[1],
-        ];
-        let (kind, color) = if glyph.color {
-            (KIND_COLOR, [1.0; 4])
-        } else {
-            (KIND_MASK, self.color(fg, 1.0))
-        };
-        out.push(Instance {
-            rect,
-            uv: glyph.uv,
-            color,
-            kind,
-        });
     }
 
     fn push_decorations(
@@ -535,50 +498,6 @@ impl GridPipeline {
             CursorShape::Block => Vec::new(),
         };
         out.extend(rects.into_iter().map(|rect| self.rect(rect, rgb, 1.0)));
-    }
-
-    fn glyph(&mut self, cell: &FrameCell) -> Option<AtlasGlyph> {
-        // Built-in glyphs look the same in every style, so they share one entry.
-        let styled = cell.combining.is_some() || !builtin::covers(cell.ch);
-        let key = GlyphKey {
-            scale: self.scale.to_bits(),
-            ch: cell.ch,
-            combining: cell.combining.clone(),
-            bold: cell.style.bold && styled,
-            italic: cell.style.italic && styled,
-            wide: cell.style.wide,
-        };
-        if let Some(entry) = self.glyphs.get(&key) {
-            return *entry;
-        }
-        if self.atlas_full {
-            return None;
-        }
-        let mut text = String::from(cell.ch);
-        text.push_str(cell.combining.as_deref().unwrap_or(""));
-        let Some(image) = self
-            .rasterizer
-            .rasterize(&text, key.bold, key.italic, key.wide)
-        else {
-            self.glyphs.insert(key, None);
-            return None;
-        };
-        let (width, height) = (image.width, image.height);
-        let Ok(origin) = self.atlas.insert(width, height, image.rgba) else {
-            self.atlas_full = true;
-            return None;
-        };
-        let texel = 1.0 / ATLAS_SIZE as f32;
-        let (u, v) = (origin.0 as f32 * texel, origin.1 as f32 * texel);
-        let placed = Some(AtlasGlyph {
-            uv: [u, v, u + width as f32 * texel, v + height as f32 * texel],
-            size: [width as f32, height as f32],
-            left: image.left as f32,
-            top: image.top as f32,
-            color: image.color,
-        });
-        self.glyphs.insert(key, placed);
-        placed
     }
 
     fn upload_atlas(&mut self, queue: &wgpu::Queue) {

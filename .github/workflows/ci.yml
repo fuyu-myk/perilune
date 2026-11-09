@@ -24,15 +24,17 @@ jobs:
       - name: Install fish
         run: |
           if [ "$RUNNER_OS" = macOS ]; then brew install fish; else sudo apt-add-repository -y ppa:fish-shell/release-4 && sudo apt-get update && sudo apt-get install -y fish; fi
-      - name: Install a Nerd Font for the icon fallback test
+      - name: Install a Nerd Font for the icon fallback and ligature tests
         if: runner.os == 'macOS'
         run: |
           brew install --cask font-jetbrains-mono-nerd-font
           echo PERILUNE_REQUIRE_NERD_FONT=1 >> "$GITHUB_ENV"
-      - name: Install Linux build dependencies and zsh
+          echo PERILUNE_REQUIRE_LIGATURE_FONT=1 >> "$GITHUB_ENV"
+      - name: Install Linux build dependencies, zsh and a ligature font
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get install -y libxkbcommon-dev libwayland-dev zsh
+          sudo apt-get install -y libxkbcommon-dev libwayland-dev zsh fonts-firacode
+          echo PERILUNE_REQUIRE_LIGATURE_FONT=1 >> "$GITHUB_ENV"
           # Ubuntu's zshrc runs compinit, which stops to ask about the completion folders
           # the runner leaves group-writable.
           insecure=$(zsh -c 'autoload -U compaudit && compaudit' 2>/dev/null) || true

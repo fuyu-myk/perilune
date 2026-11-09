@@ -19,6 +19,9 @@ pub struct AppConfig {
     pub font_family: String,
     pub font_size: f32,
     pub line_height: f32,
+    /// Joins `->`, `!=` and the like into one glyph when the font has ligatures, as Fira
+    /// Code and JetBrains Mono do.
+    pub ligatures: bool,
     /// Space between the window edge and the terminal grid, in points.
     pub padding: u16,
     /// How much the theme background covers the window, from 0.1 to 1.
@@ -42,6 +45,7 @@ impl Default for AppConfig {
             font_family: "Menlo".into(),
             font_size: 13.0,
             line_height: 1.2,
+            ligatures: false,
             padding: 8,
             opacity: 1.0,
             glass: false,

@@ -212,6 +212,7 @@ fn font_spec(config: &Config, delta: f32) -> FontSpec {
         family: config.app.font_family.clone(),
         size: (config.app.font_size + delta).clamp(6.0, 72.0),
         line_height: config.app.line_height,
+        ligatures: config.app.ligatures,
     }
 }
 
