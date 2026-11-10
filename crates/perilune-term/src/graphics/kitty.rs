@@ -5,6 +5,11 @@ use super::{After, Graphics, Outcome, Placement, Room, Size, decode};
 
 /// Base64 one chunked transfer may add up to before it is dropped.
 const MAX_TRANSFER: usize = 96 * 1024 * 1024;
+/// Perilune's own format number, for Sixel data as it was sent, which a snapshot uses to
+/// pass a Sixel image on without unpacking it. The data goes through the same checks as
+/// a Sixel sequence, so a program gains nothing by sending it this way. Kitty has no
+/// such format.
+pub(super) const SIXEL_FORMAT: u32 = 6000;
 
 #[derive(Debug, Clone, Default)]
 struct Control {
@@ -240,6 +245,7 @@ fn received(control: &Control, payload: &[u8]) -> Result<decode::Received, Strin
         24 => decode::raw(data, 3, control.width, control.height),
         32 => decode::raw(data, 4, control.width, control.height),
         100 => decode::png(data),
+        SIXEL_FORMAT => super::sixel::received(&data),
         other => Err(format!("unknown format {other}")),
     };
     checked.map_err(|err| format!("EINVAL:{err}"))
@@ -289,6 +295,29 @@ mod tests {
         let mut graphics = Graphics::default();
         graphics.set_cell_size(10, 20);
         graphics
+    }
+
+    #[test]
+    fn sixel_data_in_perilunes_own_format_does_no_more_than_a_sixel_sequence() {
+        let sixel = b"q\"1;1;30;40#1~";
+        let body = format!("a=T,f={SIXEL_FORMAT},s=1,v=1;{}", STANDARD.encode(sixel));
+        let mut graphics = graphics();
+        let place = graphics.kitty(body.as_bytes(), ROOM).place.unwrap();
+        let stored = graphics.store.get(place.image).unwrap();
+        assert_eq!(
+            (stored.data.width, stored.data.height),
+            (30, 40),
+            "the size comes from the data"
+        );
+        assert!(!stored.data.is_unpacked());
+        let mut plain = super::Graphics::default();
+        let placed = plain.sixel(sixel, ROOM).place.unwrap();
+        assert_eq!(
+            plain.store.get(placed.image).unwrap().charge(),
+            stored.charge()
+        );
+        let empty = format!("a=T,f={SIXEL_FORMAT};{}", STANDARD.encode(b"q\"1;1;30;40"));
+        assert!(graphics.kitty(empty.as_bytes(), ROOM).place.is_none());
     }
 
     #[test]

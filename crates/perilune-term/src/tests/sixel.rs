@@ -79,7 +79,7 @@ fn images_come_back_from_a_snapshot_with_their_pixels() {
     let mut original = screen(20, 6);
     original.set_cell_size(10, 20);
     original.feed(&sixel(30, 40), |_, _, _| {});
-    let copy = round_trip(&mut original, SnapshotOptions { scrollback: false });
+    let mut copy = round_trip(&mut original, SnapshotOptions { scrollback: false });
     let slots = placeholder_slots(&copy);
     assert_eq!(slots.len(), 6);
     let received = copy
@@ -88,13 +88,14 @@ fn images_come_back_from_a_snapshot_with_their_pixels() {
         .expect("the image came along");
     assert_eq!((received.columns, received.rows), (3, 2));
     let sent = original.take_unpack_queue();
-    sent[0].unpack();
+    let arrived = copy.take_unpack_queue();
+    for image in [&sent[0], &arrived[0]] {
+        image.unpack();
+    }
+    let pixels = |image: &std::sync::Arc<ImageData>| image.pixels().map(|pixels| pixels.to_vec());
+    assert!(pixels(&arrived[0]) == pixels(&sent[0]), "the same pixels");
     assert_eq!(
-        received.data.pixels().map(|pixels| &pixels[..]),
-        sent[0].pixels().map(|pixels| &pixels[..])
-    );
-    assert_eq!(
-        received.data.pixels().map(|pixels| pixels.len()),
+        pixels(&arrived[0]).map(|pixels| pixels.len()),
         Some(30 * 40 * 4)
     );
 }
@@ -168,5 +169,32 @@ fn cell_size_replies_wait_for_replies_held_in_a_synchronized_update() {
     assert_eq!(
         replies(&[b"\x1b[?2026h\x1b[2;3H\x1b[6n\x1b[16t"]),
         ["\x1b[2;3R", "\x1b[6;20;10t"]
+    );
+}
+
+#[test]
+fn snapshots_pass_sixel_images_on_as_sent_without_unpacking_them() {
+    let mut original = screen(80, 24);
+    original.set_cell_size(10, 20);
+    original.feed(b"\x1bPq\"1;1;8192;2048#1~\x1b\\", |_, _, _| {});
+    let bytes = original.snapshot(SnapshotOptions { scrollback: false });
+    assert!(bytes.len() < 64 * 1024, "{} bytes", bytes.len());
+    let queued = original.take_unpack_queue();
+    assert!(queued.iter().all(|image| !image.is_unpacked()));
+    let mut copy = Screen::new(
+        TermSize::new(80, 24),
+        Config::default(),
+        VoidListener::default(),
+    );
+    copy.feed(&bytes, |_, _, _| {});
+    let slots = placeholder_slots(&copy);
+    let image = copy
+        .images()
+        .get(slots[0].image)
+        .expect("the image came along");
+    assert_eq!((image.data.width, image.data.height), (8192, 2048));
+    assert!(
+        !image.data.is_unpacked(),
+        "the copy unpacks it only to draw it"
     );
 }

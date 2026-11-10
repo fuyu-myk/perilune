@@ -21,7 +21,7 @@ const IDENTIFY: &[u8] = b"\x1bZ";
 /// Longer control sequences and Sixel introducers are left to the parser.
 const MAX_INTRODUCER: usize = 24;
 /// One escape may carry a whole image; longer ones are dropped.
-const MAX_SEQUENCE: usize = 48 * 1024 * 1024;
+pub(super) const MAX_SEQUENCE: usize = 48 * 1024 * 1024;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Piece {

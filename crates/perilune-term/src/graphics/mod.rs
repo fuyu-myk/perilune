@@ -410,26 +410,14 @@ pub fn transmissions<L: EventListener>(store: &ImageStore, term: &mut Term<L>) -
     let shown = shown_images(term);
     let mut out = Vec::new();
     for (id, image) in store.iter().filter(|(id, _)| shown.contains(id)) {
-        let unpacked;
-        let (format, bytes): (u32, &[u8]) = match &image.data.received.encoded {
+        let (format, bytes) = match &image.data.received.encoded {
             decode::Encoded::Png(bytes) => (100, bytes),
             decode::Encoded::Rgb(bytes) => (24, bytes),
             decode::Encoded::Rgba(bytes) => (32, bytes),
-            // Kitty has no Sixel, so its pixels go as RGBA, unpacked now if nothing has yet
-            // and not kept. One that cannot be unpacked would show nothing, so it is left out.
-            decode::Encoded::Sixel(_) => {
-                let pixels = match image.data.pixels() {
-                    Some(pixels) => Some(Arc::clone(pixels)),
-                    None => decode::pixels(&image.data.received).ok(),
-                };
-                let Some(pixels) = pixels else {
-                    continue;
-                };
-                unpacked = pixels;
-                (32, &unpacked)
-            }
+            // Passed on as sent, so attaching never unpacks it.
+            decode::Encoded::Sixel(bytes) => (kitty::SIXEL_FORMAT, bytes),
         };
-        let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
+        let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes[..]);
         let chunks: Vec<&[u8]> = encoded.as_bytes().chunks(4096).collect();
         for (index, chunk) in chunks.iter().enumerate() {
             let more = u8::from(index + 1 < chunks.len());

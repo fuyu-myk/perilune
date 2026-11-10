@@ -1,5 +1,6 @@
-//! Sixel images: bands six pixels high, painted from colour registers. Decoding takes
-//! time linear in the data, and the image never grows past the limits in `decode.rs`
+//! Sixel images: bands six pixels high, painted from colour registers. Measuring takes
+//! time linear in the data; painting adds work in proportion to the image, into one
+//! buffer of its final size. The image never grows past the limits in `decode.rs`
 //! whatever the data declares.
 //!
 //! As in xterm, pixels are square whatever the aspect ratio in the parameters or the
@@ -8,6 +9,7 @@
 
 use std::sync::Arc;
 
+use super::extract::MAX_SEQUENCE;
 use super::{After, Graphics, Outcome, Placement, Room, Size, decode};
 
 /// The reply to primary device attributes: a VT220-class terminal with Sixel (4) and
@@ -18,10 +20,12 @@ pub const DEVICE_ATTRIBUTES: &str = "\x1b[?62;4;22c";
 const REGISTERS: usize = 1024;
 const MAX_SIDE: usize = decode::MAX_SIDE as usize;
 const MAX_PIXELS: usize = decode::MAX_PIXEL_BYTES / 4;
-/// Pixels painted, counting each time one is painted over, before painting stops. An
-/// image paints each pixel about once, so this only cuts short data that keeps going
-/// back over the same band.
-const MAX_PAINTED: usize = 4 * MAX_PIXELS;
+/// Pixels painted, counting each time one is painted over, may reach this many times the
+/// area painted so far, or the floor below, before painting stops. An image paints each
+/// pixel about once, so this only cuts short data that keeps going back over the same
+/// pixels, and keeps the work in proportion to the image.
+const OVERPAINT: usize = 4;
+const BUDGET_FLOOR: usize = 256 * 256;
 /// xterm draws in register 3 until the data picks one.
 const FIRST_REGISTER: usize = 3;
 
@@ -58,27 +62,57 @@ pub(super) struct Image {
     pub rgba: Arc<[u8]>,
 }
 
+/// Checks Sixel data, everything after `ESC P`, as it arrives: no longer than the
+/// extractor lets a sequence be, and with pixels. Only its size is worked out here.
+pub(super) fn received(body: &[u8]) -> Result<decode::Received, String> {
+    if body.len() > MAX_SEQUENCE {
+        return Err("the Sixel data is too long".into());
+    }
+    let (width, height) = measure(body).ok_or("the Sixel image has no pixels")?;
+    Ok(decode::Received {
+        width,
+        height,
+        encoded: decode::Encoded::Sixel(body.into()),
+    })
+}
+
 /// The size an image will decode to, from everything after `ESC P`: the parameters,
 /// `q`, then the data. This paints nothing, so it costs little whatever the size; `None`
 /// when there are no pixels.
-pub(super) fn measure(body: &[u8]) -> Option<(u32, u32)> {
+fn measure(body: &[u8]) -> Option<(u32, u32)> {
     let (_, data) = split(body)?;
-    let mut canvas = Canvas::new(MAX_PAINTED, false);
-    canvas.draw(data);
-    let (width, height) = canvas.size()?;
+    let (width, height) = measure_data(data, BUDGET_FLOOR)?;
     Some((u32::try_from(width).ok()?, u32::try_from(height).ok()?))
 }
 
-/// Decodes an image `measure` found the size of.
-pub(super) fn decode(body: &[u8]) -> Option<Image> {
-    decode_within(body, MAX_PAINTED)
+fn measure_data(data: &[u8], floor: usize) -> Option<(usize, usize)> {
+    let mut canvas = Canvas::new(floor, None);
+    canvas.draw(data);
+    canvas.size()
 }
 
-fn decode_within(body: &[u8], budget: usize) -> Option<Image> {
+/// Decodes an image `received` took.
+pub(super) fn decode(body: &[u8]) -> Option<Image> {
+    decode_within(body, BUDGET_FLOOR)
+}
+
+/// Measures, then paints into one buffer of the final size: the same steps run twice,
+/// so both passes keep and drop the same pixels.
+fn decode_within(body: &[u8], floor: usize) -> Option<Image> {
     let (transparent, data) = split(body)?;
-    let mut canvas = Canvas::new(budget, true);
+    let (width, height) = measure_data(data, floor)?;
+    let mut rgba: Arc<[u8]> = std::iter::repeat_n(0, width * height * 4).collect();
+    let pixels = Arc::get_mut(&mut rgba)?;
+    let mut canvas = Canvas::new(floor, Some(Paint::new(pixels, width)));
     canvas.draw(data);
-    canvas.finish(transparent)
+    if let Some(paint) = canvas.paint.filter(|_| !transparent) {
+        paint.fill_background();
+    }
+    Some(Image {
+        width: u32::try_from(width).ok()?,
+        height: u32::try_from(height).ok()?,
+        rgba,
+    })
 }
 
 /// Whether unset pixels are transparent, and the data after `q`.
@@ -136,41 +170,67 @@ impl<const N: usize> Numbers<N> {
     }
 }
 
-/// The image as it is painted, or only its size as it would be. Each band keeps its
-/// columns of six pixels, so a band grows by whole columns as data reaches further right.
-struct Canvas {
-    paint: Option<Paint>,
+/// The image as it is painted, or only its size as it would be.
+struct Canvas<'a> {
+    paint: Option<Paint<'a>>,
     band: usize,
     column: usize,
     width: usize,
     height: usize,
     declared: Option<(usize, usize)>,
     painted: usize,
-    budget: usize,
+    floor: usize,
     /// Whether any sixel came, painted or not; raster attributes alone draw nothing.
     drawn: bool,
 }
 
-/// The colours and pixels, kept only when decoding.
-struct Paint {
+/// The colours, and the pixels of the image at the size `measure` found.
+struct Paint<'a> {
     palette: Vec<Rgba>,
     register: usize,
-    bands: Vec<Vec<[Rgba; 6]>>,
+    pixels: &'a mut [u8],
+    width: usize,
 }
 
-impl Canvas {
-    fn new(budget: usize, painting: bool) -> Self {
-        let paint = painting.then(|| {
-            let mut palette = vec![[0, 0, 0, 255]; REGISTERS];
-            for (register, [r, g, b]) in palette.iter_mut().zip(VT340) {
-                *register = [percent(r), percent(g), percent(b), 255];
+impl<'a> Paint<'a> {
+    fn new(pixels: &'a mut [u8], width: usize) -> Self {
+        let mut palette = vec![[0, 0, 0, 255]; REGISTERS];
+        for (register, [r, g, b]) in palette.iter_mut().zip(VT340) {
+            *register = [percent(r), percent(g), percent(b), 255];
+        }
+        Self {
+            palette,
+            register: FIRST_REGISTER,
+            pixels,
+            width,
+        }
+    }
+
+    /// Paints the rows `bits` sets, from `top`, across columns `start..end`.
+    fn fill(&mut self, top: usize, bits: u8, start: usize, end: usize) {
+        let colour = self.palette[self.register];
+        for row in (0..6).filter(|row| bits & (1 << row) != 0) {
+            let at = ((top + row) * self.width + start) * 4;
+            // Measuring made room for every pixel painted, so this always finds them.
+            if let Some(run) = self.pixels.get_mut(at..at + (end - start) * 4) {
+                run.as_chunks_mut::<4>().0.fill(colour);
             }
-            Paint {
-                palette,
-                register: FIRST_REGISTER,
-                bands: Vec::new(),
+        }
+    }
+
+    /// As in xterm and foot, the background is register 0.
+    fn fill_background(self) {
+        let background = self.palette[0];
+        for pixel in self.pixels.as_chunks_mut::<4>().0 {
+            if *pixel == UNSET {
+                *pixel = background;
             }
-        });
+        }
+    }
+}
+
+impl<'a> Canvas<'a> {
+    fn new(floor: usize, paint: Option<Paint<'a>>) -> Self {
         Self {
             paint,
             band: 0,
@@ -179,7 +239,7 @@ impl Canvas {
             height: 0,
             declared: None,
             painted: 0,
-            budget,
+            floor,
             drawn: false,
         }
     }
@@ -264,33 +324,18 @@ impl Canvas {
         if self.width > widest || end <= start {
             return;
         }
+        let width = self.width.max(end);
+        // Painting costs one pixel per set bit per column, which is the work it does.
         let cost = (end - start) * bits.count_ones() as usize;
-        if cost > self.budget - self.painted {
+        let budget = OVERPAINT * (width * height).max(self.floor);
+        if cost > budget.saturating_sub(self.painted) {
             return;
         }
         self.painted += cost;
-        self.width = self.width.max(end);
+        self.width = width;
         self.height = height;
-        let Some(paint) = self.paint.as_mut() else {
-            return;
-        };
-        if paint.bands.len() <= self.band {
-            paint.bands.resize_with(self.band + 1, Vec::new);
-        }
-        let columns = &mut paint.bands[self.band];
-        if columns.len() < end {
-            // Bands are usually as wide as the image, and never wider than it may grow.
-            let wanted = end.max(self.width).max(columns.capacity() * 2).min(widest);
-            columns.reserve_exact(wanted - columns.len());
-            columns.resize(end, [UNSET; 6]);
-        }
-        let colour = paint.palette[paint.register];
-        for column in &mut columns[start..end] {
-            for (row, pixel) in column.iter_mut().enumerate() {
-                if bits & (1 << row) != 0 {
-                    *pixel = colour;
-                }
-            }
+        if let Some(paint) = self.paint.as_mut() {
+            paint.fill(top, bits, start, end);
         }
     }
 
@@ -310,33 +355,6 @@ impl Canvas {
             None => painted,
         };
         (self.drawn && size.0 > 0 && size.1 > 0).then_some(size)
-    }
-
-    /// The pixels, written straight into the buffer that keeps them.
-    fn finish(self, transparent: bool) -> Option<Image> {
-        let (width, height) = self.size()?;
-        let paint = self.paint?;
-        // As in xterm and foot, the background is register 0.
-        let background = if transparent { UNSET } else { paint.palette[0] };
-        let mut rgba: Arc<[u8]> = std::iter::repeat_n(0, width * height * 4).collect();
-        // Just collected, so nothing else holds it yet.
-        let out = Arc::get_mut(&mut rgba).expect("a new buffer is not shared");
-        let mut bands = paint.bands.into_iter();
-        let mut columns = Vec::new();
-        for (y, row) in out.chunks_exact_mut(width * 4).enumerate() {
-            if y % 6 == 0 {
-                columns = bands.next().unwrap_or_default();
-            }
-            for (x, pixel) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-                let colour = columns.get(x).map_or(UNSET, |column| column[y % 6]);
-                *pixel = if colour == UNSET { background } else { colour };
-            }
-        }
-        Some(Image {
-            width: u32::try_from(width).ok()?,
-            height: u32::try_from(height).ok()?,
-            rgba,
-        })
     }
 }
 
@@ -371,15 +389,11 @@ impl Graphics {
     /// pixels places nothing.
     /// Only the size is worked out here; the pixels are unpacked later, like a PNG's.
     pub fn sixel(&mut self, body: &[u8], room: Room) -> Outcome {
-        let Some((width, height)) = measure(body) else {
+        let Ok(received) = received(body) else {
             return Outcome::default();
         };
-        let (columns, rows) = self.fit(width, height, Size::default(), Some(room));
-        let received = decode::Received {
-            width,
-            height,
-            encoded: decode::Encoded::Sixel(body.into()),
-        };
+        let (columns, rows) =
+            self.fit(received.width, received.height, Size::default(), Some(room));
         let id = self.own_id();
         self.store(id, received, columns, rows, false);
         Outcome {
@@ -561,11 +575,29 @@ mod tests {
 
     #[test]
     fn painting_over_and_over_stops_once_the_budget_is_spent() {
-        let body = b"q#1;2;100;0;0!10~$!10~$#2;2;0;0;100~";
-        let spent = decode_within(body, 120).unwrap();
-        assert_eq!(pixel(&spent, 0, 0), RED);
-        let enough = decode_within(body, 126).unwrap();
-        assert_eq!(pixel(&enough, 0, 0), BLUE);
+        let red = "q#1;2;100;0;0!10~$!10~$!10~$!10~$#2;2;0;0;100~";
+        assert_eq!(pixel(&decode_within(red.as_bytes(), 0).unwrap(), 0, 0), RED);
+        let fewer = red.replacen("!10~$", "", 1);
+        assert_eq!(
+            pixel(&decode_within(fewer.as_bytes(), 0).unwrap(), 0, 0),
+            BLUE
+        );
+    }
+
+    #[test]
+    fn painting_over_is_held_to_a_few_times_the_image_area() {
+        let data = format!("#1{}", format!("!{MAX_SIDE}@$").repeat(1000));
+        let mut canvas = Canvas::new(BUDGET_FLOOR, None);
+        canvas.draw(data.as_bytes());
+        assert_eq!((canvas.width, canvas.height), (MAX_SIDE as usize, 1));
+        let area = (MAX_SIDE as usize).max(BUDGET_FLOOR);
+        assert!(canvas.painted <= OVERPAINT * area, "{}", canvas.painted);
+    }
+
+    #[test]
+    fn sixel_data_past_the_longest_sequence_is_refused() {
+        assert!(received(&vec![b'q'; MAX_SEQUENCE + 1]).is_err());
+        assert!(received(b"q#1~").is_ok());
     }
 
     #[test]
