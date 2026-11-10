@@ -165,6 +165,13 @@ impl Reader {
                         record,
                     });
                 }
+                // The answer to Copy Last Output, asked over a remote pane's own link.
+                Ok(Some(HostMessage::LastOutput(text))) => {
+                    events::send(AppEvent::LastOutput {
+                        pane: self.id,
+                        text,
+                    });
+                }
                 Ok(Some(HostMessage::Exited(status))) => {
                     events::send(AppEvent::Exited {
                         pane: self.id,

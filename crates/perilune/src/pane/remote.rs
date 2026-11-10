@@ -14,6 +14,14 @@ pub struct Arrival {
     pub linger_warning: bool,
 }
 
+/// Where a remote pane's session runs: the host as it was reached, and the name the
+/// machine gives itself once its proxy has answered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Machine {
+    pub host: HostAlias,
+    pub hostname: Option<String>,
+}
+
 /// A host, how to reach it, and what to ask the proxy there.
 pub struct RemoteOrigin {
     pub host: HostAlias,
@@ -62,7 +70,7 @@ impl Reader {
 impl Pane {
     /// Ends a remote session over the pane's own link, the only way to reach it.
     pub fn end_remote(&self) {
-        if let (Some(host), Some(sender)) = (&self.host, &self.sender)
+        if let (Some(host), Some(sender)) = (self.host(), &self.sender)
             && let Err(err) = sender.send(&ClientMessage::Kill)
         {
             eprintln!("perilune: could not end the session on {host}: {err}");
@@ -82,20 +90,17 @@ mod tests {
     use crate::colors::RenderPalette;
     use crate::pane::{Origin, Pane, PaneState, StartOptions};
 
-    #[test]
-    fn a_remote_pane_names_no_session_on_this_machine() {
-        let home = tempfile::tempdir().unwrap();
-        let paths = Paths::from_lookup(|key| (key == "HOME").then(|| home.path().into())).unwrap();
+    fn remote_pane(home: &std::path::Path, request: ProxyRequest) -> Pane {
+        let paths = Paths::from_lookup(|key| (key == "HOME").then(|| home.into())).unwrap();
         let host: HostAlias = "devbox".parse().unwrap();
         let config = RemoteConfig {
-            ssh: home.path().join("no-ssh-here"),
+            ssh: home.join("no-ssh-here"),
             ..RemoteConfig::default()
         };
-        let id: SessionId = "abcdefgh".parse().unwrap();
         let origin = RemoteOrigin {
             ssh: SshSettings::new(&config, &host),
             host,
-            request: ProxyRequest::Attach { id },
+            request,
         };
         let theme = Theme::builtin(perilune_config::BUILTIN_THEMES[0]).unwrap();
         let options = StartOptions {
@@ -106,8 +111,11 @@ mod tests {
             replay_scrollback: false,
             triggers: crate::triggers::SharedRules::new(&[]),
         };
-        let mut pane = Pane::start(1, Origin::Remote(Box::new(origin)), options);
-        pane.info = Some(SessionInfo {
+        Pane::start(1, Origin::Remote(Box::new(origin)), options)
+    }
+
+    fn info(id: SessionId) -> SessionInfo {
+        SessionInfo {
             id,
             name: None,
             host_pid: 1,
@@ -117,11 +125,56 @@ mod tests {
             created_unix: 0,
             attached: true,
             foreground: None,
-        });
+        }
+    }
+
+    #[test]
+    fn a_remote_pane_names_its_session_only_with_its_host() {
+        let home = tempfile::tempdir().unwrap();
+        let id: SessionId = "abcdefgh".parse().unwrap();
+        let request = ProxyRequest::Attach { id, or_spawn: None };
+        let mut pane = remote_pane(home.path(), request);
+        let devbox: HostAlias = "devbox".parse().unwrap();
+        let other: HostAlias = "other".parse().unwrap();
+        assert!(pane.shows(Some(&devbox), id), "while it attaches");
+        assert_eq!(pane.saved_session(), Some(id), "while it attaches");
+
+        pane.info = Some(info(id));
         pane.state = PaneState::Running;
         assert!(pane.is_remote());
-        assert_eq!(pane.session_id(), None);
-        assert!(!pane.shows(id));
+        assert_eq!(pane.host(), Some(&devbox));
+        assert_eq!(pane.session_id(), None, "no session on this machine");
+        assert_eq!(pane.session_on(Some(&devbox)), Some(id));
+        assert_eq!(pane.saved_session(), Some(id));
+        assert!(pane.shows(Some(&devbox), id));
+        assert!(!pane.shows(None, id));
+        assert!(!pane.shows(Some(&other), id));
         assert_eq!(pane.remote.as_deref(), Some("devbox"));
+    }
+
+    #[test]
+    fn a_remote_pane_s_title_leads_with_its_host() {
+        let home = tempfile::tempdir().unwrap();
+        let mut pane = remote_pane(home.path(), ProxyRequest::Spawn(spawn()));
+        assert_eq!(pane.label(), "devbox · shell");
+        pane.title = Some("vim notes.md".into());
+        assert_eq!(pane.label(), "devbox · vim notes.md");
+        assert_eq!(pane.saved_session(), None);
+        let machine = pane.machine.as_ref().unwrap();
+        assert_eq!(
+            (machine.host.as_str(), machine.hostname.as_deref()),
+            ("devbox", None)
+        );
+    }
+
+    fn spawn() -> perilune_proto::RemoteSpawn {
+        perilune_proto::RemoteSpawn {
+            cwd: None,
+            name: None,
+            typed_command: None,
+            size: WinSize::cells(80, 24),
+            scrollback: 100,
+            colors: None,
+        }
     }
 }

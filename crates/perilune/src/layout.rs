@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use iced::widget::pane_grid::{self, Axis, Configuration, Node};
 use perilune_config::SavedGroup;
-use perilune_proto::SessionId;
+use perilune_proto::{HostAlias, SessionId};
 
 pub use perilune_config::{SavedLayout, SavedNode, SavedWindow};
 
@@ -12,11 +12,13 @@ use crate::groups::{Group, GroupId};
 use crate::pane::PaneId;
 use crate::workspace::{Tab, WindowState};
 
-/// What a saved pane needs to come back: its session, or failing that its directory.
+/// What a saved pane needs to come back: its session, or failing that its directory,
+/// both on its host when it has one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PaneSeed {
     pub session: Option<SessionId>,
     pub cwd: Option<String>,
+    pub host: Option<HostAlias>,
 }
 
 /// Rebuilds a tab, asking `start` for a pane per leaf.
@@ -29,7 +31,9 @@ fn into_configuration(
     start: &mut impl FnMut(PaneSeed) -> PaneId,
 ) -> Configuration<PaneId> {
     match node {
-        SavedNode::Pane { session, cwd } => Configuration::Pane(start(PaneSeed { session, cwd })),
+        SavedNode::Pane { session, cwd, host } => {
+            Configuration::Pane(start(PaneSeed { session, cwd, host }))
+        }
         SavedNode::Split {
             vertical,
             ratio,
@@ -48,36 +52,27 @@ fn into_configuration(
     }
 }
 
-/// The window as it comes back. Panes `seed` gives nothing for are left out, closing the
-/// splits around them, and so are tabs that held only such panes.
-pub fn capture(window: &WindowState, seed: &impl Fn(PaneId) -> Option<PaneSeed>) -> SavedWindow {
-    let kept: Vec<(usize, SavedNode)> = window
-        .tabs
-        .iter()
-        .enumerate()
-        .filter_map(|(index, tab)| Some((index, capture_node(&tab.grid, tab.grid.layout(), seed)?)))
-        .collect();
-    let indices: Vec<usize> = kept.iter().map(|(index, _)| *index).collect();
-    let place = |index: usize| indices.iter().position(|kept| *kept == index);
+pub fn capture(window: &WindowState, seed: &impl Fn(PaneId) -> PaneSeed) -> SavedWindow {
     SavedWindow {
-        active: restored_active(&indices, window.active),
+        tabs: window
+            .tabs
+            .iter()
+            .map(|tab| capture_node(&tab.grid, tab.grid.layout(), seed))
+            .collect(),
+        active: window.active,
         files_sidebar: window.files.is_some() || window.tui.holds_files(),
         tab_names: window
             .tabs
             .iter()
             .enumerate()
-            .filter_map(|(index, tab)| Some((place(index)?, tab.name.clone()?)))
+            .filter_map(|(index, tab)| Some((index, tab.name.clone()?)))
             .collect(),
-        groups: capture_groups(window, &place),
-        tabs: kept.into_iter().map(|(_, node)| node).collect(),
+        groups: capture_groups(window),
     }
 }
 
-/// The window's groups, in the order they show, with their tabs' places among those kept.
-fn capture_groups(
-    window: &WindowState,
-    place: &impl Fn(usize) -> Option<usize>,
-) -> Vec<SavedGroup> {
+/// The window's groups, in the order they show.
+fn capture_groups(window: &WindowState) -> Vec<SavedGroup> {
     let mut order: Vec<GroupId> = Vec::new();
     for id in window.tabs.iter().filter_map(|tab| tab.group) {
         if !order.contains(&id) {
@@ -94,11 +89,9 @@ fn capture_groups(
                 collapsed: group.collapsed,
                 tabs: (0..window.tabs.len())
                     .filter(|index| window.tabs[*index].group == Some(id))
-                    .filter_map(place)
                     .collect(),
             })
         })
-        .filter(|group| !group.tabs.is_empty())
         .collect()
 }
 
@@ -139,29 +132,25 @@ pub fn restore_groups(
 fn capture_node(
     grid: &pane_grid::State<PaneId>,
     node: &Node,
-    seed: &impl Fn(PaneId) -> Option<PaneSeed>,
-) -> Option<SavedNode> {
+    seed: &impl Fn(PaneId) -> PaneSeed,
+) -> SavedNode {
     match node {
         Node::Pane(handle) => {
-            let PaneSeed { session, cwd } = match grid.get(*handle) {
-                Some(id) => seed(*id)?,
-                None => PaneSeed {
+            let PaneSeed { session, cwd, host } =
+                grid.get(*handle).map(|id| seed(*id)).unwrap_or(PaneSeed {
                     session: None,
                     cwd: None,
-                },
-            };
-            Some(SavedNode::Pane { session, cwd })
+                    host: None,
+                });
+            SavedNode::Pane { session, cwd, host }
         }
         Node::Split {
             axis, ratio, a, b, ..
-        } => match (capture_node(grid, a, seed), capture_node(grid, b, seed)) {
-            (Some(first), Some(second)) => Some(SavedNode::Split {
-                vertical: *axis == Axis::Vertical,
-                ratio: *ratio,
-                first: Box::new(first),
-                second: Box::new(second),
-            }),
-            (only, None) | (None, only) => only,
+        } => SavedNode::Split {
+            vertical: *axis == Axis::Vertical,
+            ratio: *ratio,
+            first: Box::new(capture_node(grid, a, seed)),
+            second: Box::new(capture_node(grid, b, seed)),
         },
     }
 }
@@ -186,11 +175,11 @@ mod tests {
             .unwrap();
         window.add_tab(3);
         let session: SessionId = "abcdefgh".parse().unwrap();
-        let saved = capture(&window, &|id| {
-            Some(PaneSeed {
-                session: (id == 1).then_some(session),
-                cwd: Some(format!("/dir/{id}")),
-            })
+        let devbox: HostAlias = "devbox".parse().unwrap();
+        let saved = capture(&window, &|id| PaneSeed {
+            session: (id == 1 || id == 2).then_some(session),
+            cwd: Some(format!("/dir/{id}")),
+            host: (id == 2).then(|| devbox.clone()),
         });
         let layout = SavedLayout {
             version: SavedLayout::VERSION,
@@ -213,7 +202,13 @@ mod tests {
         });
         assert_eq!(tab.unwrap().grid.len(), 2);
         assert_eq!(seeds[0].session, Some(session));
+        assert_eq!(seeds[0].host, None);
         assert_eq!(seeds[1].cwd.as_deref(), Some("/dir/2"));
+        assert_eq!(
+            (seeds[1].session, seeds[1].host.as_ref()),
+            (Some(session), Some(&devbox)),
+            "a remote pane comes back to its session on its host"
+        );
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -224,6 +219,7 @@ mod tests {
             tabs: vec![SavedNode::Pane {
                 session: Some(session),
                 cwd: None,
+                host: None,
             }],
             active: 0,
             ..SavedWindow::default()
@@ -253,11 +249,12 @@ mod tests {
         window
     }
 
-    fn no_seed(_: PaneId) -> Option<PaneSeed> {
-        Some(PaneSeed {
+    fn no_seed(_: PaneId) -> PaneSeed {
+        PaneSeed {
             session: None,
             cwd: None,
-        })
+            host: None,
+        }
     }
 
     /// Rebuilds the saved tabs, all but those at `lost`, and what they were called.
@@ -339,6 +336,7 @@ mod tests {
                 SavedNode::Pane {
                     session: None,
                     cwd: None,
+                    host: None,
                 };
                 2
             ],
@@ -369,32 +367,6 @@ mod tests {
         );
         assert_eq!(restored_active(&[0, 1], 5), 1, "lost at the end: the last");
         assert_eq!(restored_active(&[], 3), 0);
-    }
-
-    #[test]
-    fn panes_without_a_seed_are_left_out_with_their_splits_and_lone_tabs() {
-        let mut window = four_tabs();
-        window.tabs[0].split(axis_for_split_right(), 5).unwrap();
-        window.tabs[2].rename("elsewhere");
-        window.tabs[3].rename("logs");
-        let group = window.new_group(1).unwrap();
-        window.add_to_group(2, group);
-        window.add_to_group(3, group);
-        window.select(3);
-        let saved = capture(&window, &|id| no_seed(id).filter(|_| id != 5 && id != 3));
-        assert_eq!(saved.tabs.len(), 3);
-        assert!(
-            matches!(saved.tabs[0], SavedNode::Pane { .. }),
-            "the split closes around the pane that stays"
-        );
-        assert_eq!(saved.tab_names, [(2, "logs".to_owned())].into());
-        assert_eq!(saved.groups.len(), 1);
-        assert_eq!(saved.groups[0].tabs, vec![1, 2]);
-        assert_eq!(saved.active, 2);
-
-        let none = capture(&window, &|_| None);
-        assert!(none.tabs.is_empty() && none.groups.is_empty() && none.tab_names.is_empty());
-        assert_eq!(none.active, 0);
     }
 
     fn tempfile_dir() -> std::path::PathBuf {

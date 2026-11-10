@@ -603,7 +603,7 @@ impl App {
         let shown = self
             .panes
             .values()
-            .find(|pane| pane.session_id() == Some(session))
+            .find(|pane| pane.session_on(None) == Some(session))
             .map(|pane| pane.id);
         if let Some(shown) = shown
             && let Some((window, tab)) = crate::workspace::find_window(self.windows.iter(), shown)

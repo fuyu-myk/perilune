@@ -24,7 +24,7 @@ use crate::marks::PromptMarks;
 use crate::triggers::highlight::{HighlightCache, Highlights};
 use crate::triggers::{Hit, SharedRules};
 use reader::Reader;
-pub use remote::{Arrival, RemoteOrigin};
+pub use remote::{Arrival, Machine, RemoteOrigin};
 
 pub type PaneId = u64;
 
@@ -94,8 +94,8 @@ pub struct Pane {
     pub cwd: Option<String>,
     /// The machine `cwd` is on, when the shell reported one other than this.
     pub remote: Option<String>,
-    /// The host a remote pane's session runs on, over ssh.
-    pub host: Option<HostAlias>,
+    /// Where a remote pane's session runs, over ssh.
+    pub machine: Option<Machine>,
     /// The session this pane was started to attach, known before the host answers.
     attaching: Option<SessionId>,
     pub size: WinSize,
@@ -150,10 +150,17 @@ impl Pane {
         };
         let attaching = match &origin {
             Origin::Attach(id) => Some(*id),
-            Origin::New(_) | Origin::Remote(_) => None,
+            Origin::Remote(remote) => match &remote.request {
+                ProxyRequest::Attach { id, .. } => Some(*id),
+                ProxyRequest::Spawn(_) => None,
+            },
+            Origin::New(_) => None,
         };
-        let host = match &origin {
-            Origin::Remote(remote) => Some(remote.host.clone()),
+        let machine = match &origin {
+            Origin::Remote(remote) => Some(Machine {
+                host: remote.host.clone(),
+                hostname: None,
+            }),
             Origin::New(_) | Origin::Attach(_) => None,
         };
         let reported_size = Arc::new(Mutex::new(size));
@@ -163,7 +170,7 @@ impl Pane {
         let reader = Reader {
             running: Arc::clone(&running),
             tui: Arc::clone(&tui),
-            remote: host.is_some(),
+            remote: machine.is_some(),
             id,
             screen: Arc::clone(&screen),
             marks: Arc::clone(&marks),
@@ -190,8 +197,8 @@ impl Pane {
             state: PaneState::Connecting,
             title: None,
             cwd: None,
-            remote: host.as_ref().map(ToString::to_string),
-            host,
+            remote: machine.as_ref().map(|machine| machine.host.to_string()),
+            machine,
             attaching,
             running,
             tui,
@@ -322,20 +329,41 @@ impl Pane {
     /// The session on this machine the pane shows. A remote pane has none, so nothing
     /// that looks up this machine's sessions by id can reach one through it.
     pub fn session_id(&self) -> Option<SessionId> {
-        if self.is_remote() {
-            return None;
-        }
-        self.info.as_ref().map(|info| info.id)
+        self.session_on(None)
+    }
+
+    /// The session the pane shows on `host`, or on this machine for `None`. Ids are only
+    /// unique on their own machine, so a session is always named with its host.
+    pub fn session_on(&self, host: Option<&HostAlias>) -> Option<SessionId> {
+        (self.host() == host)
+            .then(|| self.info.as_ref().map(|info| info.id))
+            .flatten()
+    }
+
+    /// The host a remote pane's session runs on.
+    pub fn host(&self) -> Option<&HostAlias> {
+        self.machine.as_ref().map(|machine| &machine.host)
     }
 
     /// Whether the pane's session runs on another machine, over ssh.
     pub fn is_remote(&self) -> bool {
-        self.host.is_some()
+        self.machine.is_some()
     }
 
-    /// Whether this pane shows `session`, or is still attaching to it.
-    pub fn shows(&self, session: SessionId) -> bool {
-        self.session_id().or(self.attaching) == Some(session)
+    /// Whether this pane shows `session` on `host`, or is still attaching to it.
+    pub fn shows(&self, host: Option<&HostAlias>, session: SessionId) -> bool {
+        self.host() == host && self.session_on(host).or(self.attaching) == Some(session)
+    }
+
+    /// The session to come back to after a relaunch. A remote pane still attaching keeps
+    /// the one it was asked for, as the host answering it may be slow.
+    pub fn saved_session(&self) -> Option<SessionId> {
+        let shown = self.session_on(self.host());
+        if self.is_remote() {
+            shown.or(self.attaching)
+        } else {
+            shown
+        }
     }
 
     /// Titles, names and directories come from the session, so hidden characters are removed.
@@ -351,10 +379,14 @@ impl Pane {
             .as_deref()
             .and_then(|cwd| std::path::Path::new(cwd).file_name())
             .map(|name| strip(&name.to_string_lossy()));
-        [title, name, directory]
+        let label = [title, name, directory]
             .into_iter()
             .flatten()
             .find(|label| !label.trim().is_empty())
-            .unwrap_or_else(|| "shell".to_owned())
+            .unwrap_or_else(|| "shell".to_owned());
+        match self.host() {
+            Some(host) => format!("{host} · {label}"),
+            None => label,
+        }
     }
 }

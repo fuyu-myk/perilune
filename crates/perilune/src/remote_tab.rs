@@ -1,28 +1,52 @@
-//! New tabs whose session runs on another machine, reached over ssh.
+//! Panes whose session runs on another machine, reached over ssh: new tabs, splits from a
+//! remote pane, panes coming back after a relaunch, and what their hosts tell the app.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
-use iced::window;
+use iced::{Task, window};
 use perilune_client::SshSettings;
 use perilune_config::{Config, Palette, Rgb};
-use perilune_proto::{HostAlias, ProxyRequest, RemoteSpawn, SpawnColors, WinSize};
+use perilune_proto::{
+    ClientMessage, HostAlias, ProxyRequest, RemoteSpawn, SessionId, SpawnColors, WinSize,
+};
 
-use crate::app::App;
+use crate::app::{App, Message};
 use crate::pane::{Arrival, Origin, PaneId, RemoteOrigin};
+use crate::workspace::WindowState;
 
 /// What the app remembers about the hosts its remote panes reach.
 #[derive(Default)]
 pub struct RemoteState {
     /// Hosts already warned that logging out there ends their sessions.
     warned_linger: HashSet<HostAlias>,
+    /// Remote panes asked for their last output, with the window that asked.
+    awaiting_output: HashMap<PaneId, window::Id>,
+}
+
+impl RemoteState {
+    fn expect_output(&mut self, pane: PaneId, window: window::Id) {
+        self.awaiting_output.insert(pane, window);
+    }
+
+    /// The window that asked `pane` for its last output. Output nobody asked for has none,
+    /// so a host cannot fill the clipboard on its own.
+    fn asked_output(&mut self, pane: PaneId) -> Option<window::Id> {
+        self.awaiting_output.remove(&pane)
+    }
 }
 
 impl App {
     /// A remote pane connected. A host whose sessions end at logout says so once a run.
-    pub fn remote_arrived(&mut self, pane: PaneId, arrival: &Arrival) {
-        let Some(host) = self.panes.get(&pane).and_then(|pane| pane.host.clone()) else {
+    pub fn remote_arrived(&mut self, pane: PaneId, arrival: Arrival) {
+        let Some(machine) = self
+            .panes
+            .get_mut(&pane)
+            .and_then(|pane| pane.machine.as_mut())
+        else {
             return;
         };
+        machine.hostname = Some(arrival.hostname);
+        let host = machine.host.clone();
         if arrival.linger_warning && self.remote.warned_linger.insert(host.clone()) {
             self.notice = Some(linger_notice(&host).into());
         }
@@ -30,15 +54,66 @@ impl App {
 
     /// A tab with a new session on `host`, in its own shell and home folder.
     pub fn open_remote_tab(&mut self, window: window::Id, host: HostAlias) {
-        let size = self
-            .estimated_grid(window)
-            .unwrap_or(WinSize::cells(80, 24));
-        let origin = remote_origin(&self.config, &self.theme.palette, host, size);
-        let pane = self.start_pane(Origin::Remote(Box::new(origin)), Some(window));
+        let pane = self.remote_pane(window, host, None, None);
         if let Some(state) = self.windows.get_mut(&window) {
             state.add_tab(pane);
         }
         self.save_layout();
+    }
+
+    /// A pane on `host` showing `session` while it still runs there, or else a new session
+    /// in `cwd`, a folder on that host.
+    pub fn remote_pane(
+        &mut self,
+        window: window::Id,
+        host: HostAlias,
+        session: Option<SessionId>,
+        cwd: Option<String>,
+    ) -> PaneId {
+        let size = self
+            .estimated_grid(window)
+            .unwrap_or(WinSize::cells(80, 24));
+        let origin = remote_origin(&self.config, &self.theme.palette, host, size, session, cwd);
+        self.start_pane(Origin::Remote(Box::new(origin)), Some(window))
+    }
+
+    /// The focused pane's host and folder when it is a remote pane, where a split from it
+    /// opens.
+    pub fn focused_remote(&self, window: window::Id) -> Option<(HostAlias, Option<String>)> {
+        let pane = self
+            .windows
+            .get(&window)
+            .and_then(WindowState::focused_pane)
+            .and_then(|pane| self.panes.get(&pane))?;
+        Some((pane.host()?.clone(), pane.cwd.clone()))
+    }
+
+    /// Asks the focused remote pane's host for its last output, over the pane's own link;
+    /// `None` when the focused pane is not remote.
+    pub fn ask_remote_last_output(&mut self, window: window::Id) -> Option<Task<Message>> {
+        let id = self
+            .windows
+            .get(&window)
+            .and_then(WindowState::focused_pane)?;
+        let pane = self.panes.get(&id).filter(|pane| pane.is_remote())?;
+        let asked = pane
+            .sender
+            .as_ref()
+            .is_some_and(|sender| sender.send(&ClientMessage::QueryLastOutput).is_ok());
+        if !asked {
+            let reason = "the pane is not connected to its host".to_owned();
+            return Some(Task::done(Message::LastOutput(window, Err(reason))));
+        }
+        self.remote.expect_output(id, window);
+        Some(Task::none())
+    }
+
+    /// A remote pane's last output arrived over its link.
+    pub fn remote_last_output(&mut self, pane: PaneId, text: Option<String>) -> Task<Message> {
+        match self.remote.asked_output(pane) {
+            Some(window) => Task::done(Message::LastOutput(window, Ok(text))),
+            None => Task::none(),
+        }
     }
 }
 
@@ -49,16 +124,19 @@ fn linger_notice(host: &HostAlias) -> String {
     )
 }
 
-/// Nothing about this machine goes in the request: no folder, command or variables.
+/// Nothing about this machine goes in the request: only a folder on the host, never a
+/// command or variables from here.
 fn remote_origin(
     config: &Config,
     palette: &Palette,
     host: HostAlias,
     size: WinSize,
+    session: Option<SessionId>,
+    cwd: Option<String>,
 ) -> RemoteOrigin {
     let rgb = |Rgb(r, g, b): Rgb| [r, g, b];
     let spawn = RemoteSpawn {
-        cwd: None,
+        cwd,
         name: None,
         typed_command: None,
         size,
@@ -68,10 +146,17 @@ fn remote_origin(
             background: rgb(palette.background),
         }),
     };
+    let request = match session {
+        Some(id) => ProxyRequest::Attach {
+            id,
+            or_spawn: Some(spawn),
+        },
+        None => ProxyRequest::Spawn(spawn),
+    };
     RemoteOrigin {
         ssh: SshSettings::new(&config.remote, &host),
         host,
-        request: ProxyRequest::Spawn(spawn),
+        request,
     }
 }
 
@@ -83,8 +168,7 @@ mod tests {
 
     use super::*;
 
-    #[test]
-    fn a_remote_tab_asks_its_host_for_a_shell_in_the_theme_s_colors() {
+    fn origin(session: Option<SessionId>, cwd: Option<&str>) -> (RemoteOrigin, Theme) {
         let config = Config::parse(
             "[remote]\nssh = \"/opt/homebrew/bin/ssh\"\n[session]\nscrollback = 5000\n",
             Path::new("config.toml"),
@@ -92,13 +176,16 @@ mod tests {
         .unwrap();
         let theme = Theme::builtin(perilune_config::BUILTIN_THEMES[0]).unwrap();
         let host: HostAlias = "me@devbox".parse().unwrap();
-        let origin = remote_origin(
-            &config,
-            &theme.palette,
-            host.clone(),
-            WinSize::cells(90, 30),
-        );
-        assert_eq!(origin.host, host);
+        let size = WinSize::cells(90, 30);
+        let cwd = cwd.map(str::to_owned);
+        let origin = remote_origin(&config, &theme.palette, host, size, session, cwd);
+        (origin, theme)
+    }
+
+    #[test]
+    fn a_remote_tab_asks_its_host_for_a_shell_in_the_theme_s_colors() {
+        let (origin, theme) = origin(None, None);
+        assert_eq!(origin.host.as_str(), "me@devbox");
         assert_eq!(origin.ssh.program(), Path::new("/opt/homebrew/bin/ssh"));
         let ProxyRequest::Spawn(spawn) = origin.request else {
             panic!("a new tab starts a session");
@@ -114,5 +201,36 @@ mod tests {
             spawn.colors.map(|colors| colors.foreground),
             Some([r, g, b])
         );
+    }
+
+    #[test]
+    fn a_pane_coming_back_attaches_or_starts_again_in_its_folder() {
+        let id: SessionId = "abcdefgh".parse().unwrap();
+        let (back, _) = origin(Some(id), Some("/home/me/code"));
+        let ProxyRequest::Attach {
+            id: asked,
+            or_spawn: Some(spawn),
+        } = back.request
+        else {
+            panic!("a saved session is attached");
+        };
+        assert_eq!(asked, id);
+        assert_eq!(spawn.cwd.as_deref(), Some("/home/me/code"));
+
+        let (split, _) = origin(None, Some("/srv/app"));
+        let ProxyRequest::Spawn(spawn) = split.request else {
+            panic!("a split starts a session");
+        };
+        assert_eq!(spawn.cwd.as_deref(), Some("/srv/app"));
+    }
+
+    #[test]
+    fn only_output_that_was_asked_for_is_taken() {
+        let mut state = RemoteState::default();
+        let window = window::Id::unique();
+        assert_eq!(state.asked_output(7), None);
+        state.expect_output(7, window);
+        assert_eq!(state.asked_output(7), Some(window));
+        assert_eq!(state.asked_output(7), None, "once per question");
     }
 }

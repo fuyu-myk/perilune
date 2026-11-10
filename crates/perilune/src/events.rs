@@ -45,6 +45,11 @@ pub enum AppEvent {
         pane: PaneId,
         record: CommandRecord,
     },
+    /// What a pane's last command printed, which a remote pane is asked over its link.
+    LastOutput {
+        pane: PaneId,
+        text: Option<String>,
+    },
     Exited {
         pane: PaneId,
         status: ExitStatus,
@@ -94,6 +99,7 @@ impl fmt::Debug for AppEvent {
             Self::ClipboardWrite { pane, .. } => write!(f, "ClipboardWrite({pane})"),
             Self::Bell(pane) => write!(f, "Bell({pane})"),
             Self::CommandFinished { pane, .. } => write!(f, "CommandFinished({pane})"),
+            Self::LastOutput { pane, .. } => write!(f, "LastOutput({pane})"),
             Self::Exited { pane, status } => write!(f, "Exited({pane}, {status:?})"),
             Self::AttachedElsewhere(pane) => write!(f, "AttachedElsewhere({pane})"),
             Self::Disconnected(pane) => write!(f, "Disconnected({pane})"),

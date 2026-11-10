@@ -6,7 +6,7 @@ use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
-use perilune_proto::SessionId;
+use perilune_proto::{HostAlias, SessionId};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -94,6 +94,9 @@ pub enum SavedNode {
     Pane {
         session: Option<SessionId>,
         cwd: Option<String>,
+        /// The host a remote pane's session runs on; its session and folder are there.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        host: Option<HostAlias>,
     },
     Split {
         vertical: bool,
@@ -147,9 +150,15 @@ impl SavedLayout {
 }
 
 impl SavedNode {
+    /// This machine's sessions in the tree; a remote pane's are on its host.
     pub fn sessions(&self) -> Vec<SessionId> {
         match self {
-            SavedNode::Pane { session, .. } => session.iter().copied().collect(),
+            SavedNode::Pane {
+                session,
+                host: None,
+                ..
+            } => session.iter().copied().collect(),
+            SavedNode::Pane { host: Some(_), .. } => Vec::new(),
             SavedNode::Split { first, second, .. } => {
                 [first.sessions(), second.sessions()].concat()
             }
@@ -165,6 +174,7 @@ mod tests {
         SavedNode::Pane {
             session: session.map(|id| id.parse().unwrap()),
             cwd: Some("/tmp".into()),
+            host: None,
         }
     }
 
@@ -221,6 +231,50 @@ mod tests {
         };
         let json = serde_json::to_string(&bare).unwrap();
         assert!(!json.contains("groups"), "{json}");
+    }
+
+    #[test]
+    fn a_remote_pane_keeps_its_host_and_layouts_without_hosts_still_load() {
+        let remote = SavedNode::Pane {
+            session: Some("abcdefgh".parse().unwrap()),
+            cwd: Some("/home/me/project".into()),
+            host: Some("me@devbox".parse().unwrap()),
+        };
+        let json = serde_json::to_string(&remote).unwrap();
+        assert!(json.contains(r#""host":"me@devbox""#), "{json}");
+        assert_eq!(serde_json::from_str::<SavedNode>(&json).unwrap(), remote);
+
+        let local = serde_json::to_string(&pane(None)).unwrap();
+        assert!(!local.contains("host"), "{local}");
+        let old = r#"{"kind": "pane", "session": "abcdefgh", "cwd": "/tmp"}"#;
+        assert_eq!(
+            serde_json::from_str::<SavedNode>(old).unwrap(),
+            pane(Some("abcdefgh"))
+        );
+        let hostile = r#"{"kind": "pane", "session": null, "cwd": null, "host": "-x"}"#;
+        assert!(serde_json::from_str::<SavedNode>(hostile).is_err());
+    }
+
+    #[test]
+    fn sessions_on_other_machines_are_not_this_machine_s() {
+        let layout = SavedLayout {
+            version: SavedLayout::VERSION,
+            windows: vec![SavedWindow {
+                tabs: vec![
+                    pane(Some("aaaaaaaa")),
+                    SavedNode::Pane {
+                        session: Some("bbbbbbbb".parse().unwrap()),
+                        cwd: None,
+                        host: Some("devbox".parse().unwrap()),
+                    },
+                ],
+                ..SavedWindow::default()
+            }],
+            quick: None,
+        };
+        let ids: Vec<String> = layout.sessions(true).map(|id| id.to_string()).collect();
+        assert_eq!(ids, ["aaaaaaaa"]);
+        assert!(layout.window_of("bbbbbbbb".parse().unwrap()).is_none());
     }
 
     #[test]

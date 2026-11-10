@@ -108,6 +108,10 @@ impl App {
         seed: PaneSeed,
         attachable: &[SessionId],
     ) -> PaneId {
+        // A remote pane's host says whether its session still runs.
+        if let Some(host) = seed.host {
+            return self.remote_pane(window, host, seed.session, seed.cwd);
+        }
         match seed.session.filter(|id| attachable.contains(id)) {
             Some(session) => self.attach_pane(window, session),
             None => self.new_session_pane(window, seed.cwd),
@@ -141,17 +145,14 @@ impl App {
         }
     }
 
-    /// What a pane needs to come back after a relaunch. A remote pane does not come back,
-    /// rather than a shell on this machine taking its place.
-    pub fn pane_seed(&self, id: PaneId) -> Option<PaneSeed> {
+    /// What a pane needs to come back after a relaunch.
+    pub fn pane_seed(&self, id: PaneId) -> PaneSeed {
         let pane = self.panes.get(&id);
-        if pane.is_some_and(Pane::is_remote) {
-            return None;
-        }
-        Some(PaneSeed {
-            session: pane.and_then(|pane| pane.session_id()),
+        PaneSeed {
+            session: pane.and_then(Pane::saved_session),
             cwd: pane.and_then(|pane| pane.cwd.clone()),
-        })
+            host: pane.and_then(|pane| pane.host().cloned()),
+        }
     }
 
     pub fn save_layout(&self) {
@@ -165,7 +166,6 @@ impl App {
             .regular_windows()
             .filter_map(|id| filled(&id))
             .map(|window| capture(window, &seed))
-            .filter(|window| !window.tabs.is_empty())
             .collect();
         // Kept as it was until the quick terminal first opens.
         let quick = self
@@ -215,7 +215,7 @@ impl App {
                 state.state = PaneState::Running;
                 self.save_layout();
                 if let Some(arrival) = arrival {
-                    self.remote_arrived(pane, &arrival);
+                    self.remote_arrived(pane, arrival);
                 }
             }
             AppEvent::Failed { pane, error } => {
@@ -263,6 +263,7 @@ impl App {
                 self.panel_closed(pane);
                 self.maybe_notify(pane, &record);
             }
+            AppEvent::LastOutput { pane, text } => return self.remote_last_output(pane, text),
             AppEvent::Exited { pane, .. } => return self.close_pane(pane, Closing::Detach),
             AppEvent::AttachedElsewhere(pane) => {
                 if let Some(pane) = self.panes.get_mut(&pane) {

@@ -117,7 +117,11 @@ impl App {
         tree.leaves()
             .iter()
             .find_map(|planned| match planned.start {
-                Start::Attach(id) => self.panes.values().any(|pane| pane.shows(id)).then_some(id),
+                Start::Attach(id) => self
+                    .panes
+                    .values()
+                    .any(|pane| pane.shows(None, id))
+                    .then_some(id),
                 Start::Spawn(_) => None,
             })
     }

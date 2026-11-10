@@ -356,6 +356,7 @@ fn a_saved_window_becomes_a_layout_with_names_and_home_relative_folders() {
     let server: SessionId = "ijklmnop".parse().unwrap();
     let twin: SessionId = "qrstuvwx".parse().unwrap();
     let pane = |session: Option<SessionId>, cwd: Option<&str>| SavedNode::Pane {
+        host: None,
         session,
         cwd: cwd.map(str::to_owned),
     };
@@ -414,4 +415,24 @@ cwd = "~"
 "#;
     assert_eq!(layout.to_toml(), expected);
     assert_eq!(parse(expected).unwrap(), layout);
+}
+
+#[test]
+fn a_remote_pane_is_saved_as_a_plain_pane_here() {
+    use perilune_proto::SessionId;
+
+    let session: SessionId = "abcdefgh".parse().unwrap();
+    let window = SavedWindow {
+        tabs: vec![SavedNode::Pane {
+            session: Some(session),
+            cwd: Some("/home/me/code".into()),
+            host: Some("devbox".parse().unwrap()),
+        }],
+        active: 0,
+        ..SavedWindow::default()
+    };
+    // Its id and folder are the remote's, so neither names nor places a pane here.
+    let names = |_: SessionId| -> Option<SessionName> { Some("editor".parse().unwrap()) };
+    let layout = Layout::from_saved(&window, names, Path::new("/home/me"));
+    assert_eq!(layout.to_toml(), "[[tab]]\n");
 }

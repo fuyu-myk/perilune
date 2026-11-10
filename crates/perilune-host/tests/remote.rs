@@ -7,12 +7,11 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use perilune_client::{ClientError, RemoteError};
-use perilune_client::{Connection, SshSettings, live_sessions};
+use perilune_client::{ClientError, Connection, RemoteError, SshSettings, live_sessions};
 use perilune_config::{Config, Paths};
 use perilune_proto::{
-    AttachRequest, HostAlias, PROTOCOL_VERSION, PROXY_MAGIC, ProxyHello, ProxyRequest, RemoteSpawn,
-    SessionId, WinSize, encode,
+    AttachRequest, ClientMessage, HostAlias, HostMessage, PROTOCOL_VERSION, PROXY_MAGIC,
+    ProxyHello, ProxyRequest, RemoteSpawn, SessionId, WinSize, encode,
 };
 use support::{CELL_HEIGHT, CELL_WIDTH, COLUMNS, ROWS, VirtualTerminal, peri_next_to_host};
 
@@ -237,7 +236,7 @@ fn killing_ssh_leaves_the_session_to_attach_again() {
         std::thread::sleep(Duration::from_millis(50));
     }
 
-    let (mut second, again) = remote.attach("devbox", ProxyRequest::Attach { id });
+    let (mut second, again) = remote.attach("devbox", ProxyRequest::Attach { id, or_spawn: None });
     assert_eq!(again, id);
     second.wait_for("still-here");
     drop(first);
@@ -280,6 +279,7 @@ fn hostile_requests_leave_the_ssh_command_line_alone() {
     drop(outcome);
     let attach = ProxyRequest::Attach {
         id: "zzzzzzzz".parse().unwrap(),
+        or_spawn: None,
     };
     drop(remote.connect("devbox", attach));
 
@@ -389,10 +389,74 @@ fn attaching_a_session_the_host_does_not_have_says_so() {
         return;
     };
     let id: SessionId = "zzzzzzzz".parse().unwrap();
-    let err = remote_error(remote.connect("devbox", ProxyRequest::Attach { id }));
+    let err = remote_error(remote.connect("devbox", ProxyRequest::Attach { id, or_spawn: None }));
     assert!(
         matches!(err, RemoteError::NoSession { id: missing, .. } if missing == id),
         "{err:?}"
     );
     assert!(!err.retryable());
+}
+
+#[test]
+fn a_session_gone_from_the_host_starts_again_in_its_folder() {
+    let Some(remote) = Remote::new() else {
+        return;
+    };
+    let folder = remote.root.path().join("home/project");
+    std::fs::create_dir_all(&folder).unwrap();
+    let gone: SessionId = "zzzzzzzz".parse().unwrap();
+    let request = ProxyRequest::Attach {
+        id: gone,
+        or_spawn: Some(RemoteSpawn {
+            cwd: Some(folder.display().to_string()),
+            ..spawn()
+        }),
+    };
+    let (mut terminal, id) = remote.attach("devbox", request);
+    assert_ne!(id, gone);
+    wait_for_prompt(&mut terminal);
+    terminal.type_line("pwd");
+    terminal.wait_for("home/project");
+
+    let again = ProxyRequest::Attach {
+        id,
+        or_spawn: Some(spawn()),
+    };
+    let (_, same) = remote.attach("devbox", again);
+    assert_eq!(same, id, "a running session is attached, not started again");
+}
+
+#[test]
+fn the_last_output_is_asked_for_over_the_link() {
+    let Some(remote) = Remote::new() else {
+        return;
+    };
+    let (connection, hello) = remote
+        .connect("devbox", ProxyRequest::Spawn(spawn()))
+        .unwrap();
+    let (sender, mut receiver) = connection
+        .attach(AttachRequest {
+            size: size(),
+            env: hello.env,
+            replay_scrollback: false,
+        })
+        .unwrap();
+    let (tx, answers) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        while let Ok(Some(message)) = receiver.recv() {
+            if tx.send(message).is_err() {
+                break;
+            }
+        }
+    });
+    sender.send(&ClientMessage::QueryLastOutput).unwrap();
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match answers.recv_timeout(left) {
+            Ok(HostMessage::LastOutput(_)) => break,
+            Ok(_) => {}
+            Err(_) => panic!("the host never answered over the link"),
+        }
+    }
 }

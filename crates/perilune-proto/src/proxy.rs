@@ -13,7 +13,7 @@ use crate::{SessionId, SessionName, WinSize};
 pub const PROXY_MAGIC: [u8; 8] = *b"\0PERIPXY";
 
 /// The shape of the messages in this module. Both ends must agree exactly.
-pub const PROXY_VERSION: u16 = 2;
+pub const PROXY_VERSION: u16 = 3;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProxyHello {
@@ -44,8 +44,12 @@ pub struct ProxyVersions {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ProxyRequest {
-    /// Connect to a session that is running.
-    Attach { id: SessionId },
+    /// Connect to a session that is running, or with `or_spawn`, start one in its place
+    /// when it has ended, as a pane coming back after a relaunch does.
+    Attach {
+        id: SessionId,
+        or_spawn: Option<RemoteSpawn>,
+    },
     /// Start a session with the remote's default shell.
     Spawn(RemoteSpawn),
 }
@@ -167,10 +171,11 @@ mod tests {
     fn a_bad_session_id_in_a_request_fails_to_decode() {
         #[derive(serde::Serialize)]
         enum Forged {
-            Attach { id: String },
+            Attach { id: String, or_spawn: Option<u8> },
         }
         let wire = postcard::to_stdvec(&Forged::Attach {
             id: "../../x".into(),
+            or_spawn: None,
         })
         .unwrap();
         assert!(postcard::from_bytes::<ProxyRequest>(&wire).is_err());

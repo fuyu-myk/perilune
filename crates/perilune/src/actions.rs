@@ -70,8 +70,15 @@ impl App {
                 } else {
                     axis_for_split_down()
                 };
-                let cwd = start_dir(self.config.session.start_in, || self.focused_cwd(window));
-                let pane = self.new_session_pane(window, cwd);
+                // A split from a remote pane opens on its host, in its folder.
+                let pane = match self.focused_remote(window) {
+                    Some((host, cwd)) => self.remote_pane(window, host, None, cwd),
+                    None => {
+                        let start_in = self.config.session.start_in;
+                        let cwd = start_dir(start_in, || self.focused_cwd(window));
+                        self.new_session_pane(window, cwd)
+                    }
+                };
                 if let Some(tab) = self
                     .windows
                     .get_mut(&window)
@@ -269,7 +276,10 @@ impl App {
         self.refresh_cells();
     }
 
-    fn copy_last_output(&self, window: window::Id) -> Task<Message> {
+    fn copy_last_output(&mut self, window: window::Id) -> Task<Message> {
+        if let Some(task) = self.ask_remote_last_output(window) {
+            return task;
+        }
         let Some(id) = self
             .windows
             .get(&window)

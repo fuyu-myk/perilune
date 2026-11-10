@@ -60,12 +60,24 @@ fn hello(paths: &Paths) -> ProxyHello {
 
 /// The session the request names, connected; `None` when it is not running.
 fn answer(paths: &Paths, request: ProxyRequest) -> Result<Option<(SessionId, UnixStream)>> {
-    let id = match request {
-        ProxyRequest::Attach { id } => id,
-        ProxyRequest::Spawn(spawn) => spawn_host(paths, &spawn_options(spawn)?)?,
-    };
+    match request {
+        ProxyRequest::Attach { id, or_spawn } => match (connect(paths, id)?, or_spawn) {
+            (Some(socket), _) => Ok(Some((id, socket))),
+            (None, Some(spawn)) => start(paths, spawn),
+            (None, None) => Ok(None),
+        },
+        ProxyRequest::Spawn(spawn) => start(paths, spawn),
+    }
+}
+
+fn start(paths: &Paths, spawn: RemoteSpawn) -> Result<Option<(SessionId, UnixStream)>> {
+    let id = spawn_host(paths, &spawn_options(spawn)?)?;
+    Ok(connect(paths, id)?.map(|socket| (id, socket)))
+}
+
+fn connect(paths: &Paths, id: SessionId) -> Result<Option<UnixStream>> {
     match UnixStream::connect(paths.socket_path(id.as_str())) {
-        Ok(socket) => Ok(Some((id, socket))),
+        Ok(socket) => Ok(Some(socket)),
         Err(err) if is_gone(&err) => Ok(None),
         Err(err) => Err(err).with_context(|| format!("could not reach session {id}")),
     }

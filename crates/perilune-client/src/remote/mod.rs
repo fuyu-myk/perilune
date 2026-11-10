@@ -35,9 +35,13 @@ impl Connection {
     ) -> Result<(Connection, ProxyHello)> {
         let mut link = SshLink::start(settings, host)?;
         let hello = greeting(&mut link)?;
+        // Only a session asked for by id alone must be the one that answers.
         let wanted = match &request {
-            ProxyRequest::Attach { id } => Some(*id),
-            ProxyRequest::Spawn(_) => None,
+            ProxyRequest::Attach { id, or_spawn: None } => Some(*id),
+            ProxyRequest::Attach {
+                or_spawn: Some(_), ..
+            }
+            | ProxyRequest::Spawn(_) => None,
         };
         let reply = write_frame(&mut link, &request)
             .map_err(ClientError::from)

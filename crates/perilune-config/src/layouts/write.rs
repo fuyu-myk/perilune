@@ -131,8 +131,13 @@ struct Convert<'a, F> {
 impl<F: Fn(SessionId) -> Option<SessionName>> Convert<'_, F> {
     fn node(&mut self, saved: &SavedNode) -> Node {
         match saved {
-            SavedNode::Pane { session, cwd } => {
+            SavedNode::Pane { session, cwd, host } => {
+                // A layout pane runs here, so a remote one keeps neither its session's name
+                // nor its folder, both of which are on its host.
+                let local = host.is_none();
+                let cwd = cwd.as_deref().filter(|_| local);
                 let name = session
+                    .filter(|_| local)
                     .and_then(&self.name_of)
                     .filter(|name| !self.taken.contains(name));
                 if let Some(name) = &name {
@@ -140,7 +145,7 @@ impl<F: Fn(SessionId) -> Option<SessionName>> Convert<'_, F> {
                 }
                 Node::Pane(PaneSpec {
                     command: None,
-                    cwd: cwd.as_deref().map(|cwd| home_relative(cwd, self.home)),
+                    cwd: cwd.map(|cwd| home_relative(cwd, self.home)),
                     name,
                     focus: false,
                 })
