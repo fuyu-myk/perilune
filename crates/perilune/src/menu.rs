@@ -82,6 +82,7 @@ mod native {
         None,
         Some(("Zoom Pane", AppAction::ZoomPane)),
         Some(("Broadcast Input", AppAction::BroadcastInput)),
+        Some(("Copy Mode", AppAction::CopyMode)),
         Some(("Previous Prompt", AppAction::PreviousPrompt)),
         Some(("Next Prompt", AppAction::NextPrompt)),
         None,

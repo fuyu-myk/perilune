@@ -7,6 +7,7 @@ mod app;
 mod binaries;
 mod chrome;
 mod colors;
+mod copy_mode;
 mod dialog;
 mod dividers;
 #[cfg(debug_assertions)]

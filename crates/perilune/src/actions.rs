@@ -26,9 +26,8 @@ fn floating_rule(action: AppAction) -> Floating {
     use AppAction::*;
     match action {
         Agents | AgentsSidebar | History | Hints | Copy | Paste | ClearScrollback | FontBigger
-        | FontSmaller | FontReset | Settings | ReloadConfig | Quit | BroadcastInput | Unbound => {
-            Floating::Keep
-        }
+        | FontSmaller | FontReset | Settings | ReloadConfig | Quit | BroadcastInput | CopyMode
+        | Unbound => Floating::Keep,
         ClosePane | CloseTab | EndSession | MovePaneToTab | MovePaneToWindow | ZoomPane
         | FocusLeft | FocusRight | FocusUp | FocusDown | ResizeLeft | ResizeRight | ResizeUp
         | ResizeDown | PreviousPrompt | NextPrompt | CopyLastOutput => Floating::Close,
@@ -159,6 +158,7 @@ impl App {
                     state.toggle_broadcast();
                 }
             }
+            CopyMode => self.toggle_copy_mode(window),
             Agents => return self.toggle_floating(window, "agents"),
             History => return self.toggle_floating(window, "log"),
             Hints => return self.open_hints(window),
@@ -318,6 +318,11 @@ mod tests {
         assert_eq!(floating_rule(AppAction::History), Floating::Keep);
         assert_eq!(
             floating_rule(AppAction::BroadcastInput),
+            Floating::Keep,
+            "it leaves the floating pane open and does nothing"
+        );
+        assert_eq!(
+            floating_rule(AppAction::CopyMode),
             Floating::Keep,
             "it leaves the floating pane open and does nothing"
         );

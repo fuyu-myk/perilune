@@ -261,6 +261,7 @@ actions!(
         Tab9 = "tab-9",
         ZoomPane = "zoom-pane",
         BroadcastInput = "broadcast-input",
+        CopyMode = "copy-mode",
         ResizeLeft = "resize-left",
         ResizeRight = "resize-right",
         ResizeUp = "resize-up",
@@ -380,6 +381,7 @@ pub fn default_app_bindings() -> BTreeMap<Chord, AppAction> {
         ("cmd-9", Tab9),
         ("cmd-shift-enter", ZoomPane),
         ("cmd-shift-i", BroadcastInput),
+        ("cmd-shift-x", CopyMode),
         ("cmd-ctrl-left", ResizeLeft),
         ("cmd-ctrl-right", ResizeRight),
         ("cmd-ctrl-up", ResizeUp),
@@ -473,6 +475,14 @@ mod tests {
         let action = defaults[&"cmd-shift-i".parse().unwrap()];
         assert_eq!(action, AppAction::BroadcastInput);
         assert_eq!(action.id(), "broadcast-input");
+    }
+
+    #[test]
+    fn copy_mode_is_bound_by_default() {
+        let defaults = default_app_bindings();
+        let action = defaults[&"cmd-shift-x".parse().unwrap()];
+        assert_eq!(action, AppAction::CopyMode);
+        assert_eq!(action.id(), "copy-mode");
     }
 
     #[test]

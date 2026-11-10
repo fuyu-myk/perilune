@@ -15,7 +15,7 @@ use crate::app::{App, Message};
 use crate::keys::{KeyPress, encode};
 use crate::mouse;
 use crate::overlay::Overlay;
-use crate::pane::{Pane, PaneId, SelectionAnchor};
+use crate::pane::{Pane, PaneId, PaneScreen, SelectionAnchor};
 use crate::terminal_view::{Pointer, PointerButton, PointerKind};
 use crate::workspace::input_targets;
 
@@ -142,12 +142,26 @@ impl App {
 
     pub fn type_text(&mut self, pane: PaneId, text: &str) {
         for target in input_targets(self.windows.iter(), pane) {
-            if let Some(pane) = self.panes.get(&target) {
-                pane.screen().term_mut().scroll_display(Scroll::Bottom);
+            if let Some(pane) = self.panes.get(&target)
+                && takes_input(&mut pane.screen())
+            {
                 pane.send(text.as_bytes());
                 self.blink_on = true;
             }
         }
+    }
+
+    /// The panes input meant for `pane` reaches: every pane of a broadcasting tab or
+    /// `pane` alone, less those in copy mode.
+    pub fn receivers(&self, pane: PaneId) -> Vec<PaneId> {
+        input_targets(self.windows.iter(), pane)
+            .into_iter()
+            .filter(|target| {
+                self.panes
+                    .get(target)
+                    .is_some_and(|pane| !pane.in_copy_mode())
+            })
+            .collect()
     }
 
     pub fn on_pointer(&mut self, pane_id: PaneId, pointer: Pointer) -> Task<Message> {
@@ -178,7 +192,9 @@ impl App {
         let mut new_anchor: Option<Option<SelectionAnchor>> = None;
         let mut screen = pane.screen();
         let mode = *screen.term().mode();
-        let reporting = mouse::wants_reports(mode) && !pointer.modifiers.shift();
+        // Copy mode keeps the mouse for selecting and scrolling, as it keeps the keys.
+        let copying = mode.contains(TermMode::VI);
+        let reporting = mouse::wants_reports(mode) && !pointer.modifiers.shift() && !copying;
         let offset = screen.term().grid().display_offset() as i32;
         let point = Point::new(Line(pointer.row as i32 - offset), Column(pointer.column));
         let hovered = matches!(pointer.kind, PointerKind::Move)
@@ -219,6 +235,7 @@ impl App {
                     }
                 } else if mode.contains(TermMode::ALT_SCREEN)
                     && mode.contains(TermMode::ALTERNATE_SCROLL)
+                    && !copying
                 {
                     let arrow: &[u8] = match (up, mode.contains(TermMode::APP_CURSOR)) {
                         (true, true) => b"\x1bOA",
@@ -351,6 +368,9 @@ impl App {
         let Some(text) = text.filter(|text| !text.is_empty()) else {
             return Task::none();
         };
+        if self.receivers(pane).is_empty() {
+            return Task::none();
+        }
         let window = crate::workspace::window_of(self.windows.iter(), pane);
         if window.is_some_and(|window| self.overlays.contains_key(&window)) {
             return Task::none();
@@ -385,16 +405,28 @@ impl App {
     }
 }
 
+/// Scrolls a pane to the bottom for typed or pasted input; false while it is in copy
+/// mode, which keeps all input from its program.
+fn takes_input(screen: &mut PaneScreen) -> bool {
+    let term = screen.term_mut();
+    if crate::copy_mode::is_on(term) {
+        return false;
+    }
+    term.scroll_display(Scroll::Bottom);
+    true
+}
+
 /// Encodes a key press for this pane's own modes and sends it; false when the press
-/// means nothing to the pane.
+/// means nothing to the pane or the pane is in copy mode.
 fn type_into(pane: &Pane, press: &KeyPress<'_>) -> bool {
     let mut screen = pane.screen();
     let Some(bytes) = encode(press, *screen.term().mode()) else {
         return false;
     };
-    let term = screen.term_mut();
-    term.scroll_display(Scroll::Bottom);
-    term.selection = None;
+    if !takes_input(&mut screen) {
+        return false;
+    }
+    screen.term_mut().selection = None;
     drop(screen);
     pane.send(&bytes);
     true
@@ -402,17 +434,17 @@ fn type_into(pane: &Pane, press: &KeyPress<'_>) -> bool {
 
 /// Bracketed when the program asked for it; the payload can never end the bracket early.
 fn paste_into(pane: &Pane, payload: &str) {
-    let bracketed = pane
-        .screen()
-        .term()
-        .mode()
-        .contains(TermMode::BRACKETED_PASTE);
+    let mut screen = pane.screen();
+    let bracketed = screen.term().mode().contains(TermMode::BRACKETED_PASTE);
+    if !takes_input(&mut screen) {
+        return;
+    }
+    drop(screen);
     let bytes = if bracketed {
         format!("\x1b[200~{payload}\x1b[201~")
     } else {
         payload.replace("\r\n", "\r").replace('\n', "\r")
     };
-    pane.screen().term_mut().scroll_display(Scroll::Bottom);
     for chunk in bytes.as_bytes().chunks(PASTE_CHUNK) {
         pane.send(chunk);
     }
@@ -620,6 +652,29 @@ mod tests {
         assert_eq!(columns(down_left), (2, 5));
         let up_right = drag_selection(SelectionType::Block, point(3, 2), point(0, 5), Side::Right);
         assert_eq!(columns(up_right), (2, 5));
+    }
+
+    #[test]
+    fn nothing_reaches_a_pane_in_copy_mode_and_its_view_stays() {
+        let lines: String = (0..20).map(|n| format!("{n}\r\n")).collect();
+        let mut screen = perilune_term::Screen::new(
+            perilune_term::TermSize::new(10, 4),
+            Default::default(),
+            crate::pane::PaneListener::default(),
+        );
+        screen.feed(lines.as_bytes(), |_, _, _| {});
+        crate::copy_mode::apply::enter(screen.term_mut());
+        screen.term_mut().scroll_display(Scroll::Delta(5));
+        assert!(!takes_input(&mut screen));
+        assert_eq!(screen.term().grid().display_offset(), 5, "the view stays");
+        crate::copy_mode::apply::leave(screen.term_mut());
+        screen.term_mut().scroll_display(Scroll::Delta(5));
+        assert!(takes_input(&mut screen));
+        assert_eq!(
+            screen.term().grid().display_offset(),
+            0,
+            "typing shows the end"
+        );
     }
 
     #[test]

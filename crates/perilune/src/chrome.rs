@@ -14,7 +14,7 @@ use crate::dialog::{Dialog, Tone};
 use crate::overlay::Overlay;
 use crate::pane::{Pane, PaneId, PaneState};
 use crate::terminal_view::TerminalView;
-use crate::workspace::{WindowState, input_targets};
+use crate::workspace::WindowState;
 
 pub const TAB_BAR_HEIGHT: f32 = 32.0;
 const TAB_WIDTH: f32 = 190.0;
@@ -450,7 +450,7 @@ fn overlay_view<'a>(
             ..
         } => {
             let lines = pasted.lines().count().max(1);
-            let panes = input_targets(app.windows.iter(), *pane).len();
+            let panes = app.receivers(*pane).len();
             let preview: Vec<&str> = pasted.lines().take(PREVIEW_LINES).collect();
             let mut shown = reveal(&preview.join("\n"));
             if lines > PREVIEW_LINES {

@@ -202,6 +202,11 @@ impl Pane {
         self.tui.load(Ordering::Acquire)
     }
 
+    /// Whether copy mode is on, which keeps typing and pastes from the program.
+    pub fn in_copy_mode(&self) -> bool {
+        crate::copy_mode::is_on(self.screen().term())
+    }
+
     /// Whether a command the shell started is still running.
     pub fn is_running(&self) -> bool {
         self.running.load(Ordering::Acquire)
