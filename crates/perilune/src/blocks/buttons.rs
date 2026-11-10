@@ -26,6 +26,7 @@ pub fn shell<T>(pane: &Pane, term: &Term<T>, blocks: &[Block]) -> Shell {
         full_screen: pane.in_tui() || term.mode().contains(TermMode::ALT_SCREEN),
         copy_mode: crate::copy_mode::is_on(term),
         waiting: command::waiting(term, blocks),
+        bracketed: term.mode().contains(TermMode::BRACKETED_PASTE),
     }
 }
 
@@ -42,7 +43,7 @@ impl App {
         };
         let term = screen.term_mut();
         match message {
-            BlockMessage::CopyCommand(_) => copy(command::shown_command(term, block)),
+            BlockMessage::CopyCommand(_) => copy(block.command.as_deref().map(str::to_owned)),
             BlockMessage::CopyOutput(_) => copy(command::output(term, block)),
             BlockMessage::ToggleFold(id) => {
                 if block.foldable() {
@@ -51,19 +52,20 @@ impl App {
                 Task::none()
             }
             BlockMessage::RunAgain(_) => {
-                let command = command::shown_command(term, block);
                 let shell = shell(pane, term, &shown.blocks);
-                let Some(command) =
-                    command.filter(|command| can_run_again(block, Some(command), shell))
+                let Some(command) = block
+                    .command
+                    .as_deref()
+                    .filter(|_| can_run_again(block, shell))
                 else {
                     return Task::none();
                 };
-                let bracketed = term.mode().contains(TermMode::BRACKETED_PASTE);
+                let typed = command::typed(command, shell.bracketed);
                 term.scroll_display(Scroll::Bottom);
                 term.selection = None;
                 drop(marks);
                 drop(screen);
-                pane.send(&command::typed(&command, bracketed));
+                pane.send(&typed);
                 self.blink_on = true;
                 Task::none()
             }

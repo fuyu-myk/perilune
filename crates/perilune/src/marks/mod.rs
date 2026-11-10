@@ -11,6 +11,7 @@ pub mod text;
 use std::collections::VecDeque;
 use std::sync::Arc;
 
+use perilune_proto::MarkKey;
 use perilune_term::Marker;
 use perilune_term::alacritty_terminal::Term;
 use perilune_term::alacritty_terminal::grid::Dimensions;
@@ -106,6 +107,8 @@ pub struct PromptMarks {
     columns: usize,
     /// How far the images in the output being fed can move lines up.
     image_rows: i64,
+    /// The key the session's shell plugin marks its commands with.
+    key: Option<MarkKey>,
     /// Lines compared while looking for prompts that moved.
     #[cfg(test)]
     checked: std::cell::Cell<usize>,
@@ -116,6 +119,12 @@ fn on_main_screen<T>(term: &Term<T>) -> bool {
 }
 
 impl PromptMarks {
+    /// Trusts commands marked with `key` from now on; with none, as from a host older
+    /// than keys, no command is.
+    pub fn trust(&mut self, key: Option<MarkKey>) {
+        self.key = key;
+    }
+
     /// Readies for a chunk of output, whose images move lines further than their bytes.
     pub fn before_output(&mut self, bytes: &[u8]) {
         self.image_rows = image_rows(bytes);
@@ -136,7 +145,13 @@ impl PromptMarks {
         match marker {
             Some(Marker::PromptStart) => self.prompt_started(term),
             Some(Marker::InputStart) => self.input_started(term),
-            Some(Marker::CommandStart { command, .. }) => self.command_started(term, command),
+            Some(Marker::CommandStart { command, key }) => {
+                // Any output can claim a command ran; only the plugin knows the key.
+                let trusted = self.key.as_ref().is_some_and(|ours| {
+                    key.as_deref().is_some_and(|claimed| ours.matches(claimed))
+                });
+                self.command_started(term, command.as_deref().filter(|_| trusted));
+            }
             Some(Marker::CommandEnd { .. }) => {
                 if let Some(last) = self.marks.back_mut().filter(|mark| mark.output.is_some()) {
                     last.ended = true;
@@ -184,13 +199,13 @@ impl PromptMarks {
         }
     }
 
-    fn command_started<T>(&mut self, term: &Term<T>, command: &Option<String>) {
+    fn command_started<T>(&mut self, term: &Term<T>, command: Option<&str>) {
         let Some(last) = self.marks.back_mut().filter(|mark| mark.output.is_none()) else {
             return;
         };
         let (output, _) = text::cursor_point(term);
         last.output = Some(output);
-        last.command = command.as_deref().map(Arc::from);
+        last.command = command.map(Arc::from);
         // A prompt that begins with blank lines is known by its first line with text.
         let input_line = last.input.map_or(output - 1, |(line, _)| line);
         let mut line = last.line;

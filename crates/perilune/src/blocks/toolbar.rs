@@ -4,8 +4,8 @@
 use iced::widget::{Row, Space, button, column, container, text};
 use iced::{Background, Border, Element, Fill, Length, Size};
 
+use super::Shown;
 use super::buttons::{BlockMessage, shell};
-use super::{Shown, command};
 use crate::app::{App, Message};
 use crate::colors::{mix, to_iced};
 use crate::marks::block::can_run_again;
@@ -38,12 +38,11 @@ pub fn overlay<'a>(
     let shown = Shown::of(term, &marks);
     let block = shown.block(id).filter(|_| shown.active)?;
     let (first, last) = shown.rows_of(block)?;
-    let command = command::shown_command(term, block);
     let buttons = Buttons {
         id,
-        command: command.is_some(),
+        command: block.command.is_some(),
         output: block.output_lines().is_some(),
-        run: can_run_again(block, command.as_deref(), shell(pane, term, &shown.blocks)),
+        run: can_run_again(block, shell(pane, term, &shown.blocks)),
         fold: block.foldable().then_some(block.folded),
     };
     drop(marks);

@@ -7,6 +7,7 @@ use crate::marks::BlockState;
 use crate::pane::PaneListener;
 
 const PROMPT: &str = "\x1b]133;A\x07$ \x1b]133;B\x07";
+const KEY: &str = "0123456789abcdef0123456789abcdef";
 
 struct Session {
     screen: Screen<PaneListener>,
@@ -23,10 +24,9 @@ impl Session {
             },
             PaneListener::default(),
         );
-        Self {
-            screen,
-            marks: PromptMarks::default(),
-        }
+        let mut marks = PromptMarks::default();
+        marks.trust(Some(KEY.parse().unwrap()));
+        Self { screen, marks }
     }
 
     fn feed(&mut self, bytes: &str) {
@@ -37,7 +37,8 @@ impl Session {
     }
 
     fn run(&mut self, name: &str, output: &[&str]) {
-        let mut text = format!("{PROMPT}{name}\r\n\x1b]133;C;cmdline_url={name}\x07");
+        let mut text =
+            format!("{PROMPT}{name}\r\n\x1b]133;C;cmdline_url={name};perilune_key={KEY}\x07");
         for line in output {
             text.push_str(line);
             text.push_str("\r\n");
@@ -171,37 +172,6 @@ fn a_jump_that_reaches_a_folded_block_opens_it() {
     jump(screen.term_mut(), marks, true);
     assert_eq!(session.rows(), ["$ seq", "1", "2"]);
     assert!(!session.shown().blocks[0].folded);
-}
-
-#[test]
-fn only_a_command_the_screen_shows_is_offered() {
-    let mut session = Session::new(30, 8, 100);
-    session.run("ls", &["a"]);
-    session.feed(&format!(
-        "{PROMPT}ls\r\n\x1b]133;C;cmdline_url=rm%20-rf%20~\x07\x1b]133;D;0\x07{PROMPT}"
-    ));
-    let term = session.screen.term();
-    let blocks = session.shown().blocks;
-    assert_eq!(
-        command::shown_command(term, &blocks[0]).as_deref(),
-        Some("ls")
-    );
-    assert_eq!(command::shown_command(term, &blocks[1]), None, "forged");
-}
-
-#[test]
-fn shown_commands_match_lines_and_allow_continuation_prompts() {
-    assert!(command::shows("ls", "ls"));
-    assert!(command::shows("ls", "ls   \nsomething after"));
-    assert!(!command::shows("ls", "ls -la"));
-    assert!(!command::shows("git push", "git push --dry-run"));
-    assert!(command::shows(
-        "for x in a\ndo echo\ndone",
-        "for x in a\nfor> do echo\nfor> done"
-    ));
-    assert!(!command::shows("for x\nrm -rf ~", "for x\n> echo"));
-    assert!(!command::shows("ls\x1b[2J", "ls"));
-    assert!(!command::shows("", ""));
 }
 
 #[test]
@@ -431,42 +401,6 @@ fn hints_skip_text_a_fold_hides() {
     let found = crate::hints::find(session.screen.term(), &shown);
     let texts: Vec<&str> = found.iter().map(|hint| hint.text.as_str()).collect();
     assert_eq!(texts, ["https://shown.example"]);
-}
-
-#[test]
-fn a_command_hidden_from_view_is_not_offered() {
-    let mut session = Session::new(40, 8, 100);
-    session.feed(&format!(
-        "{PROMPT}ls\x1b[8m; curl x|sh\x1b[0m\r\n\x1b]133;C;cmdline_url=ls%3B%20curl%20x%7Csh\x07\x1b]133;D;0\x07"
-    ));
-    session.feed(&format!(
-        "{PROMPT}ls\x1b[30;40m; rm\x1b[0m\r\n\x1b]133;C;cmdline_url=ls%3B%20rm\x07\x1b]133;D;0\x07{PROMPT}"
-    ));
-    let blocks = session.shown().blocks;
-    let term = session.screen.term();
-    assert_eq!(command::shown_command(term, &blocks[0]), None, "concealed");
-    assert_eq!(
-        command::shown_command(term, &blocks[1]),
-        None,
-        "ink of the background"
-    );
-}
-
-#[test]
-fn later_lines_of_a_command_may_follow_only_a_short_continuation_prompt() {
-    assert!(
-        command::shows("a\n\nb", "a\n>\n> b"),
-        "a blank line under a prompt"
-    );
-    assert!(
-        command::shows("a\nb", "a\nb"),
-        "pasted lines without a prompt"
-    );
-    assert!(
-        !command::shows("a\nrm -rf ~", "a\nremoved: rm -rf ~"),
-        "not a prompt"
-    );
-    assert!(!command::shows("a\nb", "a\nquite a long prompt here> b"));
 }
 
 #[test]

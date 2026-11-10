@@ -70,17 +70,31 @@ pub struct Shell {
     pub copy_mode: bool,
     /// The shell is at a prompt with nothing typed yet.
     pub waiting: bool,
+    /// The shell asked for pastes to be bracketed.
+    pub bracketed: bool,
 }
 
 /// Run Again types a finished block's command at the prompt, so only while the shell
-/// waits at an empty one and the screen shows that command.
-pub fn can_run_again(block: &Block, shown_command: Option<&str>, shell: Shell) -> bool {
+/// waits at an empty one.
+pub fn can_run_again(block: &Block, shell: Shell) -> bool {
     block.state == BlockState::Finished
-        && shown_command.is_some_and(|command| !command.trim().is_empty())
+        && block
+            .command
+            .as_deref()
+            .is_some_and(|command| !command.trim().is_empty() && typeable(command, shell.bracketed))
         && shell.waiting
         && !shell.running
         && !shell.full_screen
         && !shell.copy_mode
+}
+
+/// Whether typing `command` types only its text: a control character would act as a
+/// key, so only line breaks pass, and tabs only in a bracketed paste, where they do not
+/// complete.
+pub fn typeable(command: &str, bracketed: bool) -> bool {
+    command
+        .chars()
+        .all(|c| !c.is_control() || c == '\n' || (c == '\t' && bracketed))
 }
 
 #[cfg(test)]
@@ -120,25 +134,28 @@ mod tests {
     }
 
     #[test]
-    fn run_again_needs_a_finished_shown_command_and_a_waiting_shell() {
+    fn run_again_needs_a_finished_command_and_a_waiting_shell() {
         let waiting = Shell {
             waiting: true,
             ..Shell::default()
         };
         let finished = block(BlockState::Finished);
-        assert!(can_run_again(&finished, Some("ls"), waiting));
-        assert!(!can_run_again(&finished, None, waiting), "not shown");
-        assert!(!can_run_again(&finished, Some("  "), waiting));
-        assert!(!can_run_again(
-            &block(BlockState::Running),
-            Some("ls"),
-            waiting
-        ));
-        assert!(!can_run_again(
-            &block(BlockState::Prompt),
-            Some("ls"),
-            waiting
-        ));
+        assert!(can_run_again(&finished, waiting));
+        let unknown = Block {
+            command: None,
+            ..finished.clone()
+        };
+        assert!(
+            !can_run_again(&unknown, waiting),
+            "not reported by the plugin"
+        );
+        let blank = Block {
+            command: Some("  ".into()),
+            ..finished.clone()
+        };
+        assert!(!can_run_again(&blank, waiting));
+        assert!(!can_run_again(&block(BlockState::Running), waiting));
+        assert!(!can_run_again(&block(BlockState::Prompt), waiting));
         for busy in [
             Shell {
                 running: true,
@@ -154,7 +171,33 @@ mod tests {
             },
             Shell::default(),
         ] {
-            assert!(!can_run_again(&finished, Some("ls"), busy), "{busy:?}");
+            assert!(!can_run_again(&finished, busy), "{busy:?}");
         }
+    }
+
+    #[test]
+    fn a_command_is_typed_only_without_keys_hidden_in_it() {
+        assert!(typeable("ls -la", false));
+        assert!(typeable("for x in a\ndo echo $x\ndone", false));
+        assert!(!typeable("ls\x1b[2J", true), "an escape acts as keys");
+        assert!(!typeable("ls\rrm", true));
+        assert!(!typeable("printf 'a\tb'", false), "a bare tab completes");
+        assert!(typeable("printf 'a\tb'", true), "pasted, a tab is text");
+        let tabbed = Block {
+            command: Some("a\tb".into()),
+            ..block(BlockState::Finished)
+        };
+        let waiting = Shell {
+            waiting: true,
+            ..Shell::default()
+        };
+        assert!(!can_run_again(&tabbed, waiting));
+        assert!(can_run_again(
+            &tabbed,
+            Shell {
+                bracketed: true,
+                ..waiting
+            }
+        ));
     }
 }

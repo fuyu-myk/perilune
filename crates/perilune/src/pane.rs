@@ -9,7 +9,7 @@ use perilune_client::{
     spawn_host,
 };
 use perilune_config::Paths;
-use perilune_proto::{AttachRequest, HostMessage, SessionId, SessionInfo, WinSize};
+use perilune_proto::{AttachRequest, HostMessage, MarkKey, SessionId, SessionInfo, WinSize};
 use perilune_safety::text::strip;
 use perilune_term::alacritty_terminal::event::{Event as TermEvent, EventListener, WindowSize};
 use perilune_term::alacritty_terminal::grid::Dimensions;
@@ -313,6 +313,15 @@ struct Reader {
     tui: Arc<AtomicBool>,
 }
 
+/// The key the session's shell plugin marks its commands with, asked on a connection of
+/// its own: hosts older than keys end the connection on the question, and have none.
+fn mark_key(paths: &Paths, id: SessionId) -> Option<MarkKey> {
+    Connection::open(paths, id)
+        .and_then(|mut connection| connection.mark_key())
+        .ok()
+        .flatten()
+}
+
 struct Attached {
     info: SessionInfo,
     sender: SessionSender,
@@ -378,6 +387,11 @@ impl Reader {
             Origin::Attach(id) => Connection::open(paths, id)?,
         };
         let info = connection.info().clone();
+        // Asked before attaching, so every command the output reports meets the key.
+        self.marks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .trust(mark_key(paths, info.id));
         let (sender, receiver) = connection.attach(AttachRequest {
             size: self.current_size(),
             env: refreshable_env(),

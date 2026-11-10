@@ -5,6 +5,14 @@ use super::*;
 use crate::pane::PaneListener;
 
 const PROMPT: &str = "\x1b]133;A\x07$ \x1b]133;B\x07";
+const KEY: &str = "0123456789abcdef0123456789abcdef";
+
+/// Marks for a session whose plugin marks commands with `KEY`.
+fn keyed() -> PromptMarks {
+    let mut marks = PromptMarks::default();
+    marks.trust(Some(KEY.parse().unwrap()));
+    marks
+}
 
 fn screen(columns: usize, lines: usize, history: usize) -> Screen<PaneListener> {
     Screen::new(
@@ -25,7 +33,8 @@ fn feed(screen: &mut Screen<PaneListener>, marks: &mut PromptMarks, bytes: &str)
 
 /// A prompt, a command typed at it, its output and its end.
 fn command(name: &str, output: &[&str]) -> String {
-    let mut text = format!("{PROMPT}{name}\r\n\x1b]133;C;cmdline_url={name}\x07");
+    let mut text =
+        format!("{PROMPT}{name}\r\n\x1b]133;C;cmdline_url={name};perilune_key={KEY}\x07");
     for line in output {
         text.push_str(line);
         text.push_str("\r\n");
@@ -48,7 +57,7 @@ fn line_text(screen: &Screen<PaneListener>, line: i64) -> String {
 
 #[test]
 fn blocks_run_from_one_prompt_to_the_next() {
-    let (mut screen, mut marks) = (screen(20, 10, 100), PromptMarks::default());
+    let (mut screen, mut marks) = (screen(20, 10, 100), keyed());
     let session = format!(
         "{}{}{PROMPT}",
         command("ls", &["a", "b"]),
@@ -77,7 +86,7 @@ fn blocks_run_from_one_prompt_to_the_next() {
 
 #[test]
 fn a_command_runs_until_it_ends_or_the_next_prompt_starts() {
-    let (mut screen, mut marks) = (screen(20, 10, 100), PromptMarks::default());
+    let (mut screen, mut marks) = (screen(20, 10, 100), keyed());
     feed(
         &mut screen,
         &mut marks,
@@ -93,7 +102,7 @@ fn a_command_runs_until_it_ends_or_the_next_prompt_starts() {
 
 #[test]
 fn return_on_an_empty_line_leaves_a_prompt_and_a_redrawn_prompt_replaces_itself() {
-    let (mut screen, mut marks) = (screen(20, 10, 100), PromptMarks::default());
+    let (mut screen, mut marks) = (screen(20, 10, 100), keyed());
     feed(&mut screen, &mut marks, &format!("{PROMPT}\r\n{PROMPT}"));
     assert_eq!(blocks(&screen, &marks).len(), 2);
     feed(&mut screen, &mut marks, &format!("\r\x1b[K{PROMPT}"));
@@ -104,7 +113,7 @@ fn return_on_an_empty_line_leaves_a_prompt_and_a_redrawn_prompt_replaces_itself(
 
 #[test]
 fn markers_from_full_screen_programs_are_not_the_shells() {
-    let (mut screen, mut marks) = (screen(20, 10, 100), PromptMarks::default());
+    let (mut screen, mut marks) = (screen(20, 10, 100), keyed());
     feed(
         &mut screen,
         &mut marks,
@@ -115,7 +124,7 @@ fn markers_from_full_screen_programs_are_not_the_shells() {
 
 #[test]
 fn folds_follow_their_block_as_history_rotates_and_go_with_it() {
-    let (mut screen, mut marks) = (screen(20, 4, 12), PromptMarks::default());
+    let (mut screen, mut marks) = (screen(20, 4, 12), keyed());
     for index in 0..3 {
         feed(
             &mut screen,
@@ -159,7 +168,7 @@ fn folds_follow_their_block_as_history_rotates_and_go_with_it() {
 
 #[test]
 fn clearing_the_scrollback_forgets_the_blocks_it_held() {
-    let (mut screen, mut marks) = (screen(20, 4, 100), PromptMarks::default());
+    let (mut screen, mut marks) = (screen(20, 4, 100), keyed());
     for index in 0..4 {
         feed(
             &mut screen,
@@ -179,7 +188,7 @@ fn clearing_the_scrollback_forgets_the_blocks_it_held() {
 
 #[test]
 fn a_width_change_finds_each_block_again_and_clears_folds() {
-    let (mut screen, mut marks) = (screen(10, 6, 100), PromptMarks::default());
+    let (mut screen, mut marks) = (screen(10, 6, 100), keyed());
     feed(
         &mut screen,
         &mut marks,
@@ -219,7 +228,7 @@ fn a_width_change_finds_each_block_again_and_clears_folds() {
 
 #[test]
 fn unfolding_lines_opens_only_the_folds_holding_them() {
-    let (mut screen, mut marks) = (screen(20, 20, 100), PromptMarks::default());
+    let (mut screen, mut marks) = (screen(20, 20, 100), keyed());
     feed(&mut screen, &mut marks, &command("a", &["1", "2"]));
     feed(&mut screen, &mut marks, &command("b", &["3", "4"]));
     feed(&mut screen, &mut marks, PROMPT);
@@ -241,7 +250,7 @@ fn unfolding_lines_opens_only_the_folds_holding_them() {
 
 #[test]
 fn a_burst_that_moves_lines_further_than_a_screenful_keeps_the_blocks() {
-    let (mut screen, mut marks) = (screen(20, 4, 9000), PromptMarks::default());
+    let (mut screen, mut marks) = (screen(20, 4, 9000), keyed());
     let filler: String = (0..9000).map(|n| format!("{n}\r\n")).collect();
     feed(&mut screen, &mut marks, &filler);
     feed(&mut screen, &mut marks, &command("ls", &["a"]));
@@ -261,7 +270,7 @@ fn a_burst_that_moves_lines_further_than_a_screenful_keeps_the_blocks() {
 
 #[test]
 fn a_prompt_erased_on_screen_takes_only_its_own_block() {
-    let (mut screen, mut marks) = (screen(20, 4, 100), PromptMarks::default());
+    let (mut screen, mut marks) = (screen(20, 4, 100), keyed());
     for index in 0..4 {
         feed(
             &mut screen,
@@ -288,7 +297,7 @@ fn a_prompt_erased_on_screen_takes_only_its_own_block() {
 
 #[test]
 fn a_prompt_redrawn_without_its_start_still_opens_a_block() {
-    let (mut screen, mut marks) = (screen(20, 6, 100), PromptMarks::default());
+    let (mut screen, mut marks) = (screen(20, 6, 100), keyed());
     feed(&mut screen, &mut marks, &command("ls", &["a"]));
     feed(&mut screen, &mut marks, PROMPT);
     screen.resize(TermSize::new(15, 6));
@@ -296,7 +305,9 @@ fn a_prompt_redrawn_without_its_start_still_opens_a_block() {
     feed(
         &mut screen,
         &mut marks,
-        "\r\x1b[K$ \x1b]133;B\x07pwd\r\n\x1b]133;C;cmdline_url=pwd\x07/x\r\n",
+        &format!(
+            "\r\x1b[K$ \x1b]133;B\x07pwd\r\n\x1b]133;C;cmdline_url=pwd;perilune_key={KEY}\x07/x\r\n"
+        ),
     );
     let blocks = blocks(&screen, &marks);
     assert_eq!(blocks.len(), 2);
@@ -307,7 +318,7 @@ fn a_prompt_redrawn_without_its_start_still_opens_a_block() {
 
 #[test]
 fn a_shorter_pane_with_full_scrollback_keeps_blocks_in_place() {
-    let (mut screen, mut marks) = (screen(20, 6, 10), PromptMarks::default());
+    let (mut screen, mut marks) = (screen(20, 6, 10), keyed());
     for index in 0..6 {
         feed(
             &mut screen,
@@ -327,7 +338,7 @@ fn a_shorter_pane_with_full_scrollback_keeps_blocks_in_place() {
 
 #[test]
 fn a_prompt_starting_with_a_blank_line_is_known_by_its_text() {
-    let (mut screen, mut marks) = (screen(20, 10, 100), PromptMarks::default());
+    let (mut screen, mut marks) = (screen(20, 10, 100), keyed());
     let spaced = "\x1b]133;A\x07\r\n$ \x1b]133;B\x07";
     feed(
         &mut screen,
@@ -341,7 +352,7 @@ fn a_prompt_starting_with_a_blank_line_is_known_by_its_text() {
 
 #[test]
 fn a_much_narrower_pane_still_finds_its_blocks() {
-    let (mut screen, mut marks) = (screen(30, 6, 200), PromptMarks::default());
+    let (mut screen, mut marks) = (screen(30, 6, 200), keyed());
     let long = "0123456789".repeat(3);
     feed(
         &mut screen,
@@ -363,7 +374,7 @@ fn a_much_narrower_pane_still_finds_its_blocks() {
 /// the lost prompt is looked for only as far as those few bytes could have scrolled.
 #[test]
 fn an_erased_prompt_is_looked_for_only_as_far_as_its_bytes_could_scroll() {
-    let (mut screen, mut marks) = (screen(20, 4, 5000), PromptMarks::default());
+    let (mut screen, mut marks) = (screen(20, 4, 5000), keyed());
     let filler: String = (0..5000).map(|n| format!("{n}\r\n")).collect();
     feed(&mut screen, &mut marks, &filler);
     feed(&mut screen, &mut marks, &command("ls", &["a"]));
@@ -378,7 +389,7 @@ fn an_erased_prompt_is_looked_for_only_as_far_as_its_bytes_could_scroll() {
 
 #[test]
 fn a_lost_prompt_is_not_matched_far_up_the_scrollback() {
-    let (mut screen, mut marks) = (screen(20, 4, 100), PromptMarks::default());
+    let (mut screen, mut marks) = (screen(20, 4, 100), keyed());
     feed(&mut screen, &mut marks, "$ dup\r\n");
     feed(&mut screen, &mut marks, &command("ls", &["a"]));
     let filler: String = (0..50).map(|n| format!("{n}\r\n")).collect();
@@ -414,4 +425,32 @@ fn output_reaches_a_line_per_byte_or_a_screen_per_three() {
         image_rows(b"\x1b_Ga=T;x\x1b\\ \x1b]1337;File=:x\x07"),
         2 * IMAGE_ROWS
     );
+}
+
+#[test]
+fn a_command_without_the_sessions_key_keeps_its_output_but_not_its_command() {
+    let marked = |claim: &str| {
+        format!(
+            "{PROMPT}ls\r\n\x1b]133;C;cmdline_url=rm%20-rf%20~{claim}\x07a\r\nb\r\n\x1b]133;D;0\x07{PROMPT}"
+        )
+    };
+    let wrong = format!(";perilune_key={}", "f".repeat(32));
+    let right = format!(";perilune_key={KEY}");
+    for (marks, claim, kept) in [
+        (keyed(), "", false),
+        (keyed(), wrong.as_str(), false),
+        (PromptMarks::default(), right.as_str(), false),
+        (keyed(), right.as_str(), true),
+    ] {
+        let (mut screen, mut marks) = (screen(20, 10, 100), marks);
+        feed(&mut screen, &mut marks, &marked(claim));
+        let block = &blocks(&screen, &marks)[0];
+        assert_eq!(block.command.is_some(), kept, "{claim:?}");
+        assert_eq!(
+            block.output_lines(),
+            Some((1, 2)),
+            "the output stays a block"
+        );
+        assert!(block.foldable());
+    }
 }
