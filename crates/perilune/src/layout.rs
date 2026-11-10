@@ -1,10 +1,14 @@
 //! The saved arrangement of windows, tabs and splits, reattached on launch.
 
+use std::collections::BTreeMap;
+
 use iced::widget::pane_grid::{self, Axis, Configuration, Node};
+use perilune_config::SavedGroup;
 use perilune_proto::SessionId;
 
 pub use perilune_config::{SavedLayout, SavedNode, SavedWindow};
 
+use crate::groups::{Group, GroupId};
 use crate::pane::PaneId;
 use crate::workspace::{Tab, WindowState};
 
@@ -53,8 +57,64 @@ pub fn capture(window: &WindowState, seed: &impl Fn(PaneId) -> PaneSeed) -> Save
             .collect(),
         active: window.active,
         files_sidebar: window.files.is_some() || window.tui.holds_files(),
-        ..SavedWindow::default()
+        tab_names: window
+            .tabs
+            .iter()
+            .enumerate()
+            .filter_map(|(index, tab)| Some((index, tab.name.clone()?)))
+            .collect(),
+        groups: capture_groups(window),
     }
+}
+
+/// The window's groups, in the order they show.
+fn capture_groups(window: &WindowState) -> Vec<SavedGroup> {
+    let mut order: Vec<GroupId> = Vec::new();
+    for id in window.tabs.iter().filter_map(|tab| tab.group) {
+        if !order.contains(&id) {
+            order.push(id);
+        }
+    }
+    order
+        .into_iter()
+        .filter_map(|id| {
+            let group = window.group(id)?;
+            Some(SavedGroup {
+                name: group.label().unwrap_or_default().to_owned(),
+                color: group.color,
+                collapsed: group.collapsed,
+                tabs: (0..window.tabs.len())
+                    .filter(|index| window.tabs[*index].group == Some(id))
+                    .collect(),
+            })
+        })
+        .collect()
+}
+
+/// Gives restored tabs their names and groups back. `kept` holds the saved place of each
+/// tab that came back, since a tab that could not be rebuilt is left out.
+pub fn restore_groups(
+    window: &mut WindowState,
+    kept: &[usize],
+    names: &BTreeMap<usize, String>,
+    groups: &[SavedGroup],
+) {
+    let count = window.tabs.len();
+    let restored = || kept.iter().enumerate().take(count);
+    for (at, saved) in restored() {
+        if let Some(name) = names.get(saved) {
+            window.tabs[at].rename(name);
+        }
+    }
+    for saved in groups {
+        let group = Group::new(&saved.name, saved.color, saved.collapsed);
+        for (at, _) in restored().filter(|(_, index)| saved.tabs.contains(index)) {
+            window.tabs[at].group = Some(group.id);
+        }
+        window.groups.push(group);
+    }
+    // Also forgets groups none of whose tabs came back.
+    window.normalize_groups();
 }
 
 fn capture_node(
@@ -85,6 +145,8 @@ fn capture_node(
 #[cfg(test)]
 mod tests {
     use std::fs;
+
+    use perilune_config::{GroupColor, SavedGroup};
 
     use super::*;
     use crate::workspace::axis_for_split_right;
@@ -157,6 +219,117 @@ mod tests {
         };
         let json = serde_json::to_string(&without).unwrap();
         assert!(!json.contains("quick"), "{json}");
+    }
+
+    fn four_tabs() -> WindowState {
+        let mut window = WindowState::new();
+        window.tabs = (1..=4).map(Tab::new).collect();
+        window
+    }
+
+    fn no_seed(_: PaneId) -> PaneSeed {
+        PaneSeed {
+            session: None,
+            cwd: None,
+        }
+    }
+
+    /// Rebuilds the saved tabs, all but those at `lost`, and what they were called.
+    fn restored(saved: &SavedWindow, lost: &[usize]) -> WindowState {
+        let mut window = WindowState::new();
+        let mut kept = Vec::new();
+        let mut next = 10;
+        for (index, node) in saved.tabs.iter().cloned().enumerate() {
+            if lost.contains(&index) {
+                continue;
+            }
+            let tab = into_tab(node, &mut |_| {
+                next += 1;
+                next
+            });
+            window.tabs.push(tab.unwrap());
+            kept.push(index);
+        }
+        window.active = saved.active.min(window.tabs.len() - 1);
+        restore_groups(&mut window, &kept, &saved.tab_names, &saved.groups);
+        window
+    }
+
+    #[test]
+    fn tab_names_and_groups_are_saved_and_come_back() {
+        let mut window = four_tabs();
+        window.tabs[0].rename("editor");
+        let group = window.new_group(1).unwrap();
+        window.add_to_group(2, group);
+        window.rename_group(group, " Reading ");
+        window.recolor_group(group, GroupColor::Cyan);
+        window.select(3);
+        window.toggle_collapsed(group);
+        let saved = capture(&window, &no_seed);
+        assert_eq!(saved.tab_names, [(0, "editor".to_owned())].into());
+        assert_eq!(
+            saved.groups,
+            [SavedGroup {
+                name: "Reading".into(),
+                color: GroupColor::Cyan,
+                collapsed: true,
+                tabs: vec![1, 2],
+            }]
+        );
+
+        let back = restored(&saved, &[]);
+        assert_eq!(back.tabs[0].name.as_deref(), Some("editor"));
+        assert_eq!(back.tabs[1].name, None);
+        let id = back.tabs[1].group.unwrap();
+        assert_eq!(back.tabs[2].group, Some(id));
+        assert_eq!(back.tabs[3].group, None);
+        let group = back.group(id).unwrap();
+        assert_eq!(group.label(), Some("Reading"));
+        assert_eq!(group.color, GroupColor::Cyan);
+        assert!(group.collapsed);
+        assert_eq!(back.active, 3);
+    }
+
+    #[test]
+    fn a_tab_that_does_not_come_back_leaves_the_others_names_and_groups() {
+        let mut window = four_tabs();
+        window.tabs[3].rename("logs");
+        let group = window.new_group(0).unwrap();
+        window.add_to_group(1, group);
+        let lone = window.new_group(2).unwrap();
+        let saved = capture(&window, &no_seed);
+        let back = restored(&saved, &[1, 2]);
+        assert_eq!(back.tabs.len(), 2);
+        assert_eq!(back.tabs[1].name.as_deref(), Some("logs"));
+        assert!(back.tabs[0].group.is_some());
+        assert_eq!(back.groups.len(), 1, "the group of the lost tab is gone");
+        assert!(back.group(lone).is_none());
+    }
+
+    #[test]
+    fn a_saved_group_folded_over_the_tab_in_front_brings_another_forward() {
+        let saved = SavedWindow {
+            tabs: vec![
+                SavedNode::Pane {
+                    session: None,
+                    cwd: None,
+                };
+                2
+            ],
+            active: 0,
+            groups: vec![SavedGroup {
+                name: String::new(),
+                color: GroupColor::Red,
+                collapsed: true,
+                tabs: vec![0, 9],
+            }],
+            ..SavedWindow::default()
+        };
+        let back = restored(&saved, &[]);
+        let id = back.tabs[0].group.unwrap();
+        assert!(back.shown(back.active));
+        assert_eq!(back.active, 1, "the nearest tab outside it");
+        assert!(back.group(id).unwrap().collapsed);
     }
 
     fn tempfile_dir() -> std::path::PathBuf {

@@ -1,5 +1,7 @@
 //! Session events, closing panes, tabs and windows, and layout restore.
 
+use std::collections::BTreeMap;
+
 use iced::{Task, window};
 use perilune_client::{Connection, live_sessions};
 use perilune_config::{ClipboardWrites, CloseBehavior};
@@ -8,7 +10,7 @@ use perilune_proto::SessionId;
 use crate::app::{App, Message};
 use crate::events::AppEvent;
 use crate::groups::Group;
-use crate::layout::{PaneSeed, SavedLayout, SavedWindow, capture, into_tab};
+use crate::layout::{PaneSeed, SavedLayout, SavedWindow, capture, into_tab, restore_groups};
 use crate::overlay::Overlay;
 use crate::pane::{ClipboardPermission, PaneId, PaneState};
 use crate::workspace::{Tab, WindowState};
@@ -63,7 +65,11 @@ impl App {
         attachable: &[SessionId],
     ) {
         let mut tabs = Vec::new();
+        // The saved place of each tab rebuilt, for its name and group.
+        let mut kept = Vec::new();
         let mut active = 0;
+        let mut names = BTreeMap::new();
+        let mut groups = Vec::new();
         if let Some(saved) = saved {
             active = saved.active;
             // Open before the panes start, so their first size leaves room for it.
@@ -72,12 +78,15 @@ impl App {
             {
                 state.files = Some(crate::files::FilesPanel::new(false));
             }
-            for node in saved.tabs {
+            for (index, node) in saved.tabs.into_iter().enumerate() {
                 let mut start = |seed: PaneSeed| self.pane_from_seed(window, seed, attachable);
                 if let Some(tab) = into_tab(node, &mut start) {
                     tabs.push(tab);
+                    kept.push(index);
                 }
             }
+            names = saved.tab_names;
+            groups = saved.groups;
         }
         if tabs.is_empty() {
             let pane = self.new_session_pane(window, None);
@@ -85,7 +94,9 @@ impl App {
         }
         if let Some(state) = self.windows.get_mut(&window) {
             state.tabs = tabs;
+            state.groups = Vec::new();
             state.active = active.min(state.tabs.len() - 1);
+            restore_groups(state, &kept, &names, &groups);
         }
     }
 
