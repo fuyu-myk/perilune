@@ -335,7 +335,7 @@ impl App {
             }
             _ => {}
         }
-        if !reporting && matches!(pointer.kind, PointerKind::Press(_) | PointerKind::Drag(_)) {
+        if !reporting && moves_selection(pointer.kind) {
             crate::blocks::open_selected(screen.term(), &mut pane.marks());
         }
         drop(screen);
@@ -461,6 +461,14 @@ fn paste_into(pane: &Pane, payload: &str) {
     for chunk in bytes.as_bytes().chunks(PASTE_CHUNK) {
         pane.send(chunk);
     }
+}
+
+/// A left press or drag, the only pointer events that start or extend a selection.
+fn moves_selection(kind: PointerKind) -> bool {
+    matches!(
+        kind,
+        PointerKind::Press(PointerButton::Left) | PointerKind::Drag(PointerButton::Left)
+    )
 }
 
 fn report_button(button: PointerButton) -> mouse::Button {
@@ -690,6 +698,21 @@ mod tests {
             0,
             "typing shows the end"
         );
+    }
+
+    #[test]
+    fn only_the_left_button_moves_the_selection() {
+        assert!(moves_selection(PointerKind::Press(PointerButton::Left)));
+        assert!(moves_selection(PointerKind::Drag(PointerButton::Left)));
+        for other in [
+            PointerKind::Press(PointerButton::Right),
+            PointerKind::Press(PointerButton::Middle),
+            PointerKind::Drag(PointerButton::Right),
+            PointerKind::Release(PointerButton::Left),
+            PointerKind::Move,
+        ] {
+            assert!(!moves_selection(other), "{other:?}");
+        }
     }
 
     #[test]
