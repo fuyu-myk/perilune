@@ -39,6 +39,7 @@ mod settings;
 mod tab_bar;
 mod tab_drag;
 mod tab_edit;
+mod tab_lines;
 mod tab_menu;
 mod tab_popover;
 mod terminal_view;

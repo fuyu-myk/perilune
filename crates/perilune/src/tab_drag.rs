@@ -397,29 +397,31 @@ pub fn overlay<'a>(app: &App, window: window::Id) -> Option<Element<'a, Message>
         left: cursor.x + 12.0,
         ..Padding::ZERO
     });
-    let gap = app.bar_drop(&drag).and_then(|Drop { mark: x, .. }| {
+    // The gap it would land in, in the colour of the group it would join.
+    let gap = app.bar_drop(&drag).and_then(|drop| {
         let band = crate::tab_bar::band(app, state)?;
-        Some(Rectangle {
-            x: x - 1.0,
+        let area = Rectangle {
+            x: drop.mark - 1.0,
             y: band.y + 4.0,
             width: 2.0,
             height: band.height - 8.0,
-        })
+        };
+        let color = drop
+            .group
+            .and_then(|id| state.group(id))
+            .map_or(accent, |group| {
+                to_iced(crate::tab_bar::group_fill(group.color, app.palette.variant))
+            });
+        Some((area, color))
     });
-    let highlight = app
-        .drop_target(&drag)
-        .map(|target| target.highlight)
-        .or(gap);
-    Some(
-        stack![
-            Highlight {
-                area: highlight,
-                color: accent,
-            },
-            ghost
-        ]
-        .into(),
-    )
+    let (area, color) = match app.drop_target(&drag) {
+        Some(target) => (Some(target.highlight), accent),
+        None => (
+            gap.map(|(area, _)| area),
+            gap.map_or(accent, |(_, color)| color),
+        ),
+    };
+    Some(stack![Highlight { area, color }, ghost].into())
 }
 
 /// Fills one rectangle given in window coordinates.
