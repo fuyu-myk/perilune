@@ -348,6 +348,34 @@ Click selects a row and opens or closes a folder; Shift-click extends the select
 
 Cmd-Shift-E labels every link, path and commit hash on the focused pane's screen. Typing a label opens the link, types the path at the prompt or copies the hash; Shift with the last letter copies whichever it is. Escape puts the labels away.
 
+## Triggers
+
+A trigger looks for a regular expression in what programs print, and colours what it matches, sends a notification or puts a dot on the tab, in any combination. Triggers are set in `config.toml` and take effect as soon as it is saved:
+
+```toml
+[[triggers]]
+regex = '(?i)\berror\b'      # (?i) ignores case
+foreground = "bright-red"    # a palette name or #rrggbb, as in themes
+
+[[triggers]]
+name = "Build"               # titles its notifications; the tab's title does otherwise
+regex = 'build (failed|succeeded)'
+background = "#3b2f00"
+notify = true                # only while the pane is out of sight
+mark_tab = true              # a dot on the tab until you look at it
+
+[[triggers]]
+regex = 'TODO'
+foreground = "yellow"
+enabled = false
+```
+
+A regex is matched within one line, with the rows the terminal wrapped joined back up, and runs in time proportional to the line. Only what programs print counts: nothing while a full-screen program such as vim has the screen, and once the shell integration marks prompts, nothing on the prompt or the command line. Colours follow the text into history, under the selection, search matches and hint labels.
+
+A line notifies and marks the tab once, when it ends, so a question left waiting on its line, such as `[y/N]`, is coloured but does not notify. Each trigger notifies about a pane at most every ten seconds, and `enabled = false` under `[app.notifications]` turns these off with the others. Triggers run in the app, for panes open in a window: what a session prints while detached, and what a reattach replays, are not checked.
+
+There can be up to 64. A regex that does not parse, can match empty text or is longer than 1024 bytes is an error that `peri config check` reports, as is a trigger that does nothing.
+
 ## Security
 
 See [SECURITY.md](SECURITY.md) for the threat model. `peri doctor` checks directory permissions, config validity, PATH hygiene and the terminal in one report.
