@@ -4,6 +4,7 @@
 //! frame format, and its text is stripped and capped before anyone shows it.
 
 mod error;
+mod heartbeat;
 mod link;
 mod outbox;
 mod process;
@@ -15,6 +16,8 @@ use perilune_proto::{
 };
 
 pub use error::RemoteError;
+pub use heartbeat::Timings;
+pub(crate) use heartbeat::watch;
 pub(crate) use link::{SshLink, SshReader};
 pub(crate) use outbox::Outbox;
 pub use ssh::SshSettings;

@@ -116,17 +116,21 @@ fn in_background(work: impl FnOnce() + Send + 'static) {
 fn exit_of(leader: Pid) -> Option<Option<i32>> {
     let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
     match waitid(WaitId::Pid(leader), options) {
-        Ok(Some(status)) => Some(status.exit_status()),
-        Ok(None) => None,
+        // macOS reports a stopped child too, which has not exited.
+        Ok(Some(status)) if status.exited() || status.killed() || status.dumped() => {
+            Some(status.exit_status())
+        }
+        Ok(_) => None,
         // Only a child that is already reaped has no status, which never happens before drop.
         Err(_) => Some(None),
     }
 }
 
-/// Signals every process in the group. One that has emptied is not an error.
+/// Signals every process in the group. One that has emptied is not an error, nor one left
+/// with only its unreaped leader, which macOS answers with EPERM.
 fn signal(group: Pid, signal: Signal) {
     match kill_process_group(group, signal) {
-        Ok(()) | Err(rustix::io::Errno::SRCH) => {}
+        Ok(()) | Err(rustix::io::Errno::SRCH | rustix::io::Errno::PERM) => {}
         Err(err) => eprintln!("perilune: could not signal ssh: {err}"),
     }
 }
@@ -175,6 +179,18 @@ mod tests {
         stdout.read_to_string(&mut rest).unwrap();
         assert_eq!(rest, "");
         assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn a_stopped_child_has_not_exited_and_still_stops() {
+        let (process, mut stdout) = wrapper();
+        rustix::process::kill_process_group(process.group, Signal::STOP).unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!process.has_exited(), "stopped is not ended");
+        process.stop();
+        let mut rest = String::new();
+        stdout.read_to_string(&mut rest).unwrap();
+        assert!(process.has_exited());
     }
 
     #[test]

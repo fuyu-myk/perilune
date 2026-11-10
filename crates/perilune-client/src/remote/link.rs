@@ -8,7 +8,7 @@ use std::process::{ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use perilune_proto::{FrameError, HostAlias, HostMessage, MarkKey, PROXY_MAGIC, read_frame};
 
@@ -74,9 +74,27 @@ pub(crate) struct LinkState {
     stderr_closed: Mutex<mpsc::Receiver<()>>,
     timed_out: AtomicBool,
     backlogged: AtomicBool,
+    /// When the host last sent anything.
+    heard: Mutex<Instant>,
+    /// The host stopped answering, so the link was ended.
+    silent: AtomicBool,
 }
 
 impl LinkState {
+    pub(crate) fn last_heard(&self) -> Instant {
+        *self.heard.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn heard_now(&self) {
+        *self.heard.lock().unwrap_or_else(PoisonError::into_inner) = Instant::now();
+    }
+
+    /// The host stopped answering, so the link is ended, and says why.
+    pub(crate) fn went_quiet(&self) {
+        self.silent.store(true, Ordering::Release);
+        self.process.stop();
+    }
+
     pub(crate) fn process(&self) -> &Arc<Process> {
         &self.process
     }
@@ -95,6 +113,9 @@ impl LinkState {
         }
         if self.backlogged.load(Ordering::Acquire) {
             return RemoteError::Backlog.into();
+        }
+        if self.silent.load(Ordering::Acquire) {
+            return RemoteError::Silent { host }.into();
         }
         if !is_link_end(&err) {
             return err;
@@ -123,6 +144,8 @@ impl LinkState {
             stderr_closed: Mutex::new(closed),
             timed_out: AtomicBool::new(false),
             backlogged: AtomicBool::new(false),
+            heard: Mutex::new(Instant::now()),
+            silent: AtomicBool::new(false),
         })
     }
 }
@@ -181,6 +204,8 @@ impl SshLink {
             stderr_closed: Mutex::new(stderr_closed),
             timed_out: AtomicBool::new(false),
             backlogged: AtomicBool::new(false),
+            heard: Mutex::new(Instant::now()),
+            silent: AtomicBool::new(false),
         });
         let deadline = arm_deadline(Arc::downgrade(&state));
         Ok(Self {
@@ -278,7 +303,10 @@ impl SshReader {
     /// The next message. The link ending is always an error, saying why it ended.
     pub(crate) fn recv(&mut self) -> Result<Option<HostMessage>> {
         match read_frame(&mut self.reader) {
-            Ok(Some(message)) => Ok(Some(message)),
+            Ok(Some(message)) => {
+                self.state.heard_now();
+                Ok(Some(message))
+            }
             Ok(None) => Err(self.state.explain(ClientError::Closed)),
             Err(err) => Err(self.state.explain(err.into())),
         }

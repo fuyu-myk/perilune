@@ -41,6 +41,8 @@ const SHARED: &str =
 pub struct SshSettings {
     program: PathBuf,
     peri: Option<PeriPath>,
+    /// Not even an existing master connection is used, as after one refused a session.
+    alone: bool,
 }
 
 impl SshSettings {
@@ -48,6 +50,15 @@ impl SshSettings {
         Self {
             program: config.ssh.clone(),
             peri: config.host(host).and_then(|host| host.peri.clone()),
+            alone: false,
+        }
+    }
+
+    /// These settings without the user's master connection, for a pane it refused.
+    pub fn alone(&self) -> Self {
+        Self {
+            alone: true,
+            ..self.clone()
         }
     }
 
@@ -59,6 +70,9 @@ impl SshSettings {
     pub fn arguments(&self, host: &HostAlias) -> Vec<String> {
         let mut arguments: Vec<String> =
             OPTIONS.iter().map(|option| (*option).to_owned()).collect();
+        if self.alone {
+            arguments.extend(["-o".to_owned(), "ControlPath=none".to_owned()]);
+        }
         arguments.push("--".to_owned());
         arguments.push(host.as_str().to_owned());
         arguments.push(remote_command(self.peri.as_ref()));
@@ -94,6 +108,7 @@ mod tests {
         SshSettings {
             program: PathBuf::from("/usr/bin/ssh"),
             peri: peri.map(|path| path.parse().unwrap()),
+            alone: false,
         }
     }
 
@@ -227,6 +242,21 @@ mod tests {
         assert!(at("$(command -v peri)") < at("-lc"));
         assert!(at("-lc") < at("/opt/homebrew/bin/peri"));
         assert!(at("/home/linuxbrew/.linuxbrew/bin/peri") < at("perilune-missing"));
+    }
+
+    #[test]
+    fn a_pane_a_master_refused_goes_without_one() {
+        let host: HostAlias = "devbox".parse().unwrap();
+        let shared = settings(None).arguments(&host);
+        let alone = settings(None).alone().arguments(&host);
+        let dash = alone.iter().position(|argument| argument == "--").unwrap();
+        assert_eq!(alone[dash - 2..dash], ["-o", "ControlPath=none"]);
+        assert_eq!(alone.len(), shared.len() + 2);
+        assert!(
+            !shared
+                .iter()
+                .any(|argument| argument.contains("ControlPath"))
+        );
     }
 
     #[test]

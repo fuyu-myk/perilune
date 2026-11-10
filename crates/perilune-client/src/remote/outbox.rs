@@ -127,6 +127,10 @@ impl Outbox {
         Ok(())
     }
 
+    pub(crate) fn link(&self) -> &Arc<LinkState> {
+        &self.link
+    }
+
     /// Sends what is queued, then closes ssh's input. A link that has stopped taking what
     /// is queued is ended after a while all the same.
     pub(crate) fn finish(&self) {

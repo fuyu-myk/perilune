@@ -499,3 +499,52 @@ fn the_proxy_asks_the_mark_key_so_the_link_never_does() {
     assert!(here.is_some());
     assert_eq!(over_link, here);
 }
+
+#[test]
+fn a_stalled_proxy_is_declared_dead() {
+    let Some(remote) = Remote::new() else {
+        return;
+    };
+    let (connection, hello) = remote
+        .connect("devbox", ProxyRequest::Spawn(spawn()))
+        .unwrap();
+    let (sender, mut receiver) = connection
+        .attach(AttachRequest {
+            size: size(),
+            env: hello.env,
+            replay_scrollback: false,
+        })
+        .unwrap();
+    let timings = perilune_client::Timings {
+        quiet: Duration::from_millis(300),
+        dead: Duration::from_millis(1500),
+        dead_after_wake: Duration::from_secs(1),
+    };
+    sender.watch(
+        timings,
+        std::sync::Arc::new(perilune_client::wake::Wakes::new()),
+    );
+    let (tx, ended) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        loop {
+            match receiver.recv() {
+                Ok(Some(_)) => {}
+                other => {
+                    tx.send(other).ok();
+                    return;
+                }
+            }
+        }
+    });
+    let pid = rustix::process::Pid::from_raw(remote.ssh_pid()).unwrap();
+    rustix::process::kill_process(pid, rustix::process::Signal::STOP).unwrap();
+    let started = Instant::now();
+    let ended = ended
+        .recv_timeout(WAIT)
+        .expect("the stalled link is never declared dead");
+    assert!(
+        matches!(ended, Err(ClientError::Remote(RemoteError::Silent { .. }))),
+        "{ended:?}"
+    );
+    assert!(started.elapsed() < Duration::from_secs(8));
+}

@@ -100,6 +100,8 @@ pub enum RemoteError {
     NoSession { host: HostAlias, id: SessionId },
     #[error("the link fell too far behind what was typed, so it was closed")]
     Backlog,
+    #[error("{host} stopped answering")]
+    Silent { host: HostAlias },
 }
 
 impl RemoteError {
@@ -139,10 +141,50 @@ impl RemoteError {
     pub fn retryable(&self) -> bool {
         matches!(
             self,
-            Self::Timeout { .. } | Self::Unreachable { .. } | Self::Ended { .. } | Self::Backlog
+            Self::Timeout { .. }
+                | Self::Unreachable { .. }
+                | Self::Ended { .. }
+                | Self::Backlog
+                | Self::Silent { .. }
         )
     }
 }
+
+impl RemoteError {
+    /// Whether the host's name could not be looked up, as when its network is gone.
+    pub fn name_unresolved(&self) -> bool {
+        matches!(self, Self::Unreachable { said, .. } if says(said, UNRESOLVED))
+    }
+
+    /// Whether a shared master connection refused another session on it, as sshd's
+    /// MaxSessions makes it do, or had died.
+    pub fn shared_connection_refused(&self) -> bool {
+        match self {
+            Self::Ended { stderr, .. } | Self::Unreachable { said: stderr, .. } => {
+                says(stderr, SHARED_REFUSED)
+            }
+            _ => false,
+        }
+    }
+}
+
+fn says(text: &str, phrases: &[&str]) -> bool {
+    let text = text.to_lowercase();
+    phrases.iter().any(|phrase| text.contains(phrase))
+}
+
+const UNRESOLVED: &[&str] = &[
+    "could not resolve hostname",
+    "name or service not known",
+    "nodename nor servname provided",
+    "temporary failure in name resolution",
+    "no address associated with hostname",
+];
+const SHARED_REFUSED: &[&str] = &[
+    "session open refused",
+    "session request failed",
+    "mux_client_request_session",
+];
 
 /// The OS and machine the remote command named when it found no peri.
 fn missing_on(stderr: &str) -> Option<(String, String)> {
@@ -283,6 +325,26 @@ mod tests {
         assert!(matches!(err, RemoteError::TooOld { .. }), "{err:?}");
         let unclear = ended(Some(1), "Connection refused by the profile\n");
         assert!(matches!(unclear, RemoteError::Ended { .. }), "{unclear:?}");
+    }
+
+    #[test]
+    fn a_name_that_does_not_resolve_and_a_full_master_are_told_apart() {
+        let unresolved = ended(
+            Some(255),
+            "ssh: Could not resolve hostname devbox: nodename nor servname provided",
+        );
+        assert!(unresolved.name_unresolved());
+        assert!(!unresolved.shared_connection_refused());
+        let refused = ended(
+            Some(255),
+            "mux_client_request_session: session request failed: Session open refused by peer",
+        );
+        assert!(refused.shared_connection_refused());
+        assert!(!refused.name_unresolved());
+        assert!(refused.retryable());
+        let silent = RemoteError::Silent { host: host() };
+        assert!(silent.retryable());
+        assert_eq!(silent.to_string(), "devbox stopped answering");
     }
 
     #[test]

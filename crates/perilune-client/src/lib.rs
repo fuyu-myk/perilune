@@ -10,6 +10,7 @@ mod harness;
 pub mod layout;
 mod remote;
 mod spawn;
+pub mod wake;
 
 use std::io::{self, Read, Write};
 use std::os::unix::net::UnixStream;
@@ -28,7 +29,7 @@ pub use agents::{
 };
 pub use discovery::{SessionEntry, list_sessions, live_sessions, prune_stale};
 pub use harness::{Harness, Homes, ResumeCommand};
-pub use remote::{RemoteError, SshSettings};
+pub use remote::{RemoteError, SshSettings, Timings};
 pub use spawn::{SpawnOptions, default_shell, host_binary, sibling_binary, spawn_host};
 
 const QUERY_TIMEOUT: Duration = Duration::from_secs(3);
@@ -262,6 +263,20 @@ impl SessionSender {
     /// after the last sender is dropped.
     pub fn is_remote(&self) -> bool {
         matches!(self.0, Sink::Ssh(_))
+    }
+
+    /// Asks a remote host something after a quiet spell, and ends the link when it stays
+    /// silent, so the receiving half says the host stopped answering. Nothing for a session
+    /// on this machine, whose socket says at once when its host goes.
+    pub fn watch(&self, timings: Timings, wakes: Arc<wake::Wakes>) {
+        if let Sink::Ssh(outbox) = &self.0 {
+            remote::watch(
+                Arc::downgrade(outbox),
+                Arc::downgrade(outbox.link()),
+                timings,
+                wakes,
+            );
+        }
     }
 
     /// Detaches and closes the connection; the session keeps running.
