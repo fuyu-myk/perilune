@@ -270,7 +270,7 @@ fn pane_body<'a>(
             Some("This session is attached in another window or terminal.".to_owned())
         }
         PaneState::Lost(reason) => Some(match (pane.host(), reason) {
-            (Some(host), Some(reason)) => format!("The connection to {host} ended: {reason}"),
+            (Some(_), Some(reason)) => sentence(reason),
             (Some(host), None) => format!("The connection to {host} ended."),
             (None, _) => "The session host stopped unexpectedly.".to_owned(),
         }),
@@ -294,6 +294,15 @@ fn pane_body<'a>(
             .flatten(),
     )
     .into()
+}
+
+/// `text` with a capital first letter, as a banner shows it.
+fn sentence(text: &str) -> String {
+    let mut chars = text.chars();
+    chars
+        .next()
+        .map(|first| first.to_uppercase().chain(chars).collect())
+        .unwrap_or_default()
 }
 
 /// The top right corner of a pane: "COPY" while it is in copy mode, then "Broadcasting"

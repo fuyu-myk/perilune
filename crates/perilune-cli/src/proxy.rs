@@ -8,10 +8,12 @@ use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result};
 use perilune_client::{
-    Connection, SpawnOptions, default_shell, host_binary, refreshable_env, spawn_host,
+    ClientError, Connection, SpawnOptions, default_shell, host_binary, refreshable_env, spawn_host,
 };
 use perilune_config::Paths;
 use perilune_proto::{
@@ -73,8 +75,26 @@ fn mark_key(paths: &Paths, id: SessionId) -> Option<MarkKey> {
 }
 
 fn end_session(paths: &Paths, id: SessionId) {
-    if let Err(err) = Connection::open(paths, id).and_then(Connection::kill) {
-        eprintln!("peri proxy: could not end session {id}: {err}");
+    match Connection::open(paths, id).and_then(Connection::kill) {
+        Ok(()) | Err(ClientError::NotRunning(_)) => {}
+        Err(err) => eprintln!("peri proxy: could not end session {id}: {err}"),
+    }
+}
+
+/// A session the proxy started, which ends unless the app attaches it, whichever way the
+/// link ends first.
+struct Unseen {
+    paths: Paths,
+    id: SessionId,
+    attached: AtomicBool,
+    ended: AtomicBool,
+}
+
+impl Unseen {
+    fn end_unless_attached(&self) {
+        if !self.attached.load(Ordering::Acquire) && !self.ended.swap(true, Ordering::AcqRel) {
+            end_session(&self.paths, self.id);
+        }
     }
 }
 
@@ -113,7 +133,12 @@ fn answer(paths: &Paths, request: ProxyRequest) -> Result<Option<Found>> {
 
 fn start(paths: &Paths, spawn: RemoteSpawn) -> Result<Option<Found>> {
     let id = spawn_host(paths, &spawn_options(spawn)?)?;
-    Ok(connect(paths, id)?.map(|socket| Found {
+    let socket = connect(paths, id).inspect_err(|_| end_session(paths, id))?;
+    let Some(socket) = socket else {
+        end_session(paths, id);
+        return Ok(None);
+    };
+    Ok(Some(Found {
         id,
         socket,
         started: true,
@@ -165,25 +190,28 @@ fn hex([r, g, b]: [u8; 3]) -> String {
 /// app goes before attaching it, as then nobody has seen it.
 fn relay(mut input: File, mut output: File, found: Found, paths: &Paths) -> Result<ExitCode> {
     let mut upstream = found.socket.try_clone()?;
-    let unseen = found.started.then(|| (paths.clone(), found.id));
+    let unseen = found.started.then(|| {
+        Arc::new(Unseen {
+            paths: paths.clone(),
+            id: found.id,
+            attached: AtomicBool::new(false),
+            ended: AtomicBool::new(false),
+        })
+    });
+    let theirs = unseen.clone();
     std::thread::spawn(move || {
-        match forward_until_attach(&mut input, &mut upstream) {
+        let attached = theirs.as_ref().map(|unseen| &unseen.attached);
+        match forward_until_attach(&mut input, &mut upstream, attached) {
             Ok(true) => {
                 if let Err(err) = io::copy(&mut input, &mut upstream) {
                     eprintln!("peri proxy: reading from ssh failed: {err}");
                 }
             }
-            Ok(false) => {
-                if let Some((paths, id)) = &unseen {
-                    end_session(paths, *id);
-                }
-            }
-            Err(err) => {
-                eprintln!("peri proxy: reading from ssh failed: {err}");
-                if let Some((paths, id)) = &unseen {
-                    end_session(paths, *id);
-                }
-            }
+            Ok(false) => {}
+            Err(err) => eprintln!("peri proxy: reading from ssh failed: {err}"),
+        }
+        if let Some(unseen) = &theirs {
+            unseen.end_unless_attached();
         }
         // The app is gone; ending the socket ends the copy below, then the proxy.
         if let Err(err) = upstream.shutdown(std::net::Shutdown::Both) {
@@ -191,7 +219,12 @@ fn relay(mut input: File, mut output: File, found: Found, paths: &Paths) -> Resu
         }
     });
     let mut downstream = found.socket;
-    match io::copy(&mut downstream, &mut output) {
+    let copied = io::copy(&mut downstream, &mut output);
+    // The proxy may end here, before the thread above, so this side ends it too.
+    if let Some(unseen) = &unseen {
+        unseen.end_unless_attached();
+    }
+    match copied {
         Ok(_) => Ok(ExitCode::SUCCESS),
         Err(err) if err.kind() == io::ErrorKind::BrokenPipe => Ok(ExitCode::SUCCESS),
         Err(err) => Err(err).context("writing to ssh failed"),
@@ -199,16 +232,25 @@ fn relay(mut input: File, mut output: File, found: Found, paths: &Paths) -> Resu
 }
 
 /// Passes the app's frames on unchanged until one attaches; false when the link ends
-/// first.
-fn forward_until_attach(input: &mut impl Read, upstream: &mut impl Write) -> Result<bool> {
+/// first. `attached` is set before the attaching frame goes, so a session is never ended
+/// once its app may have attached it.
+fn forward_until_attach(
+    input: &mut impl Read,
+    upstream: &mut impl Write,
+    attached: Option<&AtomicBool>,
+) -> Result<bool> {
     loop {
         let Some(payload) = read_payload(input)? else {
             return Ok(false);
         };
+        let attaching = matches!(decode(&payload), Ok(ClientMessage::Attach(_)));
+        if attaching && let Some(attached) = attached {
+            attached.store(true, Ordering::Release);
+        }
         let len = u32::try_from(payload.len()).context("a frame too long to pass on")?;
         upstream.write_all(&len.to_be_bytes())?;
         upstream.write_all(&payload)?;
-        if matches!(decode(&payload), Ok(ClientMessage::Attach(_))) {
+        if attaching {
             return Ok(true);
         }
     }
@@ -240,13 +282,18 @@ mod tests {
         wire.extend(b"raw bytes after attaching");
         let mut input = wire.as_slice();
         let mut passed = Vec::new();
-        assert!(forward_until_attach(&mut input, &mut passed).unwrap());
+        let attached = AtomicBool::new(false);
+        assert!(forward_until_attach(&mut input, &mut passed, Some(&attached)).unwrap());
+        assert!(attached.load(Ordering::Acquire));
         assert_eq!(passed, wire[..wire.len() - 25]);
         assert_eq!(input, b"raw bytes after attaching");
 
         let hello = encode(&ClientMessage::hello()).unwrap();
         let mut passed = Vec::new();
-        assert!(!forward_until_attach(&mut hello.as_slice(), &mut passed).unwrap());
+        let attached = AtomicBool::new(false);
+        let mut input = hello.as_slice();
+        assert!(!forward_until_attach(&mut input, &mut passed, Some(&attached)).unwrap());
+        assert!(!attached.load(Ordering::Acquire));
         assert_eq!(passed, hello);
     }
 

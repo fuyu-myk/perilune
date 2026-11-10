@@ -23,6 +23,22 @@ pub enum Closing {
     End,
 }
 
+/// A pane closed before its session showed, and what becomes of that session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Abandoned {
+    closing: Closing,
+    /// The session a remote pane coming back asked for, which its host may have replaced.
+    asked: Option<SessionId>,
+}
+
+impl Abandoned {
+    /// Whether the session that turned up ends: when closing ends it, or when it was
+    /// started in place of the one asked for, so nobody has seen it.
+    fn ends(self, shown: SessionId) -> bool {
+        self.closing == Closing::End || self.asked.is_some_and(|asked| asked != shown)
+    }
+}
+
 /// What a new window takes in, instead of restoring tabs or starting a session.
 pub enum Adopted {
     /// A pane moved out of its tab, in a tab of its own.
@@ -198,7 +214,11 @@ impl App {
                 arrival,
             } => {
                 let Some(state) = self.panes.get_mut(&pane) else {
-                    if self.abandoned.remove(&pane) == Some(Closing::End) {
+                    if self
+                        .abandoned
+                        .remove(&pane)
+                        .is_some_and(|abandoned| abandoned.ends(info.id))
+                    {
                         self.end_unseen(&sender, info.id);
                     }
                     if sender.detach().is_err() {
@@ -272,6 +292,7 @@ impl App {
                 }
             }
             AppEvent::Disconnected { pane, reason } => {
+                self.remote.forget(pane);
                 if let Some(pane) = self.panes.get_mut(&pane)
                     && pane.state == PaneState::Running
                 {
@@ -540,13 +561,19 @@ impl App {
         let Some(mut pane) = self.panes.remove(&pane) else {
             return;
         };
+        self.remote.forget(pane.id);
         if pane.state == PaneState::Connecting {
             let unseen = if pane.new_session {
                 Closing::End
             } else {
                 closing
             };
-            self.abandoned.insert(pane.id, unseen);
+            let asked = pane.is_remote().then(|| pane.saved_session()).flatten();
+            let abandoned = Abandoned {
+                closing: unseen,
+                asked,
+            };
+            self.abandoned.insert(pane.id, abandoned);
         }
         if closing == Closing::End {
             match pane.session_id() {
@@ -627,5 +654,32 @@ impl App {
             pane.detach();
         }
         iced::exit()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_session_started_in_place_of_the_one_asked_for_ends_with_its_pane() {
+        let asked: SessionId = "abcdefgh".parse().unwrap();
+        let other: SessionId = "zzzzzzzz".parse().unwrap();
+        let detached = Abandoned {
+            closing: Closing::Detach,
+            asked: Some(asked),
+        };
+        assert!(!detached.ends(asked), "the session asked for is kept");
+        assert!(detached.ends(other), "nobody has seen its replacement");
+        let ended = Abandoned {
+            closing: Closing::End,
+            asked: None,
+        };
+        assert!(ended.ends(other));
+        let local = Abandoned {
+            closing: Closing::Detach,
+            asked: None,
+        };
+        assert!(!local.ends(other));
     }
 }

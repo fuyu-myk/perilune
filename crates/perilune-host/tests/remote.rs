@@ -349,7 +349,7 @@ fn a_host_without_peri_says_what_to_install_for_its_system() {
         "{said}"
     );
     assert!(said.contains(&system), "{said}");
-    assert!(said.contains("[remote.hosts.noperi] peri"), "{said}");
+    assert!(said.contains("[remote.hosts.\"noperi\"]"), "{said}");
 }
 
 #[test]

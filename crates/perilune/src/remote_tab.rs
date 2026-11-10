@@ -2,6 +2,7 @@
 //! remote pane, panes coming back after a relaunch, and what their hosts tell the app.
 
 use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
 
 use iced::{Task, window};
 use perilune_client::SshSettings;
@@ -17,25 +18,34 @@ use crate::workspace::{WindowState, input_targets};
 /// Pastes into a pane on another machine are at most this long. A longer one could fill the
 /// link's queue, which ends the link rather than send typing with a gap in it.
 const MAX_REMOTE_PASTE: usize = 1024 * 1024;
+/// How long a host has to answer Copy Last Output.
+const OUTPUT_PATIENCE: Duration = Duration::from_secs(10);
 
 /// What the app remembers about the hosts its remote panes reach.
 #[derive(Default)]
 pub struct RemoteState {
     /// Hosts already warned that logging out there ends their sessions.
     warned_linger: HashSet<HostAlias>,
-    /// Remote panes asked for their last output, with the window that asked.
-    awaiting_output: HashMap<PaneId, window::Id>,
+    /// Remote panes asked for their last output, with the window that asked and when.
+    awaiting_output: HashMap<PaneId, (window::Id, Instant)>,
 }
 
 impl RemoteState {
-    fn expect_output(&mut self, pane: PaneId, window: window::Id) {
-        self.awaiting_output.insert(pane, window);
+    fn expect_output(&mut self, pane: PaneId, window: window::Id, now: Instant) {
+        self.awaiting_output.insert(pane, (window, now));
     }
 
-    /// The window that asked `pane` for its last output. Output nobody asked for has none,
-    /// so a host cannot fill the clipboard on its own.
-    fn asked_output(&mut self, pane: PaneId) -> Option<window::Id> {
-        self.awaiting_output.remove(&pane)
+    /// The window that asked `pane` for its last output, if it asked lately. Output nobody
+    /// asked for, or that comes long after, has none, so a host cannot fill the clipboard
+    /// on its own.
+    fn asked_output(&mut self, pane: PaneId, now: Instant) -> Option<window::Id> {
+        let (window, asked) = self.awaiting_output.remove(&pane)?;
+        (now.saturating_duration_since(asked) <= OUTPUT_PATIENCE).then_some(window)
+    }
+
+    /// Forgets what a pane that went or lost its link was waiting for.
+    pub fn forget(&mut self, pane: PaneId) {
+        self.awaiting_output.remove(&pane);
     }
 }
 
@@ -130,13 +140,13 @@ impl App {
             let reason = "the pane is not connected to its host".to_owned();
             return Some(Task::done(Message::LastOutput(window, Err(reason))));
         }
-        self.remote.expect_output(id, window);
+        self.remote.expect_output(id, window, Instant::now());
         Some(Task::none())
     }
 
     /// A remote pane's last output arrived over its link.
     pub fn remote_last_output(&mut self, pane: PaneId, text: Option<String>) -> Task<Message> {
-        match self.remote.asked_output(pane) {
+        match self.remote.asked_output(pane, Instant::now()) {
             Some(window) => Task::done(Message::LastOutput(window, Ok(text))),
             None => Task::none(),
         }
@@ -251,12 +261,26 @@ mod tests {
     }
 
     #[test]
-    fn only_output_that_was_asked_for_is_taken() {
+    fn only_output_that_was_asked_for_lately_is_taken() {
         let mut state = RemoteState::default();
         let window = window::Id::unique();
-        assert_eq!(state.asked_output(7), None);
-        state.expect_output(7, window);
-        assert_eq!(state.asked_output(7), Some(window));
-        assert_eq!(state.asked_output(7), None, "once per question");
+        let now = Instant::now();
+        assert_eq!(state.asked_output(7, now), None);
+        state.expect_output(7, window, now);
+        assert_eq!(
+            state.asked_output(7, now + OUTPUT_PATIENCE / 2),
+            Some(window)
+        );
+        assert_eq!(state.asked_output(7, now), None, "once per question");
+
+        state.expect_output(7, window, now);
+        assert_eq!(
+            state.asked_output(7, now + OUTPUT_PATIENCE * 2),
+            None,
+            "too late"
+        );
+        state.expect_output(8, window, now);
+        state.forget(8);
+        assert_eq!(state.asked_output(8, now), None, "the pane went");
     }
 }

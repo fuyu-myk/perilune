@@ -100,7 +100,8 @@ impl LinkState {
             return err;
         }
         let code = self.process.exit_code(GRACE);
-        // What ssh said last, once it has said all of it.
+        // What ssh said last, once it has said all of it. Its end is told only once, after
+        // which the channel says it has gone.
         let closed = self
             .stderr_closed
             .lock()

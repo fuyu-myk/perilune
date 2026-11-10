@@ -102,7 +102,7 @@ pub struct App {
     pub trigger_gap: crate::triggers::alert::TriggerGap,
     /// Secure Keyboard Entry, held on while the setting asks and a window is in front.
     pub secure_input: perilune_macos::SecureInput,
-    pub abandoned: HashMap<PaneId, crate::lifecycle::Closing>,
+    pub abandoned: HashMap<PaneId, crate::lifecycle::Abandoned>,
     pub hovered_link: Option<(PaneId, String)>,
     pub settings: Option<crate::settings::SettingsWindow>,
     pub menu: Option<crate::menu::MenuBar>,

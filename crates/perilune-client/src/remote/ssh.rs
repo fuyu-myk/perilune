@@ -67,8 +67,9 @@ impl SshSettings {
 }
 
 /// Runs the first peri found as the proxy: the user's own path for the host, their home's,
-/// PATH's, then the one their login shell's profile puts on PATH, reading only the final
-/// line so whatever the profile prints is skipped, and only then the shared folders. The
+/// PATH's, then the one their login shell's profile puts on PATH, reading only the last
+/// line that is a path so whatever the profile prints is skipped, and only then the shared
+/// folders. csh and tcsh have no `command -v`, so that lookup finds nothing there. The
 /// remote's login shell reads this, so it is one line with no `'`, `\` or `!`, which
 /// bash, zsh, fish and tcsh all leave alone inside single quotes.
 fn remote_command(peri: Option<&PeriPath>) -> String {
@@ -79,7 +80,7 @@ fn remote_command(peri: Option<&PeriPath>) -> String {
     let run = "if [ -f \"$p\" ] && [ -x \"$p\" ]; then exec \"$p\" proxy; fi";
     format!(
         "sh -c 'for p in {first}{OWN}; do {run}; done; \
-         p=\"$(\"${{SHELL:-sh}}\" -lc \"command -v peri\" </dev/null 2>/dev/null | tail -n1)\"; \
+         p=\"$(\"${{SHELL:-sh}}\" -lc \"command -v peri\" </dev/null 2>/dev/null | grep \"^/\" | tail -n1)\"; \
          {run}; for p in {SHARED}; do {run}; done; \
          echo \"perilune-missing $(uname -s) $(uname -m)\" >&2; exit 127'"
     )
@@ -174,6 +175,11 @@ mod tests {
             ),
         );
         script(&root.join("nologin"), "echo welcome");
+        // A profile whose last word is not a path, as a logout file might print.
+        script(
+            &root.join("chatty"),
+            &format!("echo {}; echo bye", root.join("hidden/peri").display()),
+        );
         let command = remote_command(None);
         let shells = [
             "/bin/sh",
@@ -197,6 +203,12 @@ mod tests {
             let found = run("login");
             assert_eq!(
                 String::from_utf8_lossy(&found.stdout),
+                "ran proxy\n",
+                "{shell}"
+            );
+            let chatty = run("chatty");
+            assert_eq!(
+                String::from_utf8_lossy(&chatty.stdout),
                 "ran proxy\n",
                 "{shell}"
             );

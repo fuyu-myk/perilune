@@ -51,21 +51,19 @@ impl Process {
     pub(crate) fn stop(self: &Arc<Self>) {
         signal(self.group, Signal::TERM);
         let process = Arc::clone(self);
-        std::thread::spawn(move || {
+        in_background(move || {
             std::thread::sleep(STOP_GRACE);
             signal(process.group, Signal::KILL);
         });
     }
 
-    /// Stops ssh unless it leaves on its own within `patience`.
+    /// Gives ssh up to `patience` to leave on its own, then stops the group, which ends
+    /// anything ssh left behind even when ssh itself has gone.
     pub(crate) fn stop_after(self: &Arc<Self>, patience: Duration) {
         let process = Arc::clone(self);
-        std::thread::spawn(move || {
+        in_background(move || {
             let deadline = Instant::now() + patience;
-            while Instant::now() < deadline {
-                if process.has_exited() {
-                    return;
-                }
+            while Instant::now() < deadline && !process.has_exited() {
                 std::thread::sleep(POLL * 2);
             }
             process.stop();
@@ -82,7 +80,7 @@ impl Drop for Process {
         let group = self.group;
         signal(group, Signal::TERM);
         // Stopped and reaped off this thread, which may be the UI's.
-        std::thread::spawn(move || {
+        in_background(move || {
             let deadline = Instant::now() + STOP_GRACE;
             while exit_of(group).is_none() && Instant::now() < deadline {
                 std::thread::sleep(POLL);
@@ -92,6 +90,25 @@ impl Drop for Process {
                 eprintln!("perilune: could not reap ssh: {err}");
             }
         });
+    }
+}
+
+/// Runs `work` on a thread of its own, or here should the OS have no thread to give.
+fn in_background(work: impl FnOnce() + Send + 'static) {
+    let slot = Arc::new(Mutex::new(Some(work)));
+    let theirs = Arc::clone(&slot);
+    let spawned = std::thread::Builder::new().spawn(move || {
+        let work = theirs.lock().unwrap_or_else(PoisonError::into_inner).take();
+        if let Some(work) = work {
+            work();
+        }
+    });
+    if let Err(err) = spawned {
+        eprintln!("perilune: no thread to stop ssh on, so stopping it here: {err}");
+        let work = slot.lock().unwrap_or_else(PoisonError::into_inner).take();
+        if let Some(work) = work {
+            work();
+        }
     }
 }
 

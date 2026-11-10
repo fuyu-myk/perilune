@@ -10,6 +10,10 @@ const RELEASES: &str = "https://github.com/fuyu-myk/perilune/releases";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// What the remote command prints when it finds no peri, before its OS and machine.
 const MISSING_MARKER: &str = "perilune-missing ";
+/// ssh's exit code when it fails itself rather than passing on the remote command's.
+const SSH_FAILED: i32 = 255;
+/// A command line peri does not understand, as from a peri older than its subcommand.
+const USAGE: i32 = 2;
 
 const HOST_KEY: &[&str] = &[
     "host key verification failed",
@@ -60,7 +64,7 @@ pub enum RemoteError {
     #[error("Connect once with `ssh {host}` in a terminal to check its host key.")]
     HostKey { host: HostAlias },
     #[error(
-        "Perilune isn't installed on {host} ({os} {arch}). {}, or set [remote.hosts.{host}] peri.",
+        "Perilune isn't installed on {host} ({os} {arch}). {}, or set peri under [remote.hosts.\"{host}\"].",
         install(os, arch)
     )]
     NotInstalled {
@@ -99,22 +103,25 @@ pub enum RemoteError {
 }
 
 impl RemoteError {
-    /// What a link that ended before the proxy answered says went wrong.
+    /// What a link that ended before the proxy answered says went wrong. ssh exits 255
+    /// when it fails itself, so only then is what it said taken for its own failure; with
+    /// any other code it came from the far side, such as a profile printing an error.
     pub(crate) fn ended(host: HostAlias, code: Option<i32>, stderr: &str) -> Self {
         let said = stderr.to_lowercase();
         let says = |phrases: &[&str]| phrases.iter().any(|phrase| said.contains(phrase));
+        let ssh_failed = code == Some(SSH_FAILED);
         if code == Some(127)
             && let Some((os, arch)) = missing_on(stderr)
         {
             return Self::NotInstalled { host, os, arch };
         }
-        if says(HOST_KEY) {
+        if ssh_failed && says(HOST_KEY) {
             Self::HostKey { host }
-        } else if says(AUTH) {
+        } else if ssh_failed && says(AUTH) {
             Self::Auth { host }
-        } else if says(TOO_OLD) {
+        } else if code == Some(USAGE) && says(TOO_OLD) {
             Self::TooOld { host }
-        } else if says(UNREACHABLE) {
+        } else if ssh_failed && says(UNREACHABLE) {
             Self::Unreachable {
                 host,
                 said: stderr.to_owned(),
@@ -249,7 +256,7 @@ mod tests {
                 "Perilune isn't installed on devbox (Linux x86_64). Install {version}: \
                  download perilune-{version}-linux-x86_64.tar.gz from \
                  https://github.com/fuyu-myk/perilune/releases and put peri and perilune-host \
-                 in ~/.local/bin, or set [remote.hosts.devbox] peri."
+                 in ~/.local/bin, or set peri under [remote.hosts.\"devbox\"]."
             )
         );
         let mac = ended(Some(127), "perilune-missing Darwin arm64").to_string();
@@ -265,6 +272,17 @@ mod tests {
         );
         let odd = ended(Some(127), "perilune-missing Linux $(id)\u{1b}[2J").to_string();
         assert!(odd.contains("(Linux unknown)"), "{odd}");
+    }
+
+    #[test]
+    fn what_a_remote_profile_prints_is_not_taken_for_ssh_failing() {
+        // ssh exits 255 when it fails itself; anything else came from the far side.
+        let said = "bash: /home/me/.cargo/env: Permission denied\n\
+                    error: unrecognized subcommand 'proxy'\n";
+        let err = ended(Some(2), said);
+        assert!(matches!(err, RemoteError::TooOld { .. }), "{err:?}");
+        let unclear = ended(Some(1), "Connection refused by the profile\n");
+        assert!(matches!(unclear, RemoteError::Ended { .. }), "{unclear:?}");
     }
 
     #[test]
