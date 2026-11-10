@@ -347,6 +347,8 @@ Cmd-Shift-E labels every link, path and commit hash on the focused pane's screen
 
 See [SECURITY.md](SECURITY.md) for the threat model. `peri doctor` checks directory permissions, config validity, PATH hygiene and the terminal in one report.
 
+On macOS, `secure_keyboard_entry = true` under `[app]`, or the switch in Settings > Shell, turns on Secure Keyboard Entry while a Perilune window is in front, so no other app can read what you type. It goes off when you switch away, so other apps keep their own keys.
+
 ## Development
 
 ```bash

@@ -96,6 +96,8 @@ pub struct App {
     pub pending_adopt: VecDeque<PaneId>,
     pub live_at_launch: Vec<SessionId>,
     pub last_notification: Option<std::time::Instant>,
+    /// Secure Keyboard Entry, held on while the setting asks and a window is in front.
+    pub secure_input: perilune_macos::SecureInput,
     pub abandoned: HashMap<PaneId, crate::lifecycle::Closing>,
     pub hovered_link: Option<(PaneId, String)>,
     pub settings: Option<crate::settings::SettingsWindow>,
@@ -168,6 +170,7 @@ pub fn boot() -> (App, Task<Message>) {
         pending_adopt: VecDeque::new(),
         live_at_launch: Vec::new(),
         last_notification: None,
+        secure_input: perilune_macos::SecureInput::default(),
         agents: crate::agents::AgentsState::default(),
         abandoned: HashMap::new(),
         hovered_link: None,
@@ -682,6 +685,7 @@ impl App {
         let backdrops = self.restyle_backdrops(&config);
         let quick_changed = config.quick_terminal != self.config.quick_terminal;
         self.config = config;
+        self.sync_secure_input();
         if let Some(settings) = self.settings.as_mut() {
             settings.state.refresh(&self.config);
         }

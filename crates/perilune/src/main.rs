@@ -33,6 +33,7 @@ mod palette;
 mod pane;
 mod quick;
 mod search;
+mod secure;
 mod settings;
 mod tab_drag;
 mod terminal_view;

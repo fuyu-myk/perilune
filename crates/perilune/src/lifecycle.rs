@@ -342,6 +342,7 @@ impl App {
                 window::Event::CloseRequested => self.close_settings(),
                 window::Event::Focused | window::Event::Unfocused => {
                     settings.focused = matches!(event, window::Event::Focused);
+                    self.sync_secure_input();
                     Task::none()
                 }
                 _ => Task::none(),
@@ -357,6 +358,7 @@ impl App {
                 if let Some(state) = self.windows.get_mut(&window) {
                     state.focused = focused;
                 }
+                self.sync_secure_input();
                 self.blink_on = true;
                 self.report_focus(window, focused);
                 return self.quick_focus(window, focused);

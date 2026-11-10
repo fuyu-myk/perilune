@@ -4,6 +4,10 @@
 
 use raw_window_handle::{HandleError, HasWindowHandle};
 
+mod secure_input;
+
+pub use secure_input::{SecureInput, SecureInputError};
+
 #[derive(Debug, thiserror::Error)]
 pub enum WindowError {
     #[error("the window has no native handle: {0}")]

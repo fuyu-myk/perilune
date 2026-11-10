@@ -112,6 +112,7 @@ pub fn shell<'a>(controls: &Controls<'a>) -> Vec<Element<'a, Message>> {
                     &["none", "left", "right", "both"],
                 ),
                 controls.switch("Copy on select", Field::CopyOnSelect),
+                controls.switch("Secure Keyboard Entry", Field::SecureKeyboardEntry),
                 controls.switch("Tab accepts suggestions", Field::TabSuggestion),
             ],
         ),

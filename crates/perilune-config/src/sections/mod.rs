@@ -38,6 +38,8 @@ pub struct AppConfig {
     pub option_as_alt: OptionAsAlt,
     pub close: CloseBehavior,
     pub copy_on_select: bool,
+    /// On macOS, while a Perilune window is in front, other apps cannot read what is typed.
+    pub secure_keyboard_entry: bool,
     pub notifications: NotificationConfig,
 }
 
@@ -57,6 +59,7 @@ impl Default for AppConfig {
             option_as_alt: OptionAsAlt::Left,
             close: CloseBehavior::Detach,
             copy_on_select: false,
+            secure_keyboard_entry: false,
             notifications: NotificationConfig::default(),
         }
     }

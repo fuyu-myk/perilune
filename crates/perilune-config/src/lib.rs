@@ -268,6 +268,13 @@ mod tests {
     }
 
     #[test]
+    fn secure_keyboard_entry_is_off_until_asked_for() {
+        assert!(!Config::default().app.secure_keyboard_entry);
+        let config = parse("[app]\nsecure_keyboard_entry = true\n").expect("parses");
+        assert!(config.app.secure_keyboard_entry);
+    }
+
+    #[test]
     fn new_tabs_start_at_home_unless_told_to_follow_the_pane() {
         assert_eq!(Config::default().session.start_in, StartIn::Home);
         let config = parse("[session]\nstart_in = \"current\"\n").expect("parses");
