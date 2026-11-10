@@ -12,10 +12,9 @@ use crate::{ClientError, Result};
 
 /// Typing and resizes waiting for a slow link, at most.
 const MAX_QUEUED: usize = 4 * 1024 * 1024;
-/// How long ssh has to leave on its own once all that was queued is written and its input
-/// closed.
-const GRACE: Duration = Duration::from_secs(2);
-/// How long a link that stopped taking what was queued is kept once closed.
+/// How long ssh has to leave on its own once its input is closed. It leaves as soon as the
+/// proxy ends, which sees the input end only after ssh has sent all it holds, so a kill
+/// queued behind a large paste on a slow link still goes out.
 const BACKSTOP: Duration = Duration::from_secs(30);
 
 /// Closing it, or dropping the last handle, sends what is queued and then closes ssh's
@@ -78,8 +77,8 @@ impl Queue {
         }
     }
 
-    /// Writes frames in order until closed and empty, then closes ssh's input and gives ssh
-    /// its grace, counted from there, so a kill queued behind a lot of typing still goes.
+    /// Writes frames in order until closed and empty, then closes ssh's input and leaves
+    /// ssh to end once the proxy has, with a backstop counted from there.
     fn write_out(&self, mut writer: impl Write, link: Weak<LinkState>) {
         while let Some(frame) = self.next() {
             if writer
@@ -94,7 +93,7 @@ impl Queue {
         }
         drop(writer);
         if let Some(link) = link.upgrade() {
-            link.process().stop_after(GRACE);
+            link.process().stop_after(BACKSTOP);
         }
     }
 }
@@ -132,7 +131,7 @@ impl Outbox {
     }
 
     /// Sends what is queued, then closes ssh's input. A link that has stopped taking what
-    /// is queued is ended after a while all the same.
+    /// is queued is ended after the backstop all the same.
     pub(crate) fn finish(&self) {
         if self.queue.close() {
             self.link.process().stop_after(BACKSTOP);
@@ -154,6 +153,8 @@ mod tests {
     use std::time::Instant;
 
     use super::*;
+
+    const GRACE: Duration = Duration::from_secs(2);
 
     fn piped(program: &str, args: &[&str]) -> (Arc<LinkState>, ChildStdin, ChildStdout) {
         let mut child = Command::new(program)
@@ -210,6 +211,20 @@ mod tests {
             matches!(why, ClientError::Remote(RemoteError::Backlog)),
             "{why:?}"
         );
+    }
+
+    #[test]
+    fn ssh_is_left_to_leave_on_its_own_once_its_input_closes() {
+        // Still sending what it holds well after its input closed, as over a slow link.
+        let (link, stdin, mut stdout) =
+            piped("/bin/sh", &["-c", "cat >/dev/null; sleep 3; echo sent"]);
+        let outbox = Outbox::start(stdin, Arc::clone(&link));
+        outbox.send(b"kill".to_vec()).unwrap();
+        outbox.finish();
+        let mut seen = String::new();
+        stdout.read_to_string(&mut seen).unwrap();
+        assert_eq!(seen, "sent\n", "ssh was not cut short");
+        assert_eq!(link.process().exit_code(GRACE), Some(0));
     }
 
     #[test]

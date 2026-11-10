@@ -121,8 +121,12 @@ fn exit_of(leader: Pid) -> Option<Option<i32>> {
             Some(status.exit_status())
         }
         Ok(_) => None,
-        // Only a child that is already reaped has no status, which never happens before drop.
-        Err(_) => Some(None),
+        // No such child: it was reaped already, which only drop does, so it has ended.
+        Err(rustix::io::Errno::CHILD) => Some(None),
+        Err(err) => {
+            eprintln!("perilune: could not tell whether ssh is still running: {err}");
+            None
+        }
     }
 }
 
@@ -190,7 +194,12 @@ mod tests {
         process.stop();
         let mut rest = String::new();
         stdout.read_to_string(&mut rest).unwrap();
-        assert!(process.has_exited());
+        // Its pipe closes a moment before its exit is told.
+        let told = Instant::now() + Duration::from_secs(5);
+        while !process.has_exited() {
+            assert!(Instant::now() < told, "never ended");
+            std::thread::sleep(POLL);
+        }
     }
 
     #[test]

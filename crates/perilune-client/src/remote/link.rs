@@ -7,7 +7,7 @@ use std::os::unix::process::CommandExt;
 use std::process::{ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use perilune_proto::{FrameError, HostAlias, HostMessage, MarkKey, PROXY_MAGIC, read_frame};
@@ -27,7 +27,17 @@ const GRACE: Duration = Duration::from_secs(2);
 
 /// The last of what ssh wrote to stderr, where it explains failures.
 #[derive(Clone, Default)]
-struct StderrTail(Arc<Mutex<VecDeque<u8>>>);
+struct StderrTail(Arc<Mutex<Tail>>);
+
+#[derive(Default)]
+struct Tail {
+    kept: VecDeque<u8>,
+    /// Every byte ever written, of which `kept` holds the last.
+    total: usize,
+    /// How much had been written when the proxy greeted; what came before, such as a
+    /// profile's complaints, says nothing about why the link later ended.
+    greeted: Option<usize>,
+}
 
 impl StderrTail {
     fn keep(stderr: ChildStderr) -> (Self, mpsc::Receiver<()>) {
@@ -47,21 +57,39 @@ impl StderrTail {
         loop {
             match stderr.read(&mut chunk) {
                 Ok(0) => return,
-                Ok(read) => {
-                    let mut kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-                    kept.extend(&chunk[..read]);
-                    let excess = kept.len().saturating_sub(STDERR_KEPT);
-                    kept.drain(..excess);
-                }
+                Ok(read) => self.push(&chunk[..read]),
                 Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
                 Err(_) => return,
             }
         }
     }
 
+    fn tail(&self) -> MutexGuard<'_, Tail> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn push(&self, bytes: &[u8]) {
+        let mut tail = self.tail();
+        tail.kept.extend(bytes);
+        tail.total += bytes.len();
+        let excess = tail.kept.len().saturating_sub(STDERR_KEPT);
+        tail.kept.drain(..excess);
+    }
+
+    fn greeted(&self) {
+        let mut tail = self.tail();
+        tail.greeted = Some(tail.total);
+    }
+
+    /// What is kept, from the greeting on once there was one.
     fn text(&self) -> String {
-        let kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        String::from_utf8_lossy(&kept.iter().copied().collect::<Vec<_>>()).into_owned()
+        let tail = self.tail();
+        let first_kept = tail.total - tail.kept.len();
+        let skip = tail
+            .greeted
+            .map_or(0, |greeted| greeted.saturating_sub(first_kept));
+        let bytes: Vec<u8> = tail.kept.iter().skip(skip).copied().collect();
+        String::from_utf8_lossy(&bytes).into_owned()
     }
 }
 
@@ -236,7 +264,10 @@ impl SshLink {
     /// Skips what the remote's startup files printed, up to the proxy's greeting.
     pub(crate) fn skip_to_greeting(&mut self) -> Result<()> {
         match find_magic(&mut self.reader, MAX_SKIPPED) {
-            Ok(true) => Ok(()),
+            Ok(true) => {
+                self.state.stderr.greeted();
+                Ok(())
+            }
             Ok(false) => Err(RemoteError::NoGreeting {
                 host: self.host().clone(),
             }
@@ -383,6 +414,18 @@ mod tests {
         wire.extend_from_slice(&PROXY_MAGIC);
         wire.extend_from_slice(b"rest");
         wire
+    }
+
+    #[test]
+    fn what_was_said_before_the_greeting_does_not_explain_a_later_end() {
+        let tail = StderrTail::default();
+        tail.push(b"bash: /home/me/.profile: Permission denied\n");
+        assert!(tail.text().contains("Permission denied"));
+        tail.greeted();
+        tail.push(b"Connection closed by 10.0.0.7 port 22\n");
+        assert_eq!(tail.text(), "Connection closed by 10.0.0.7 port 22\n");
+        tail.push(&vec![b'x'; STDERR_KEPT * 2]);
+        assert_eq!(tail.text().len(), STDERR_KEPT, "the greeting scrolled away");
     }
 
     #[test]

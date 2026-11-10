@@ -68,10 +68,14 @@ struct Found {
 /// Asked on a connection of its own, so a host older than mark keys, which ends the
 /// connection on the question, ends only that one.
 fn mark_key(paths: &Paths, id: SessionId) -> Option<MarkKey> {
-    Connection::open(paths, id)
-        .and_then(|mut connection| connection.mark_key())
-        .ok()
-        .flatten()
+    match Connection::open(paths, id).and_then(|mut connection| connection.mark_key()) {
+        Ok(key) => key,
+        Err(err) => {
+            // Its commands still run; none can be copied.
+            eprintln!("peri proxy: no mark key from session {id}: {err}");
+            None
+        }
+    }
 }
 
 fn end_session(paths: &Paths, id: SessionId) {

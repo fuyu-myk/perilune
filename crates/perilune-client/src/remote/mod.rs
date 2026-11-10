@@ -226,7 +226,7 @@ mod tests {
         };
         assert_eq!(
             err.to_string(),
-            "the connection to devbox ended (exit 255): banner me@devbox: Permission denied (publickey)."
+            "the connection to devbox ended (exit 255); ssh said \u{201c}banner me@devbox: Permission denied (publickey).\u{201d}"
         );
         let silent = RemoteError::Ended {
             host,

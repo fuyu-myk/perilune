@@ -81,9 +81,11 @@ impl SshSettings {
 }
 
 /// Runs the first peri found as the proxy: the user's own path for the host, their home's,
-/// PATH's, then the one their login shell's profile puts on PATH, reading only the last
-/// line that is a path so whatever the profile prints is skipped, and only then the shared
-/// folders. csh and tcsh have no `command -v`, so that lookup finds nothing there. The
+/// PATH's, then the one their login shell's profile puts on PATH, and only then the shared
+/// folders. The login shell writes to a file, so a job its profile leaves running cannot
+/// hold the script, and its answer is tagged, so nothing else the profile prints is taken
+/// for it; `timeout` bounds it where the host has one. csh and tcsh have no `command -v`,
+/// so that lookup finds nothing there. The
 /// remote's login shell reads this, so it is one line with no `'`, `\` or `!`, which
 /// bash, zsh, fish and tcsh all leave alone inside single quotes.
 fn remote_command(peri: Option<&PeriPath>) -> String {
@@ -94,7 +96,9 @@ fn remote_command(peri: Option<&PeriPath>) -> String {
     let run = "if [ -f \"$p\" ] && [ -x \"$p\" ]; then exec \"$p\" proxy; fi";
     format!(
         "sh -c 'for p in {first}{OWN}; do {run}; done; \
-         p=\"$(\"${{SHELL:-sh}}\" -lc \"command -v peri\" </dev/null 2>/dev/null | grep \"^/\" | tail -n1)\"; \
+         t=\"$(mktemp)\"; w=; if command -v timeout >/dev/null 2>&1; then w=\"timeout 10\"; fi; \
+         $w \"${{SHELL:-sh}}\" -lc \"printf perilune-path:; command -v peri\" </dev/null >\"$t\" 2>/dev/null; \
+         p=\"$(sed -n s/^perilune-path://p \"$t\" | tail -n1)\"; rm -f \"$t\"; \
          {run}; for p in {SHARED}; do {run}; done; \
          echo \"perilune-missing $(uname -s) $(uname -m)\" >&2; exit 127'"
     )
@@ -182,18 +186,31 @@ mod tests {
         };
         std::fs::create_dir_all(root.join("hidden")).unwrap();
         script(&root.join("hidden/peri"), "echo \"ran $1\"");
+        let peri = root.join("hidden/peri");
+        // Each stands in for `$SHELL -lc "printf perilune-path:; command -v peri"`.
         script(
             &root.join("login"),
             &format!(
-                "echo motd >&2; echo welcome; echo {}",
-                root.join("hidden/peri").display()
+                "echo motd >&2; echo welcome; printf perilune-path:; echo {}",
+                peri.display()
             ),
         );
-        script(&root.join("nologin"), "echo welcome");
-        // A profile whose last word is not a path, as a logout file might print.
+        script(&root.join("nologin"), "echo welcome; printf perilune-path:");
+        // A profile that prints a path of its own, and more after the answer.
         script(
             &root.join("chatty"),
-            &format!("echo {}; echo bye", root.join("hidden/peri").display()),
+            &format!(
+                "echo /bin/sh; printf perilune-path:; echo {}; echo bye",
+                peri.display()
+            ),
+        );
+        // A profile that starts a job holding its output, which must not hold the lookup.
+        script(
+            &root.join("daemon"),
+            &format!(
+                "(sleep 6 &); printf perilune-path:; echo {}",
+                peri.display()
+            ),
         );
         let command = remote_command(None);
         let shells = [
@@ -226,6 +243,17 @@ mod tests {
                 String::from_utf8_lossy(&chatty.stdout),
                 "ran proxy\n",
                 "{shell}"
+            );
+            let started = std::time::Instant::now();
+            let daemon = run("daemon");
+            assert_eq!(
+                String::from_utf8_lossy(&daemon.stdout),
+                "ran proxy\n",
+                "{shell}"
+            );
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(4),
+                "{shell}: a job the profile left running held the lookup"
             );
             let missing = run("nologin");
             assert_eq!(missing.status.code(), Some(127), "{shell}");

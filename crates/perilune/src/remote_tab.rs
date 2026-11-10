@@ -27,21 +27,42 @@ const OUTPUT_PATIENCE: Duration = Duration::from_secs(10);
 pub struct RemoteState {
     /// Hosts already warned that logging out there ends their sessions.
     warned_linger: HashSet<HostAlias>,
-    /// Remote panes asked for their last output, with the window that asked and when.
-    awaiting_output: HashMap<PaneId, (window::Id, Instant)>,
+    /// Remote panes asked for their last output: the window that asked last, when, and how
+    /// many questions are still unanswered. A link answers in order, so only the answer
+    /// that leaves none unanswered is to the latest question.
+    awaiting_output: HashMap<PaneId, Asked>,
+}
+
+struct Asked {
+    window: window::Id,
+    when: Instant,
+    unanswered: u32,
 }
 
 impl RemoteState {
     fn expect_output(&mut self, pane: PaneId, window: window::Id, now: Instant) {
-        self.awaiting_output.insert(pane, (window, now));
+        let asked = self.awaiting_output.entry(pane).or_insert(Asked {
+            window,
+            when: now,
+            unanswered: 0,
+        });
+        asked.window = window;
+        asked.when = now;
+        asked.unanswered += 1;
     }
 
-    /// The window that asked `pane` for its last output, if it asked lately. Output nobody
-    /// asked for, or that comes long after, has none, so a host cannot fill the clipboard
-    /// on its own.
+    /// The window that asked `pane` for its last output, if this answers its latest
+    /// question and it asked lately. Output nobody asked for, an answer to an earlier
+    /// question, or one that comes long after has none, so a host cannot fill the
+    /// clipboard on its own, nor with what was asked before.
     fn asked_output(&mut self, pane: PaneId, now: Instant) -> Option<window::Id> {
-        let (window, asked) = self.awaiting_output.remove(&pane)?;
-        (now.saturating_duration_since(asked) <= OUTPUT_PATIENCE).then_some(window)
+        let asked = self.awaiting_output.get_mut(&pane)?;
+        asked.unanswered = asked.unanswered.saturating_sub(1);
+        if asked.unanswered > 0 {
+            return None;
+        }
+        let asked = self.awaiting_output.remove(&pane)?;
+        (now.saturating_duration_since(asked.when) <= OUTPUT_PATIENCE).then_some(asked.window)
     }
 
     /// Forgets what a pane that went or lost its link was waiting for.
@@ -313,5 +334,20 @@ mod tests {
         state.expect_output(8, window, now);
         state.forget(8);
         assert_eq!(state.asked_output(8, now), None, "the pane went");
+
+        // Asked, unanswered past patience, asked again: the first answer is stale.
+        state.expect_output(9, window, now);
+        let again = now + OUTPUT_PATIENCE + Duration::from_secs(1);
+        state.expect_output(9, window, again);
+        assert_eq!(
+            state.asked_output(9, again),
+            None,
+            "the answer to the first question"
+        );
+        assert_eq!(
+            state.asked_output(9, again),
+            Some(window),
+            "the answer to the latest"
+        );
     }
 }
