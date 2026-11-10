@@ -327,13 +327,9 @@ impl Canvas {
             if y % 6 == 0 {
                 columns = bands.next().unwrap_or_default();
             }
-            for (x, pixel) in row.chunks_exact_mut(4).enumerate() {
+            for (x, pixel) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
                 let colour = columns.get(x).map_or(UNSET, |column| column[y % 6]);
-                pixel.copy_from_slice(if colour == UNSET {
-                    &background
-                } else {
-                    &colour
-                });
+                *pixel = if colour == UNSET { background } else { colour };
             }
         }
         Some(Image {
