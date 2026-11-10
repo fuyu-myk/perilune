@@ -16,7 +16,7 @@
 A native terminal for macOS and Linux whose panes are persistent sessions. Close a pane, a tab or the whole app and the work inside keeps running; open Perilune again and every pane reattaches where you left it. Type `exit` to end a session for good.
 
 - **Sessions that outlive windows.** Each session is its own small host process that owns one PTY. Closing detaches; `peri` reaches the same sessions from any other terminal or over SSH.
-- **Tabs and splits drawn natively**, on a GPU grid renderer with font fallback, emoji, wide characters, selection, scrollback search, clickable links and images over the Kitty graphics protocol or iTerm2's inline images.
+- **Tabs and splits drawn natively**, on a GPU grid renderer with font fallback, emoji, wide characters, selection, scrollback search, clickable links and images over the Kitty graphics protocol, iTerm2's inline images or Sixel.
 - **A fast prompt that never blocks typing.** Directory, git, exit status, duration, clock and user@host over SSH on a two-line layout; slow git status is computed in the background and repaints in place.
 - **Safety by default.** Destructive commands are previewed before they run, risky pastes need confirmation, secrets stay out of history, untrusted repositories and project files never run code, and programs cannot read your clipboard.
 - **One declarative config** for the app, prompt, theme and keys, with a settings screen that edits the same file, hot reload, eight built-in themes and sandboxed WASM plugins.
@@ -99,7 +99,7 @@ Double-click a tab, or choose Rename Tab… from its right-click menu or the pal
 
 Settings opens in its own window, with a page each for appearance, the window, the prompt, the system summary, the shell and safety. The prompt page previews the prompt as you write its format, start from a preset, rearrange its segments, change its symbols and recolour each part; the system summary page takes pasted art, checks its characters and colours it row by row.
 
-Images shown with the Kitty graphics protocol (including its Unicode placeholders) or iTerm2's inline images scroll with the text and come back when a session is reattached. Images are only ever read from the escape sequence itself, never from files a program names.
+Images shown with the Kitty graphics protocol (including its Unicode placeholders), iTerm2's inline images or Sixel scroll with the text and come back when a session is reattached. Images are only ever read from the escape sequence itself, never from files a program names.
 
 ## Quick terminal
 
