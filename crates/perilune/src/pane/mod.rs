@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 
 use perilune_client::{SessionSender, SpawnOptions};
 use perilune_config::Paths;
-use perilune_proto::{HostAlias, SessionId, SessionInfo, WinSize};
+use perilune_proto::{HostAlias, ProxyRequest, SessionId, SessionInfo, WinSize};
 use perilune_safety::text::strip;
 use perilune_term::alacritty_terminal::event::{Event as TermEvent, EventListener};
 use perilune_term::alacritty_terminal::grid::Dimensions;
@@ -143,7 +143,11 @@ impl Pane {
         let dirty = Arc::new(AtomicBool::new(false));
         let marks = Arc::new(Mutex::new(PromptMarks::default()));
         let released = Arc::new(AtomicBool::new(false));
-        let new_session = matches!(origin, Origin::New(_));
+        let new_session = match &origin {
+            Origin::New(_) => true,
+            Origin::Remote(remote) => matches!(remote.request, ProxyRequest::Spawn(_)),
+            Origin::Attach(_) => false,
+        };
         let attaching = match &origin {
             Origin::Attach(id) => Some(*id),
             Origin::New(_) | Origin::Remote(_) => None,

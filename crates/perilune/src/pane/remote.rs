@@ -1,10 +1,9 @@
 //! Panes whose session runs on another machine, reached over ssh.
 
-use std::sync::atomic::Ordering;
-
 use perilune_client::{ClientError, Connection, SshSettings};
 use perilune_proto::{AttachRequest, ClientMessage, HostAlias, ProxyRequest};
 
+use super::Pane;
 use super::reader::{Attached, Reader};
 
 /// A host, how to reach it, and what to ask the proxy there.
@@ -21,12 +20,15 @@ impl Reader {
         origin: RemoteOrigin,
         replay_scrollback: bool,
     ) -> Result<Attached, ClientError> {
-        let spawned = matches!(origin.request, ProxyRequest::Spawn(_));
         let (mut connection, hello) =
             Connection::remote(&origin.ssh, &origin.host, origin.request)?;
         let info = connection.info().clone();
-        // The remote session's own key, trusted for this pane alone.
-        let key = connection.mark_key()?;
+        // The remote session's own key, trusted for this pane alone. Without one, commands
+        // still run but none can be copied or run again.
+        let key = connection.mark_key().unwrap_or_else(|err| {
+            eprintln!("perilune: no mark key from {}: {err}", origin.host);
+            None
+        });
         self.marks
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -37,22 +39,22 @@ impl Reader {
             env: hello.env,
             replay_scrollback,
         })?;
-        // A pane closed while connecting showed this session to nobody, so it ends rather
-        // than waiting there.
-        if spawned
-            && self.released.load(Ordering::Acquire)
-            && let Err(err) = sender.send(&ClientMessage::Kill)
-        {
-            eprintln!(
-                "perilune: could not end the unseen session on {}: {err}",
-                origin.host
-            );
-        }
         Ok(Attached {
             info,
             sender,
             receiver,
         })
+    }
+}
+
+impl Pane {
+    /// Ends a remote session over the pane's own link, the only way to reach it.
+    pub fn end_remote(&self) {
+        if let (Some(host), Some(sender)) = (&self.host, &self.sender)
+            && let Err(err) = sender.send(&ClientMessage::Kill)
+        {
+            eprintln!("perilune: could not end the session on {host}: {err}");
+        }
     }
 }
 

@@ -3,9 +3,9 @@
 use std::collections::BTreeMap;
 
 use iced::{Task, window};
-use perilune_client::{Connection, live_sessions};
+use perilune_client::{Connection, SessionSender, live_sessions};
 use perilune_config::{ClipboardWrites, CloseBehavior};
-use perilune_proto::SessionId;
+use perilune_proto::{ClientMessage, SessionId};
 
 use crate::app::{App, Message};
 use crate::events::AppEvent;
@@ -14,7 +14,7 @@ use crate::layout::{
     PaneSeed, SavedLayout, SavedWindow, capture, into_tab, restore_groups, restored_active,
 };
 use crate::overlay::Overlay;
-use crate::pane::{ClipboardPermission, PaneId, PaneState};
+use crate::pane::{ClipboardPermission, Pane, PaneId, PaneState};
 use crate::workspace::{Tab, WindowState};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -141,17 +141,17 @@ impl App {
         }
     }
 
-    /// What a pane needs to come back after a relaunch.
-    pub fn pane_seed(&self, id: PaneId) -> PaneSeed {
+    /// What a pane needs to come back after a relaunch. A remote pane does not come back,
+    /// rather than a shell on this machine taking its place.
+    pub fn pane_seed(&self, id: PaneId) -> Option<PaneSeed> {
         let pane = self.panes.get(&id);
-        // A remote pane's folder is on its host, so it comes back as a shell in the home
-        // folder here.
-        PaneSeed {
-            session: pane.and_then(|pane| pane.session_id()),
-            cwd: pane
-                .filter(|pane| !pane.is_remote())
-                .and_then(|pane| pane.cwd.clone()),
+        if pane.is_some_and(Pane::is_remote) {
+            return None;
         }
+        Some(PaneSeed {
+            session: pane.and_then(|pane| pane.session_id()),
+            cwd: pane.and_then(|pane| pane.cwd.clone()),
+        })
     }
 
     pub fn save_layout(&self) {
@@ -165,6 +165,7 @@ impl App {
             .regular_windows()
             .filter_map(|id| filled(&id))
             .map(|window| capture(window, &seed))
+            .filter(|window| !window.tabs.is_empty())
             .collect();
         // Kept as it was until the quick terminal first opens.
         let quick = self
@@ -193,7 +194,7 @@ impl App {
             AppEvent::Connected { pane, sender, info } => {
                 let Some(state) = self.panes.get_mut(&pane) else {
                     if self.abandoned.remove(&pane) == Some(Closing::End) {
-                        self.end_session(info.id);
+                        self.end_unseen(&sender, info.id);
                     }
                     if sender.detach().is_err() {
                         eprintln!("perilune: the session was already gone when detaching");
@@ -495,12 +496,21 @@ impl App {
     }
 
     pub fn confirm_end(&mut self, window: window::Id, pane: PaneId) -> Task<Message> {
-        let busy = self
-            .panes
-            .get(&pane)
-            .and_then(|pane| pane.session_id())
-            .and_then(|id| Connection::open(&self.paths, id).ok()?.query_info().ok())
-            .and_then(|info| info.foreground);
+        let busy =
+            self.panes
+                .get(&pane)
+                .and_then(|pane| match pane.session_id() {
+                    Some(id) => {
+                        Connection::open(&self.paths, id)
+                            .ok()?
+                            .query_info()
+                            .ok()?
+                            .foreground
+                    }
+                    // Asking a remote host would wait on the network; the screen says enough.
+                    None => (pane.is_remote() && (pane.is_running() || pane.in_tui()))
+                        .then(|| pane.label()),
+                });
         match busy {
             Some(job) => {
                 self.overlays
@@ -515,9 +525,7 @@ impl App {
         let Some(mut pane) = self.panes.remove(&pane) else {
             return;
         };
-        // A remote pane's reader ends what nobody saw over its own link, since its session
-        // id names nothing here.
-        if pane.state == PaneState::Connecting && !pane.is_remote() {
+        if pane.state == PaneState::Connecting {
             let unseen = if pane.new_session {
                 Closing::End
             } else {
@@ -525,12 +533,23 @@ impl App {
             };
             self.abandoned.insert(pane.id, unseen);
         }
-        if closing == Closing::End
-            && let Some(id) = pane.session_id()
-        {
-            self.end_session(id);
+        if closing == Closing::End {
+            match pane.session_id() {
+                Some(id) => self.end_session(id),
+                None => pane.end_remote(),
+            }
         }
         pane.detach();
+    }
+
+    /// Ends a session whose pane closed before it showed. A remote one's id names nothing
+    /// here, so it ends over its own link.
+    fn end_unseen(&self, sender: &SessionSender, id: SessionId) {
+        if !sender.is_remote() {
+            self.end_session(id);
+        } else if let Err(err) = sender.send(&ClientMessage::Kill) {
+            eprintln!("perilune: could not end the unseen remote session {id}: {err}");
+        }
     }
 
     fn end_session(&self, id: SessionId) {

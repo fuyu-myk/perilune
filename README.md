@@ -118,7 +118,7 @@ The shortcut names keys rather than the characters they type, so write `ctrl-shi
 
 ## Remote tabs
 
-New Remote Tab, in the palette or the menu bar, asks for a host as you would type it after `ssh` and opens a tab whose session runs there. Perilune runs your system ssh in batch mode, so the host must accept your keys or agent without a password, and starts `peri proxy` on it, so Perilune must be installed there too, with `peri` and `perilune-host` side by side in `~/.local/bin` or on its PATH. Closing a remote tab detaches, and its session keeps running on that host, where `peri` reaches it.
+New Remote Tab, in the palette or the menu bar, asks for a host as you would type it after `ssh` and opens a tab whose session runs there. Perilune runs your system ssh in batch mode, so the host must accept your keys or agent without a password, and starts `peri proxy` on it, so Perilune must be installed there too, with `peri` and `perilune-host` side by side in `~/.local/bin` or on its PATH. Closing a remote tab detaches, and its session keeps running on that host, where `peri` reaches it; remote tabs are not reopened when Perilune starts again.
 
 ```toml
 [remote]
