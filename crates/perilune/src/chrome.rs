@@ -281,9 +281,15 @@ fn pane_body<'a>(
         (None, link) => link,
     };
     let badges = badges(app, pane.in_copy_mode(), broadcast);
+    let toolbar = crate::blocks::toolbar::overlay(app, pane, window.cell, view.padding);
     // Always a stack with the terminal first, so a banner or badge coming and going keeps
     // the terminal's own state.
-    Stack::with_children([Some(view.into()), over, badges].into_iter().flatten()).into()
+    Stack::with_children(
+        [Some(view.into()), toolbar, over, badges]
+            .into_iter()
+            .flatten(),
+    )
+    .into()
 }
 
 /// The top right corner of a pane: "COPY" while it is in copy mode, then "Broadcasting"

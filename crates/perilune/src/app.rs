@@ -48,6 +48,7 @@ pub enum Message {
     },
     Pointer(PaneId, Pointer),
     PointerLeft(PaneId),
+    Block(PaneId, crate::blocks::BlockMessage),
     TypeText(PaneId, String),
     Composing(PaneId, bool),
     Paste(PaneId, Option<String>),
@@ -465,15 +466,10 @@ impl App {
             }
             Message::Pointer(pane, pointer) => self.on_pointer(pane, pointer),
             Message::PointerLeft(pane) => {
-                if self
-                    .hovered_link
-                    .as_ref()
-                    .is_some_and(|(hovered, _)| *hovered == pane)
-                {
-                    self.hovered_link = None;
-                }
+                self.pointer_left(pane);
                 Task::none()
             }
+            Message::Block(pane, message) => self.on_block(pane, message),
             Message::TypeText(pane, text) => {
                 self.type_text(pane, &text);
                 Task::none()

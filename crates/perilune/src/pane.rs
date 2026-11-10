@@ -100,6 +100,8 @@ pub struct Pane {
     pub scroll_remainder: f32,
     pub selection_anchor: Option<SelectionAnchor>,
     pub copy: crate::copy_mode::CopyState,
+    /// The block under the pointer, whose toolbar shows.
+    pub hovered_block: Option<u64>,
     pub new_session: bool,
     released: Arc<AtomicBool>,
     /// A command is running: the shell marked one started and no prompt since.
@@ -172,6 +174,7 @@ impl Pane {
             scroll_remainder: 0.0,
             selection_anchor: None,
             copy: crate::copy_mode::CopyState::default(),
+            hovered_block: None,
             new_session,
             released,
             reported_size,

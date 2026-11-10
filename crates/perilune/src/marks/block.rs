@@ -60,6 +60,29 @@ impl Block {
     }
 }
 
+/// What a pane is doing, for whether a command can be typed at it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Shell {
+    /// A command the shell started is still running.
+    pub running: bool,
+    /// A full-screen program has the alternate screen.
+    pub full_screen: bool,
+    pub copy_mode: bool,
+    /// The shell is at a prompt with nothing typed yet.
+    pub waiting: bool,
+}
+
+/// Run Again types a finished block's command at the prompt, so only while the shell
+/// waits at an empty one and the screen shows that command.
+pub fn can_run_again(block: &Block, shown_command: Option<&str>, shell: Shell) -> bool {
+    block.state == BlockState::Finished
+        && shown_command.is_some_and(|command| !command.trim().is_empty())
+        && shell.waiting
+        && !shell.running
+        && !shell.full_screen
+        && !shell.copy_mode
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -94,5 +117,44 @@ mod tests {
         assert_eq!(silent.output_lines(), None);
         assert!(!silent.foldable());
         assert_eq!(silent.head(), (10, 14));
+    }
+
+    #[test]
+    fn run_again_needs_a_finished_shown_command_and_a_waiting_shell() {
+        let waiting = Shell {
+            waiting: true,
+            ..Shell::default()
+        };
+        let finished = block(BlockState::Finished);
+        assert!(can_run_again(&finished, Some("ls"), waiting));
+        assert!(!can_run_again(&finished, None, waiting), "not shown");
+        assert!(!can_run_again(&finished, Some("  "), waiting));
+        assert!(!can_run_again(
+            &block(BlockState::Running),
+            Some("ls"),
+            waiting
+        ));
+        assert!(!can_run_again(
+            &block(BlockState::Prompt),
+            Some("ls"),
+            waiting
+        ));
+        for busy in [
+            Shell {
+                running: true,
+                ..waiting
+            },
+            Shell {
+                full_screen: true,
+                ..waiting
+            },
+            Shell {
+                copy_mode: true,
+                ..waiting
+            },
+            Shell::default(),
+        ] {
+            assert!(!can_run_again(&finished, Some("ls"), busy), "{busy:?}");
+        }
     }
 }

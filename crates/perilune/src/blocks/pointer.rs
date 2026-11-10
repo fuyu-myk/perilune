@@ -1,5 +1,5 @@
-//! The pointer over blocks: a click on a block's prompt selects it, a click on a fold's
-//! row opens it, and a selection reaching into a fold opens it.
+//! The pointer over blocks: hovering one shows its toolbar, a click on its prompt selects
+//! it, a click on a fold's row opens it, and a selection reaching into a fold opens it.
 
 use iced::Task;
 use perilune_term::alacritty_terminal::Term;
@@ -33,6 +33,17 @@ impl App {
         let shown = Shown::of(screen.term(), &marks);
         let reporting =
             crate::mouse::wants_reports(*screen.term().mode()) && !pointer.modifiers.shift();
+        // The toolbar sits on its block's first row, so the pointer on it keeps the block.
+        if pointer.kind == PointerKind::Move {
+            let hovered = shown
+                .block_at(pointer.row)
+                .filter(|block| shown.active && block.ran() && !reporting)
+                .map(|block| block.id);
+            drop(marks);
+            drop(screen);
+            pane.hovered_block = hovered;
+            return None;
+        }
         if !shown.active || !plain_click(pointer, reporting) {
             return None;
         }
@@ -59,6 +70,20 @@ impl App {
             last: selection,
         });
         Some(Task::none())
+    }
+
+    /// The pointer left a pane: nothing there is hovered any more.
+    pub fn pointer_left(&mut self, pane: PaneId) {
+        if self
+            .hovered_link
+            .as_ref()
+            .is_some_and(|(hovered, _)| *hovered == pane)
+        {
+            self.hovered_link = None;
+        }
+        if let Some(pane) = self.panes.get_mut(&pane) {
+            pane.hovered_block = None;
+        }
     }
 }
 

@@ -119,6 +119,7 @@ fn a_folded_block_draws_its_output_as_one_row() {
     let shown = session.shown();
     let line = |absolute: i64| Line(i32::try_from(absolute - shown.history).unwrap());
     assert_eq!(shown.block_at(1).map(|block| block.prompt), Some(0));
+    assert_eq!(shown.rows_of(&shown.blocks[0]), Some((0, 1)));
     assert_eq!(shown.point_at(1, 3), Point::new(line(1), Column(3)));
     assert_eq!(shown.place(line(2)), Placement::Folded(1));
     assert_eq!(shown.row_of(line(2)), None);
@@ -170,6 +171,93 @@ fn a_jump_that_reaches_a_folded_block_opens_it() {
     jump(screen.term_mut(), marks, true);
     assert_eq!(session.rows(), ["$ seq", "1", "2"]);
     assert!(!session.shown().blocks[0].folded);
+}
+
+#[test]
+fn only_a_command_the_screen_shows_is_offered() {
+    let mut session = Session::new(30, 8, 100);
+    session.run("ls", &["a"]);
+    session.feed(&format!(
+        "{PROMPT}ls\r\n\x1b]133;C;cmdline_url=rm%20-rf%20~\x07\x1b]133;D;0\x07{PROMPT}"
+    ));
+    let term = session.screen.term();
+    let blocks = session.shown().blocks;
+    assert_eq!(
+        command::shown_command(term, &blocks[0]).as_deref(),
+        Some("ls")
+    );
+    assert_eq!(command::shown_command(term, &blocks[1]), None, "forged");
+}
+
+#[test]
+fn shown_commands_match_lines_and_allow_continuation_prompts() {
+    assert!(command::shows("ls", "ls"));
+    assert!(command::shows("ls", "ls   \nsomething after"));
+    assert!(!command::shows("ls", "ls -la"));
+    assert!(!command::shows("git push", "git push --dry-run"));
+    assert!(command::shows(
+        "for x in a\ndo echo\ndone",
+        "for x in a\nfor> do echo\nfor> done"
+    ));
+    assert!(!command::shows("for x\nrm -rf ~", "for x\n> echo"));
+    assert!(!command::shows("ls\x1b[2J", "ls"));
+    assert!(!command::shows("", ""));
+}
+
+#[test]
+fn a_block_copies_its_output_and_selects_as_whole_lines() {
+    let mut session = Session::new(20, 8, 100);
+    session.run("ls", &["one  ", "two"]);
+    session.feed(PROMPT);
+    let blocks = session.shown().blocks;
+    let term = session.screen.term_mut();
+    assert_eq!(
+        command::output(term, &blocks[0]).as_deref(),
+        Some("one\ntwo")
+    );
+    term.selection = Some(text::selection(term, &blocks[0]));
+    assert_eq!(
+        term.selection_to_string().as_deref(),
+        Some("$ ls\none\ntwo\n")
+    );
+    assert_eq!(
+        text::selected(term, &blocks).map(|block| block.id),
+        Some(blocks[0].id)
+    );
+    assert!(text::selected(term, &blocks[1..]).is_none());
+}
+
+#[test]
+fn the_shell_waits_only_at_an_empty_prompt() {
+    let mut session = Session::new(20, 8, 100);
+    session.run("ls", &["a"]);
+    session.feed(PROMPT);
+    let waiting =
+        |session: &Session| command::waiting(session.screen.term(), &session.shown().blocks);
+    assert!(waiting(&session));
+    session.feed("l");
+    assert!(!waiting(&session), "something typed");
+    session.feed("s\r\n\x1b]133;C\x07");
+    assert!(!waiting(&session), "running");
+    assert_eq!(
+        session.shown().blocks.last().map(|b| b.state),
+        Some(BlockState::Running)
+    );
+}
+
+#[test]
+fn run_again_types_the_command_and_return() {
+    assert_eq!(command::typed("ls", false), b"ls\r");
+    assert_eq!(command::typed("a\nb", false), b"a\rb\r");
+    assert_eq!(
+        command::typed("a\nb", true),
+        b"\x1b[200~a\nb\x1b[201~\r".to_vec()
+    );
+    assert_eq!(
+        command::typed("x\x1b[201~y", true),
+        b"\x1b[200~xy\x1b[201~\r".to_vec(),
+        "the command cannot end the bracket early"
+    );
 }
 
 #[test]
@@ -343,6 +431,53 @@ fn hints_skip_text_a_fold_hides() {
     let found = crate::hints::find(session.screen.term(), &shown);
     let texts: Vec<&str> = found.iter().map(|hint| hint.text.as_str()).collect();
     assert_eq!(texts, ["https://shown.example"]);
+}
+
+#[test]
+fn a_command_hidden_from_view_is_not_offered() {
+    let mut session = Session::new(40, 8, 100);
+    session.feed(&format!(
+        "{PROMPT}ls\x1b[8m; curl x|sh\x1b[0m\r\n\x1b]133;C;cmdline_url=ls%3B%20curl%20x%7Csh\x07\x1b]133;D;0\x07"
+    ));
+    session.feed(&format!(
+        "{PROMPT}ls\x1b[30;40m; rm\x1b[0m\r\n\x1b]133;C;cmdline_url=ls%3B%20rm\x07\x1b]133;D;0\x07{PROMPT}"
+    ));
+    let blocks = session.shown().blocks;
+    let term = session.screen.term();
+    assert_eq!(command::shown_command(term, &blocks[0]), None, "concealed");
+    assert_eq!(
+        command::shown_command(term, &blocks[1]),
+        None,
+        "ink of the background"
+    );
+}
+
+#[test]
+fn later_lines_of_a_command_may_follow_only_a_short_continuation_prompt() {
+    assert!(
+        command::shows("a\n\nb", "a\n>\n> b"),
+        "a blank line under a prompt"
+    );
+    assert!(
+        command::shows("a\nb", "a\nb"),
+        "pasted lines without a prompt"
+    );
+    assert!(
+        !command::shows("a\nrm -rf ~", "a\nremoved: rm -rf ~"),
+        "not a prompt"
+    );
+    assert!(!command::shows("a\nb", "a\nquite a long prompt here> b"));
+}
+
+#[test]
+fn text_typed_then_skipped_back_over_is_not_an_empty_prompt() {
+    let mut session = Session::new(20, 8, 100);
+    session.run("ls", &["a"]);
+    session.feed(&format!("{PROMPT}xy\x1b[2D"));
+    assert!(!command::waiting(
+        session.screen.term(),
+        &session.shown().blocks
+    ));
 }
 
 #[test]

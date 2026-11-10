@@ -1,10 +1,13 @@
-//! Command blocks: each prompt, the command typed at it and its output. Clicking a
-//! block's prompt selects it, and a finished block's output can fold to one row. Every
-//! drawn row goes through [`Shown`], which knows the folds.
+//! Command blocks: each prompt, the command typed at it and its output. Hovering a block
+//! shows its toolbar, clicking its prompt selects it, and a finished block's output can
+//! fold to one row. Every drawn row goes through [`Shown`], which knows the folds.
 
 mod actions;
+mod buttons;
+mod command;
 mod pointer;
 mod text;
+pub mod toolbar;
 
 use perilune_term::alacritty_terminal::Term;
 use perilune_term::alacritty_terminal::event::EventListener;
@@ -12,6 +15,7 @@ use perilune_term::alacritty_terminal::grid::{Dimensions, Scroll};
 use perilune_term::alacritty_terminal::index::{Column, Line, Point};
 use perilune_term::alacritty_terminal::term::TermMode;
 
+pub use buttons::BlockMessage;
 pub use pointer::{open_lines, open_selected};
 
 use crate::folds::{Placement, Row, Space, View};
@@ -100,6 +104,23 @@ impl Shown {
 
     pub fn block(&self, id: u64) -> Option<&Block> {
         self.blocks.iter().find(|block| block.id == id)
+    }
+
+    /// The drawn rows a block covers, first and last, when any are in view.
+    pub fn rows_of(&self, block: &Block) -> Option<(usize, usize)> {
+        let mut rows = self
+            .view
+            .rows()
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| match row {
+                Row::Line(line) => block.contains(*line),
+                Row::Fold(fold) => block.contains(fold.start),
+                Row::Blank => false,
+            })
+            .map(|(index, _)| index);
+        let first = rows.next()?;
+        Some((first, rows.next_back().unwrap_or(first)))
     }
 }
 
