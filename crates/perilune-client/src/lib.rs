@@ -253,6 +253,12 @@ impl SessionSender {
         self.send(&ClientMessage::Resize(size))
     }
 
+    /// Whether the session is on another machine, reached over ssh. Its link ends soon
+    /// after the last sender is dropped.
+    pub fn is_remote(&self) -> bool {
+        matches!(self.0, Sink::Ssh(_))
+    }
+
     /// Detaches and closes the connection; the session keeps running.
     pub fn detach(&self) -> Result<()> {
         let sent = self.send(&ClientMessage::Detach);

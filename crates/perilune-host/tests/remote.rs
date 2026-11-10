@@ -266,7 +266,8 @@ fn hostile_requests_leave_the_ssh_command_line_alone() {
     );
     assert!(lines[0].starts_with(
         "[-T][-e][none][-o][BatchMode=yes][-o][ConnectTimeout=15][-o][ServerAliveInterval=15]\
-         [-o][ServerAliveCountMax=3][-o][ClearAllForwardings=yes][--][devbox][sh -c '"
+         [-o][ServerAliveCountMax=3][-o][ClearAllForwardings=yes][-o][PermitLocalCommand=no]\
+         [--][devbox][sh -c '"
     ));
     for needle in ["pwned", "evil", "`id`", "$(id)", "a;b"] {
         assert!(

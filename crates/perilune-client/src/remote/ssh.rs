@@ -7,7 +7,8 @@ use perilune_config::{PeriPath, RemoteConfig};
 use perilune_proto::HostAlias;
 
 /// Keys and the agent only, so a host wanting a password fails instead of prompting; no
-/// terminal, escape character or forwarded ports, which would get in the way of the bytes.
+/// terminal, escape character, forwarded ports or local command, which would get in the
+/// way of the bytes.
 const OPTIONS: &[&str] = &[
     "-T",
     "-e",
@@ -22,6 +23,8 @@ const OPTIONS: &[&str] = &[
     "ServerAliveCountMax=3",
     "-o",
     "ClearAllForwardings=yes",
+    "-o",
+    "PermitLocalCommand=no",
 ];
 
 /// Where peri usually is, when the remote's PATH for commands run over ssh lacks it.
@@ -90,7 +93,7 @@ mod tests {
         let host: HostAlias = "me@devbox".parse().unwrap();
         let arguments = settings(None).arguments(&host);
         assert_eq!(
-            arguments[..15],
+            arguments[..17],
             [
                 "-T",
                 "-e",
@@ -105,12 +108,14 @@ mod tests {
                 "ServerAliveCountMax=3",
                 "-o",
                 "ClearAllForwardings=yes",
+                "-o",
+                "PermitLocalCommand=no",
                 "--",
                 "me@devbox",
             ]
         );
-        assert_eq!(arguments.len(), 16);
-        assert!(arguments[15].starts_with("sh -c 'for p in \"$HOME/.local/bin/peri\" "));
+        assert_eq!(arguments.len(), 18);
+        assert!(arguments[17].starts_with("sh -c 'for p in \"$HOME/.local/bin/peri\" "));
         assert!(
             !arguments
                 .iter()

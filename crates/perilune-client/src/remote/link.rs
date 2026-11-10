@@ -294,7 +294,11 @@ fn find_magic(reader: &mut impl BufRead, limit: usize) -> io::Result<bool> {
     let mut matched = 0;
     let mut seen = 0;
     loop {
-        let buffer = reader.fill_buf()?;
+        let buffer = match reader.fill_buf() {
+            Ok(buffer) => buffer,
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(err),
+        };
         if buffer.is_empty() {
             return Err(io::ErrorKind::UnexpectedEof.into());
         }
@@ -421,6 +425,14 @@ impl Outbox {
             return Err(ClientError::Closed);
         }
         if state.bytes + frame.len() > MAX_QUEUED {
+            // Sending on after dropping this would leave a gap in what was typed, so the
+            // link ends instead.
+            state.closed = true;
+            state.frames.clear();
+            state.bytes = 0;
+            self.queue.ready.notify_all();
+            drop(state);
+            self.process.kill();
             return Err(RemoteError::Backlog.into());
         }
         state.bytes += frame.len();
@@ -510,7 +522,7 @@ mod tests {
     }
 
     #[test]
-    fn a_stalled_link_fills_the_queue_instead_of_blocking() {
+    fn a_stalled_link_ends_once_its_queue_is_full_instead_of_blocking() {
         let (process, stdin, _stdout) = piped("sleep", &["30"]);
         let outbox = Outbox::start(stdin, Arc::clone(&process));
         let chunk = vec![0u8; 64 * 1024];
@@ -521,7 +533,11 @@ mod tests {
             Some(ClientError::Remote(RemoteError::Backlog))
         ));
         assert!(started.elapsed() < Duration::from_secs(5));
-        drop(outbox);
+        // Nothing after a gap may go out, or a command could run with part of it missing.
+        assert!(matches!(
+            outbox.send(b"\r".to_vec()),
+            Err(ClientError::Closed)
+        ));
         assert!(process.exit_code(GRACE * 2).is_none_or(|code| code != 0));
         assert!(process.has_exited());
     }

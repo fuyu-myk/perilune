@@ -54,7 +54,7 @@ pub enum RemoteError {
     Refused { host: HostAlias, reason: String },
     #[error("session {id} is not running on {host}")]
     NoSession { host: HostAlias, id: SessionId },
-    #[error("the link is too far behind to take more input")]
+    #[error("the link fell too far behind what was typed, so it was closed")]
     Backlog,
 }
 
@@ -70,7 +70,8 @@ fn ended(host: &HostAlias, code: Option<i32>, stderr: &str) -> String {
 
 impl Connection {
     /// Runs `peri proxy` on `host` over ssh and connects it to a session there, which
-    /// `request` names or starts.
+    /// `request` names or starts. ssh is killed if the connection is not attached within
+    /// 20 seconds of starting, and once nothing holds the connection or its halves.
     pub fn remote(
         settings: &SshSettings,
         host: &HostAlias,
@@ -87,7 +88,8 @@ impl Connection {
             .and_then(|()| read_frame(&mut link)?.ok_or(ClientError::Closed))
             .map_err(|err| link.explain(err))?;
         match reply {
-            ProxyReply::Ready { .. } => {}
+            ProxyReply::Ready { id } if wanted.is_none_or(|wanted| wanted == id) => {}
+            ProxyReply::Ready { .. } => return Err(ClientError::UnexpectedReply),
             ProxyReply::NoSession => {
                 return Err(match wanted {
                     Some(id) => RemoteError::NoSession {
