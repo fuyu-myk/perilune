@@ -288,6 +288,13 @@ fn control_passes_to_a_viewer_and_back() {
     assert!(viewer.control());
     owner.viewers(|viewers| viewers.control == Some(viewer_id));
     owner.send(&ClientMessage::Input(b"echo dropped-owner\n".to_vec()));
+    let elsewhere = Connection::open(&sandbox.paths, id)
+        .unwrap()
+        .type_bytes(None, b"echo dropped-elsewhere\n");
+    assert!(
+        matches!(elsewhere, Err(ClientError::Refused(_))),
+        "one typist: {elsewhere:?}"
+    );
     viewer.send(&ClientMessage::Input(b"echo viewer=$((6*7))\n".to_vec()));
     let (seen, _) = owner.read_until("viewer=42");
 
@@ -338,6 +345,38 @@ fn the_owner_can_disconnect_a_viewer() {
             }
         }
     }
+}
+
+#[test]
+fn a_viewer_that_detaches_is_not_heard_again() {
+    let mut sandbox = Sandbox::new();
+    let id = sandbox.spawn(&["/bin/sh"]);
+    let _owner = sandbox.owner(id);
+    let mut stream = UnixStream::connect(sandbox.paths.socket_path(id.as_str())).unwrap();
+    write_frame(&mut stream, &ClientMessage::hello()).unwrap();
+    let watch = ClientMessage::Attach(AttachRequest {
+        size: WinSize::cells(80, 24),
+        env: Vec::new(),
+        replay_scrollback: false,
+        role: Some(AttachRole::Viewer {
+            label: "peri view".into(),
+        }),
+    });
+    write_frame(&mut stream, &watch).unwrap();
+    write_frame(&mut stream, &ClientMessage::Detach).unwrap();
+    // Sent on a connection the host has let go, so it may not even arrive.
+    write_frame(&mut stream, &ClientMessage::Kill).ok();
+    write_frame(
+        &mut stream,
+        &ClientMessage::Rename(Some("taken".parse().unwrap())),
+    )
+    .ok();
+    std::thread::sleep(QUIET);
+    let info = Connection::open(&sandbox.paths, id)
+        .unwrap()
+        .query_info()
+        .unwrap();
+    assert_eq!(info.name, None, "the session runs on, unrenamed");
 }
 
 /// A session that asks the terminal for its attributes each time a line is typed, and
@@ -408,7 +447,7 @@ fn terminal_queries_are_answered_exactly_once() {
 
     owner.send(&ClientMessage::GrantControl(viewer_id));
     viewer.control();
-    sandbox.type_in(id, b"go\n");
+    viewer.send(&ClientMessage::Input(b"go\n".to_vec()));
     let owner = std::thread::spawn(move || {
         answering(&owner, 3);
         owner

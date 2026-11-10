@@ -234,8 +234,14 @@ impl App {
                     }
                     return Task::none();
                 };
-                if sender.resize(state.size).is_err() {
-                    eprintln!("perilune: could not size the new session");
+                // A viewer keeps its owner's size, and starts each connection without control.
+                match state.watching.as_mut() {
+                    Some(watching) => watching.control = false,
+                    None => {
+                        if sender.resize(state.size).is_err() {
+                            eprintln!("perilune: could not size the new session");
+                        }
+                    }
                 }
                 let asked = state.saved_session();
                 let running = state.info.as_ref().map(|info| info.foreground.clone());

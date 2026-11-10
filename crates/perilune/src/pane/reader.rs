@@ -124,6 +124,7 @@ impl Reader {
                     .watch(perilune_client::Timings::default(), wakes);
             }
             let since = Instant::now();
+            self.lent.set(false);
             self.screen
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())

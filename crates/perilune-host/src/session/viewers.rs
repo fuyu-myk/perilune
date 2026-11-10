@@ -6,7 +6,6 @@ use perilune_proto::{
     ViewerId, Viewers, WinSize,
 };
 use perilune_term::sanitize_title;
-use tokio::sync::mpsc;
 
 use super::{SNAPSHOT_CHUNK, Session};
 use crate::connection::ConnId;
@@ -17,6 +16,8 @@ use crate::connection::ConnId;
 pub(super) struct Audience {
     viewers: Vec<(ConnId, String)>,
     control: Option<ConnId>,
+    /// The owner has yet to hear the latest of these.
+    news: bool,
 }
 
 impl Audience {
@@ -142,15 +143,21 @@ impl Session {
         }
     }
 
-    /// True when viewer `conn` may not ask this; a request waiting on an answer is told so.
-    pub(super) fn refuse_viewer(&self, conn: ConnId, message: &ClientMessage) -> bool {
-        if viewer_may(message, self.audience.holds_control(conn)) {
+    /// Whether `message` from `conn` counts: nothing does once the session let the client
+    /// go, displaced or sent away, and from a viewer only what it may ask. A refused
+    /// request waiting on an answer is told so.
+    pub(super) fn heard(&self, conn: ConnId, message: &ClientMessage) -> bool {
+        if !self.clients.contains_key(&conn) {
             return false;
+        }
+        if !self.audience.is_viewer(conn) || viewer_may(message, self.audience.holds_control(conn))
+        {
+            return true;
         }
         if let Some(refusal) = refusal(message) {
             self.reply(conn, refusal);
         }
-        true
+        false
     }
 
     /// Attaches `conn` as a viewer: the owner's size, then the screen, then output as it
@@ -222,36 +229,48 @@ impl Session {
         }
     }
 
-    /// Tells an owner that knows about viewers who watches now.
-    pub(super) fn tell_owner(&self) {
-        if let Some(owner) = self.attached.filter(|_| self.owner_hears) {
-            self.reply(owner, HostMessage::Viewers(self.audience.list()));
-        }
+    /// A viewer detached: its connection is let go, so nothing more it sends counts.
+    pub(super) fn viewer_detached(&mut self, conn: ConnId) {
+        self.clients.remove(&conn);
+        self.viewer_left(conn);
     }
 
-    pub(super) fn tell_viewers_size(&mut self, size: WinSize) {
-        self.send_viewers(&HostMessage::SessionSize(size));
+    /// Notes that the owner should hear who watches now, once the event at hand is done.
+    pub(super) fn tell_owner(&mut self) {
+        self.audience.news = true;
+    }
+
+    /// Tells an owner that knows about viewers who watches, waiting for room as output
+    /// does: news that went missing would leave its keys or its answers to queries off.
+    pub(super) async fn flush_owner_news(&mut self) {
+        if !std::mem::take(&mut self.audience.news) || !self.owner_hears {
+            return;
+        }
+        let viewers = HostMessage::Viewers(self.audience.list());
+        self.send_attached(viewers).await;
+    }
+
+    /// The owner's size, which viewers' screens keep too.
+    pub(super) fn set_size(&mut self, size: WinSize) {
+        self.size = size;
+        self.apply_size(size);
+        self.send_viewers(|| HostMessage::SessionSize(size));
     }
 
     /// Sends to every viewer without waiting: one that stopped reading is dropped rather
     /// than holding up the session.
-    pub(super) fn send_viewers(&mut self, message: &HostMessage) {
+    pub(super) fn send_viewers(&mut self, message: impl Fn() -> HostMessage) {
         for conn in self.audience.conns() {
-            self.send_viewer(conn, message.clone());
+            self.send_viewer(conn, message());
         }
     }
 
     /// False when the viewer was dropped for not keeping up.
     fn send_viewer(&mut self, conn: ConnId, message: HostMessage) -> bool {
-        let sent =
-            self.clients
-                .get(&conn)
-                .is_some_and(|handle| match handle.outbox.try_send(message) {
-                    Ok(()) => true,
-                    Err(
-                        mpsc::error::TrySendError::Full(_) | mpsc::error::TrySendError::Closed(_),
-                    ) => false,
-                });
+        let sent = self
+            .clients
+            .get(&conn)
+            .is_some_and(|handle| handle.outbox.try_send(message).is_ok());
         if !sent {
             eprintln!("perilune-host: dropping a viewer that stopped reading");
             self.clients.remove(&conn);

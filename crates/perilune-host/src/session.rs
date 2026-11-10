@@ -348,6 +348,7 @@ impl Session {
                 }
             }
         }
+        self.flush_owner_news().await;
         Flow::Continue
     }
 
@@ -409,7 +410,7 @@ impl Session {
         self.schedule_sync_flush();
         self.handle_term_events();
         self.agents_after_output(notes, agent_ended);
-        self.send_viewers(&HostMessage::Output(bytes.clone()));
+        self.send_viewers(|| HostMessage::Output(bytes.clone()));
         self.send_attached(HostMessage::Output(bytes)).await;
         if let Some(record) = finished {
             if self.attached.is_none() {
@@ -459,10 +460,10 @@ impl Session {
     }
 
     async fn on_message(&mut self, conn: ConnId, message: ClientMessage) {
-        let viewer = self.audience.is_viewer(conn);
-        if viewer && self.refuse_viewer(conn, &message) {
+        if !self.heard(conn, &message) {
             return;
         }
+        let viewer = self.audience.is_viewer(conn);
         let is_attached = self.attached == Some(conn);
         // The owner's keys wait while a viewer types in its place.
         let types = (is_attached && !self.audience.lent()) || viewer;
@@ -480,7 +481,7 @@ impl Session {
             }
             ClientMessage::Resize(size) if is_attached => self.set_size(size.clamped()),
             ClientMessage::Detach if is_attached => self.became_detached(),
-            ClientMessage::Detach if viewer => self.viewer_left(conn),
+            ClientMessage::Detach if viewer => self.viewer_detached(conn),
             ClientMessage::Input(_) | ClientMessage::Resize(_) | ClientMessage::Detach => {}
             ClientMessage::QueryViewers => {
                 self.reply(conn, HostMessage::Viewers(self.audience.list()));
@@ -492,7 +493,7 @@ impl Session {
                 let holder = self.pty.foreground_group();
                 let reply = if group.is_some_and(|group| holder != Some(group)) {
                     HostMessage::Error("the agent no longer holds the terminal".into())
-                } else if is_attached && self.audience.lent() {
+                } else if self.audience.lent() && !self.audience.holds_control(conn) {
                     HostMessage::Error("a viewer has control of the session".into())
                 } else {
                     self.write_pty(bytes);
@@ -572,13 +573,6 @@ impl Session {
             snapshot.extend_from_slice(format!("\x1b]2;{title}\x1b\\").as_bytes());
         }
         snapshot
-    }
-
-    /// The owner's size, which viewers' screens keep too.
-    fn set_size(&mut self, size: WinSize) {
-        self.size = size;
-        self.apply_size(size);
-        self.tell_viewers_size(size);
     }
 
     /// Full-screen programs redraw themselves when the size changes, so shrink by
