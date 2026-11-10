@@ -259,10 +259,13 @@ fn keypress(tty: &mut File, offer_trash: bool) -> Result<u8> {
     } else {
         "Enter runs it, Ctrl-C cancels"
     };
-    write!(tty, "\r\n{hint} ")?;
-    tty.flush()?;
+    // Raw before the hint shows, so a Ctrl-C pressed as soon as it appears is read as a
+    // key rather than sent as an interrupt that would take the line with it.
     let decision = {
         let _mode = TtyMode::raw(tty)?;
+        let mut out: &File = tty;
+        write!(out, "\r\n{hint} ")?;
+        out.flush()?;
         decide(tty, offer_trash)?
     };
     write!(tty, "\r\n")?;
