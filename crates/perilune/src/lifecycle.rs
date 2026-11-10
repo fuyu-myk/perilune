@@ -496,21 +496,10 @@ impl App {
     }
 
     pub fn confirm_end(&mut self, window: window::Id, pane: PaneId) -> Task<Message> {
-        let busy =
-            self.panes
-                .get(&pane)
-                .and_then(|pane| match pane.session_id() {
-                    Some(id) => {
-                        Connection::open(&self.paths, id)
-                            .ok()?
-                            .query_info()
-                            .ok()?
-                            .foreground
-                    }
-                    // Asking a remote host would wait on the network; the screen says enough.
-                    None => (pane.is_remote() && (pane.is_running() || pane.in_tui()))
-                        .then(|| pane.label()),
-                });
+        let busy = self
+            .panes
+            .get(&pane)
+            .and_then(|pane| self.running_job(pane));
         match busy {
             Some(job) => {
                 self.overlays
@@ -518,6 +507,22 @@ impl App {
                 Task::none()
             }
             None => self.close_pane(pane, Closing::End),
+        }
+    }
+
+    /// What runs in a pane's session that ending it would stop.
+    fn running_job(&self, pane: &Pane) -> Option<String> {
+        match pane.session_id() {
+            Some(id) => {
+                Connection::open(&self.paths, id)
+                    .ok()?
+                    .query_info()
+                    .ok()?
+                    .foreground
+            }
+            // Asking a remote host would wait on the network, so the screen answers.
+            None if pane.is_remote() => (pane.is_running() || pane.in_tui()).then(|| pane.label()),
+            None => None,
         }
     }
 
