@@ -193,26 +193,17 @@ impl WindowState {
         }
     }
 
-    /// Folds a group away or brings it back. Folding the group of the tab in front
-    /// brings the nearest tab outside it forward, and with none it stays open.
+    /// Folds a group away or brings it back. Only the tab bar hides its tabs: the tab in
+    /// front stays in front, even folded away.
     pub fn toggle_collapsed(&mut self, id: GroupId) {
-        let Some(collapsed) = self.group(id).map(|group| group.collapsed) else {
-            return;
-        };
-        if !collapsed && let Some(run) = self.run(id).filter(|run| run.contains(&self.active)) {
-            match self.nearest_shown(self.active, |index| !run.contains(&index)) {
-                Some(index) => self.active = index,
-                None => return,
-            }
-        }
         if let Some(group) = self.group_mut(id) {
-            group.collapsed = !collapsed;
+            group.collapsed = !group.collapsed;
         }
     }
 
-    /// The shown tab nearest `from` that `allowed` accepts, the later one on a tie.
-    fn nearest_shown(&self, from: usize, allowed: impl Fn(usize) -> bool) -> Option<usize> {
-        let fits = |index: &usize| allowed(*index) && self.shown(*index);
+    /// The shown tab nearest `from`, the later one on a tie.
+    fn nearest_shown(&self, from: usize) -> Option<usize> {
+        let fits = |index: &usize| self.shown(*index);
         let after = (from + 1..self.tabs.len()).find(fits);
         let before = (0..from).rev().find(fits);
         match (before, after) {
@@ -247,13 +238,17 @@ impl WindowState {
         let position = self.groups.iter().position(|group| group.id == id)?;
         let group = self.groups.remove(position);
         let tabs: Vec<Tab> = self.tabs.drain(run.clone()).collect();
-        if run.contains(&self.active) {
+        let front_left = run.contains(&self.active);
+        if front_left {
             self.active = run.start;
         } else if self.active >= run.end {
             self.active -= run.len();
         }
         self.active = self.active.min(self.tabs.len().saturating_sub(1));
         self.normalize_groups();
+        if front_left {
+            self.settle_active();
+        }
         Some((group, tabs))
     }
 
@@ -283,7 +278,6 @@ impl WindowState {
             _ => group.filter(beside),
         };
         self.prune_groups();
-        self.settle_active();
         true
     }
 
@@ -317,7 +311,6 @@ impl WindowState {
             .collect();
         self.active = active.unwrap_or(0);
         self.prune_groups();
-        self.settle_active();
     }
 
     /// Forgets groups left without tabs.
@@ -327,15 +320,14 @@ impl WindowState {
             .retain(|group| tabs.iter().any(|tab| tab.group == Some(group.id)));
     }
 
-    /// Keeps the tab in front in sight: the nearest shown tab comes forward instead of a
-    /// folded one, or its group unfolds when no tab shows.
+    /// Brings the nearest tab in sight forward in place of a folded one, once the tab
+    /// that was in front has gone. With none in sight, the folded one stays.
     pub(crate) fn settle_active(&mut self) {
         if self.tabs.is_empty() || self.shown(self.active) {
             return;
         }
-        match self.nearest_shown(self.active, |_| true) {
-            Some(index) => self.active = index,
-            None => self.reveal_active(),
+        if let Some(index) = self.nearest_shown(self.active) {
+            self.active = index;
         }
     }
 

@@ -165,76 +165,53 @@ fn ungrouping_keeps_the_tabs_where_they_are() {
 }
 
 #[test]
-fn folding_the_active_tabs_group_brings_the_nearest_tab_outside_it_forward() {
+fn folding_the_group_of_the_tab_in_front_leaves_it_in_front() {
     let mut state = window(5);
     let group = group_of(&mut state, &[2, 3]);
     state.select(2);
     state.toggle_collapsed(group);
     assert!(state.group(group).unwrap().collapsed);
-    assert_eq!(active_pane(&state), 4, "one tab away after, two before");
+    assert_eq!(active_pane(&state), 3, "only the tab bar hides it");
     assert!(!state.shown(1) && !state.shown(2));
     state.toggle_collapsed(group);
     assert!(!state.group(group).unwrap().collapsed);
+    assert_eq!(active_pane(&state), 3);
 
-    state.select(1);
-    state.toggle_collapsed(group);
-    assert_eq!(active_pane(&state), 1, "one tab away before, two after");
-    state.toggle_collapsed(group);
-
-    state.select(0);
-    state.toggle_collapsed(group);
-    assert_eq!(active_pane(&state), 1, "outside the group, it stays");
-}
-
-#[test]
-fn a_group_with_nothing_outside_it_stays_open() {
     let mut state = window(2);
     let group = group_of(&mut state, &[1, 2]);
     state.toggle_collapsed(group);
-    assert!(!state.group(group).unwrap().collapsed);
-    assert_eq!(active_pane(&state), 1);
-
-    let mut state = window(3);
-    let first = group_of(&mut state, &[1]);
-    let second = group_of(&mut state, &[2, 3]);
-    state.toggle_collapsed(first);
-    state.select(1);
-    state.toggle_collapsed(second);
     assert!(
-        !state.group(second).unwrap().collapsed,
-        "the only tab outside it is folded away too"
+        state.group(group).unwrap().collapsed,
+        "even with no tab outside it"
     );
+    assert_eq!(active_pane(&state), 1);
 }
 
 #[test]
-fn folded_tabs_are_skipped_when_cycling_and_choosing_one_unfolds_them() {
+fn cycling_from_a_folded_tab_in_front_goes_to_the_next_tab_in_sight() {
     let mut state = window(4);
     let group = group_of(&mut state, &[2, 3]);
+    state.select(1);
     state.toggle_collapsed(group);
     state.cycle(true);
-    assert_eq!(active_pane(&state), 4);
+    assert_eq!(active_pane(&state), 4, "past the folded tabs");
     state.cycle(true);
     assert_eq!(active_pane(&state), 1);
     state.cycle(false);
     assert_eq!(active_pane(&state), 4);
     state.select(1);
-    assert!(!state.group(group).unwrap().collapsed);
+    assert!(!state.group(group).unwrap().collapsed, "chosen, it unfolds");
     assert_eq!(active_pane(&state), 2);
+
+    let mut state = window(2);
+    let group = group_of(&mut state, &[1, 2]);
+    state.toggle_collapsed(group);
+    state.cycle(true);
+    assert_eq!(active_pane(&state), 1, "nothing else in sight");
 }
 
 #[test]
-fn closing_the_front_tab_never_leaves_a_folded_one_in_front() {
-    let mut state = window(3);
-    let group = group_of(&mut state, &[2, 3]);
-    state.toggle_collapsed(group);
-    state.close_tab(0);
-    assert_eq!(
-        state.active_tab().and_then(|tab| tab.group),
-        Some(group),
-        "no tab outside the group is left"
-    );
-    assert!(!state.group(group).unwrap().collapsed);
-
+fn closing_the_front_tab_brings_a_tab_in_sight_forward_when_there_is_one() {
     let mut state = window(4);
     let group = group_of(&mut state, &[2, 3]);
     state.select(3);
@@ -242,6 +219,29 @@ fn closing_the_front_tab_never_leaves_a_folded_one_in_front() {
     state.select(0);
     state.close_tab(0);
     assert_eq!(active_pane(&state), 4, "past the folded group");
+    assert!(state.group(group).unwrap().collapsed);
+
+    let mut state = window(3);
+    let group = group_of(&mut state, &[2, 3]);
+    state.toggle_collapsed(group);
+    state.close_tab(0);
+    assert_eq!(state.active_tab().and_then(|tab| tab.group), Some(group));
+    assert!(
+        state.group(group).unwrap().collapsed,
+        "only folded tabs are left, and they stay folded"
+    );
+}
+
+#[test]
+fn closing_another_tab_leaves_a_folded_tab_in_front() {
+    let mut state = window(4);
+    let group = group_of(&mut state, &[2, 3]);
+    state.select(2);
+    state.toggle_collapsed(group);
+    state.close_tab(0);
+    assert_eq!(active_pane(&state), 3);
+    state.drop_tab(index_of(&state, 4), 0, None);
+    assert_eq!(active_pane(&state), 3, "a drag elsewhere leaves it too");
     assert!(state.group(group).unwrap().collapsed);
 }
 

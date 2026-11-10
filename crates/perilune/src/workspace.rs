@@ -271,6 +271,7 @@ impl WindowState {
 
     pub fn close_tab(&mut self, index: usize) -> Option<Tab> {
         (index < self.tabs.len()).then(|| {
+            let front = index == self.active;
             let tab = self.tabs.remove(index);
             if self.active >= self.tabs.len() {
                 self.active = self.tabs.len().saturating_sub(1);
@@ -278,7 +279,9 @@ impl WindowState {
                 self.active -= 1;
             }
             self.prune_groups();
-            self.settle_active();
+            if front {
+                self.settle_active();
+            }
             tab
         })
     }

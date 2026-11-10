@@ -315,7 +315,7 @@ mod tests {
     }
 
     #[test]
-    fn a_saved_group_folded_over_the_tab_in_front_brings_another_forward() {
+    fn a_saved_group_folded_over_the_tab_in_front_keeps_it_in_front() {
         let saved = SavedWindow {
             tabs: vec![
                 SavedNode::Pane {
@@ -335,8 +335,8 @@ mod tests {
         };
         let back = restored(&saved, &[]);
         let id = back.tabs[0].group.unwrap();
-        assert!(back.shown(back.active));
-        assert_eq!(back.active, 1, "the nearest tab outside it");
+        assert_eq!(back.active, 0);
+        assert!(!back.shown(back.active));
         assert!(back.group(id).unwrap().collapsed);
     }
 
