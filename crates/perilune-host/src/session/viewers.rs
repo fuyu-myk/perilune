@@ -9,7 +9,7 @@ use perilune_proto::{
 };
 use perilune_term::sanitize_title;
 
-use super::{Event, SNAPSHOT_CHUNK, Session};
+use super::{Event, SLOW_CLIENT_GRACE, SNAPSHOT_CHUNK, Session};
 use crate::connection::ConnId;
 
 /// How many dismissed viewers are kept from coming back.
@@ -223,17 +223,25 @@ impl Session {
             self.reply(conn, HostMessage::Error(refusal));
             // Its queue still flushes, then the connection ends.
             self.clients.remove(&conn);
+            self.viewer_left(conn);
             return;
         }
         self.audience.join(conn, clean_label(label), token);
-        self.send_screen(conn, replay_scrollback);
+        self.send_screen(conn, replay_scrollback, false);
         self.tell_owner();
     }
 
     /// What a viewer needs to show the session as it stands: the owner's size, then the
     /// screen.
-    pub(super) fn send_screen(&mut self, conn: ConnId, scrollback: bool) {
-        let snapshot = self.snapshot(scrollback);
+    /// `afresh` resets the viewer's terminal first, for one whose screen is out of date: a
+    /// snapshot only turns modes on, and expects no alternate screen up.
+    pub(super) fn send_screen(&mut self, conn: ConnId, scrollback: bool, afresh: bool) {
+        let mut snapshot = if afresh {
+            b"\x1bc".to_vec()
+        } else {
+            Vec::new()
+        };
+        snapshot.extend(self.snapshot(scrollback));
         self.send_viewer(conn, HostMessage::SessionSize(self.size));
         for chunk in snapshot.chunks(SNAPSHOT_CHUNK) {
             self.send_viewer(conn, HostMessage::Snapshot(chunk.to_vec()));
@@ -268,9 +276,16 @@ impl Session {
                     return;
                 };
                 self.audience.dismiss(token);
-                self.reply(viewer, HostMessage::Dismissed);
-                // Its queue still flushes, then the connection ends.
-                self.clients.remove(&viewer);
+                // Told after what is queued, waiting for room as a slow owner would get;
+                // then the connection ends.
+                if let Some(handle) = self.clients.remove(&viewer) {
+                    tokio::spawn(async move {
+                        let dismissed = handle.outbox.send(HostMessage::Dismissed);
+                        tokio::time::timeout(SLOW_CLIENT_GRACE, dismissed)
+                            .await
+                            .ok();
+                    });
+                }
                 self.viewer_left(viewer);
             }
             _ => return,
@@ -286,13 +301,13 @@ impl Session {
     }
 
     /// A viewer left or was dropped. With no owner, the last to go starts the countdown
-    /// that ends sessions nobody comes back to.
+    /// that ends sessions nobody comes back to; an ephemeral one keeps its own.
     pub(super) fn viewer_left(&mut self, conn: ConnId) {
         if !self.audience.leave(conn) {
             return;
         }
         self.tell_owner();
-        if self.attached.is_none() && self.audience.is_empty() {
+        if self.attached.is_none() && self.audience.is_empty() && !self.ephemeral {
             self.start_detached_countdown();
         }
     }

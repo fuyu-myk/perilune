@@ -88,7 +88,7 @@ impl Session {
                         watcher.behind = None;
                     }
                     // What it missed may have changed whether it types, too.
-                    self.send_screen(conn, false);
+                    self.send_screen(conn, false, true);
                     let held = self.audience.holds_control(conn);
                     self.send_viewer(conn, HostMessage::Control(held));
                 }

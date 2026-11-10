@@ -37,6 +37,14 @@ fn raw_viewer(sandbox: &Sandbox, id: perilune_proto::SessionId) -> UnixStream {
 
 const FLOOD: &[u8] = b"head -c 3000000 /dev/zero | tr '\\0' x; echo; echo flood-$((1+1))-done\n";
 
+/// A screen as a viewer keeps one, answering nothing.
+#[derive(Clone)]
+struct Quiet;
+
+impl perilune_term::alacritty_terminal::event::EventListener for Quiet {
+    fn send_event(&self, _: perilune_term::alacritty_terminal::event::Event) {}
+}
+
 #[test]
 fn a_watched_session_outlives_its_detached_timeout_until_the_last_viewer_leaves() {
     let mut sandbox = Sandbox::new();
@@ -200,4 +208,91 @@ fn viewers_carry_their_token_and_one_sent_away_cannot_come_back() {
         HostMessage::SessionSize(_) => Some(()),
         _ => None,
     });
+}
+
+#[test]
+fn a_viewer_that_falls_behind_leaves_the_full_screen_program_it_missed_the_end_of() {
+    use perilune_term::alacritty_terminal::term::{Config, TermMode};
+    use perilune_term::{Screen, TermSize};
+
+    let mut sandbox = Sandbox::new();
+    let id = sandbox.spawn(&["/bin/sh"]);
+    let owner = sandbox.owner(id);
+    let mut stream = raw_viewer(&sandbox, id);
+    owner.viewers(|viewers| viewers.count() == 1);
+    let program = b"printf '\\033[?1049h\\033[?1000h\\033[?1h'; head -c 3000000 /dev/zero | tr '\\0' x; printf '\\033[?1h\\033[?1000l\\033[?1l\\033[?1049l'; echo back-$((1+1))\n";
+    owner.send(&ClientMessage::Input(program.to_vec()));
+    std::thread::sleep(Duration::from_millis(1200));
+    let mut screen = Screen::new(TermSize::new(80, 24), Config::default(), Quiet);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !screen
+        .visible_lines()
+        .iter()
+        .any(|line| line.contains("back-2"))
+    {
+        assert!(Instant::now() < deadline, "the viewer never caught up");
+        match read_frame::<_, HostMessage>(&mut stream) {
+            Ok(Some(HostMessage::Output(bytes) | HostMessage::Snapshot(bytes))) => {
+                screen.feed(&bytes, |_, _, _| {});
+            }
+            Ok(Some(_)) => {}
+            other => panic!("the viewer was let go: {other:?}"),
+        }
+    }
+    let mode = *screen.term().mode();
+    assert!(!mode.contains(TermMode::ALT_SCREEN), "{mode:?}");
+    assert!(!mode.contains(TermMode::MOUSE_REPORT_CLICK), "{mode:?}");
+}
+
+#[test]
+fn a_viewer_sent_away_while_behind_still_hears_it() {
+    let mut sandbox = Sandbox::new();
+    let id = sandbox.spawn(&["/bin/sh"]);
+    let owner = sandbox.owner(id);
+    let mut stream = raw_viewer(&sandbox, id);
+    let viewer_id = only_viewer(&owner.viewers(|viewers| viewers.count() == 1));
+    owner.send(&ClientMessage::Input(FLOOD.to_vec()));
+    std::thread::sleep(Duration::from_millis(400));
+    owner.send(&ClientMessage::DisconnectViewer(viewer_id));
+    owner.viewers(|viewers| viewers.count() == 0);
+    loop {
+        match read_frame::<_, HostMessage>(&mut stream) {
+            Ok(Some(HostMessage::Dismissed)) => break,
+            Ok(Some(_)) => {}
+            other => panic!("never told it was sent away: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_viewer_refused_on_rejoining_stops_counting_as_one() {
+    let mut sandbox = Sandbox::new();
+    let id = sandbox.spawn(&["/bin/sh"]);
+    let owner = sandbox.owner(id);
+    let staying = sandbox.viewer_with(id, "peri view", 5);
+    let leaving = sandbox.viewer_with(id, "peri view", 9);
+    let both = owner.viewers(|viewers| viewers.count() == 2);
+    let sent_away = both
+        .list
+        .iter()
+        .find(|viewer| viewer.token == 9)
+        .unwrap()
+        .id;
+    owner.send(&ClientMessage::DisconnectViewer(sent_away));
+    owner.viewers(|viewers| viewers.count() == 1);
+    staying.send(&ClientMessage::Attach(AttachRequest {
+        size: WinSize::cells(80, 24),
+        env: Vec::new(),
+        replay_scrollback: false,
+        role: Some(AttachRole::Viewer {
+            label: "peri view".into(),
+            token: 9,
+        }),
+    }));
+    staying.wait_for("the refusal", |message| match message {
+        HostMessage::Error(_) => Some(()),
+        _ => None,
+    });
+    owner.viewers(|viewers| viewers.count() == 0);
+    drop(leaving);
 }

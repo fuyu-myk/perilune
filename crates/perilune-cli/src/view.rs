@@ -131,6 +131,8 @@ struct Watch {
     control: bool,
     /// The input modes last mirrored onto this terminal.
     modes: String,
+    /// The host sent the owner's size, so it let this viewer in.
+    sized: bool,
 }
 
 impl Watch {
@@ -140,6 +142,7 @@ impl Watch {
             screen: Screen::new(TermSize::new(80, 24), Config::default(), Quiet),
             control: false,
             modes: String::new(),
+            sized: false,
         }
     }
 
@@ -147,6 +150,7 @@ impl Watch {
     fn take(&mut self, note: Note, control: &AtomicBool) -> Option<Outcome> {
         match note {
             Note::Host(HostMessage::SessionSize(size)) => {
+                self.sized = true;
                 self.screen
                     .resize(TermSize::new(size.cols.into(), size.rows.into()));
             }
@@ -158,7 +162,10 @@ impl Watch {
                 control.store(held, Ordering::Release);
             }
             Note::Host(HostMessage::Dismissed) => return Some(Outcome::Dismissed),
-            Note::Host(HostMessage::Error(reason)) => return Some(Outcome::Refused(reason)),
+            // Refused before the owner's size; later errors only answer what it asked.
+            Note::Host(HostMessage::Error(reason)) if !self.sized => {
+                return Some(Outcome::Refused(reason));
+            }
             Note::Host(HostMessage::Exited(status)) => {
                 return Some(Outcome::Exited(status.code.unwrap_or(1)));
             }
@@ -264,10 +271,29 @@ mod tests {
             watch.take(Note::Host(HostMessage::Dismissed), &control),
             Some(Outcome::Dismissed)
         ));
-        let full = HostMessage::Error("the session already has 32 viewers".into());
+    }
+
+    #[test]
+    fn an_error_is_a_refusal_only_before_the_owners_size() {
+        let control = AtomicBool::new(false);
+        let error = || {
+            Note::Host(HostMessage::Error(
+                "the session already has 32 viewers".into(),
+            ))
+        };
+        let mut refused = Watch::new("build".into());
         assert!(matches!(
-            watch.take(Note::Host(full), &control),
+            refused.take(error(), &control),
             Some(Outcome::Refused(reason)) if reason.contains("32")
         ));
+        let mut watching = Watch::new("build".into());
+        watching.take(
+            Note::Host(HostMessage::SessionSize(WinSize::cells(80, 24))),
+            &control,
+        );
+        assert!(
+            watching.take(error(), &control).is_none(),
+            "an answer to something it asked"
+        );
     }
 }

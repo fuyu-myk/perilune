@@ -219,6 +219,13 @@ mod tests {
     }
 
     #[test]
+    fn only_a_viewer_not_yet_let_in_is_refused_by_an_error() {
+        assert!(reader(true).refused(false));
+        assert!(!reader(true).refused(true), "a refused Run Again, say");
+        assert!(!reader(false).refused(false));
+    }
+
+    #[test]
     fn a_viewer_takes_the_owners_size_from_the_host() {
         let reader = reader(true);
         reader.take_size(WinSize::cells(120, 30));

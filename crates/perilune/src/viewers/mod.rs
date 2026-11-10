@@ -201,6 +201,11 @@ impl App {
                 self.notice = Some(format!("The owner of {label} stopped you watching it.").into());
                 return self.close_pane(pane, Closing::Detach);
             }
+            WatchNews::Refused(reason) => {
+                self.notice =
+                    Some(format!("Could not watch the session: {}", strip(&reason)).into());
+                return self.close_pane(pane, Closing::Detach);
+            }
         }
         Task::none()
     }

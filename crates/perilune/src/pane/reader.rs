@@ -230,6 +230,7 @@ impl Reader {
         watched: &mut WatchState,
         link: u64,
     ) -> Ending {
+        let mut sized = false;
         loop {
             match receiver.recv() {
                 Ok(Some(HostMessage::Output(bytes))) => self.show(sender, &bytes, Some(watched)),
@@ -273,7 +274,10 @@ impl Reader {
                     });
                     return Ending::Elsewhere;
                 }
-                Ok(Some(HostMessage::SessionSize(size))) => self.take_size(size),
+                Ok(Some(HostMessage::SessionSize(size))) => {
+                    sized = true;
+                    self.take_size(size);
+                }
                 Ok(Some(HostMessage::Viewers(viewers))) => {
                     self.replies.set(true);
                     events::send(AppEvent::Watch(self.id, WatchNews::Viewers(viewers)));
@@ -281,11 +285,8 @@ impl Reader {
                 Ok(Some(HostMessage::Control(held))) => {
                     events::send(AppEvent::Watch(self.id, WatchNews::Control(held)));
                 }
-                Ok(Some(HostMessage::Error(error))) if self.viewer => {
-                    events::send(AppEvent::Failed {
-                        pane: self.id,
-                        error,
-                    });
+                Ok(Some(HostMessage::Error(reason))) if self.refused(sized) => {
+                    events::send(AppEvent::Watch(self.id, WatchNews::Refused(reason)));
                     return Ending::Closed;
                 }
                 Ok(Some(HostMessage::Dismissed)) => {
@@ -453,6 +454,12 @@ impl Reader {
                 events::send(AppEvent::Triggered(self.id));
             }
         }
+    }
+
+    /// Whether an error refuses this pane: a viewer is refused before the owner's size,
+    /// its first word, and later errors only answer something it asked, as for an owner.
+    pub(super) fn refused(&self, sized: bool) -> bool {
+        self.viewer && !sized
     }
 
     /// An answer to a query: a reply where the host takes them, which counts even while a

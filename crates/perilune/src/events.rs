@@ -135,6 +135,8 @@ pub enum WatchNews {
     Control(bool),
     /// The owner stopped this viewer pane watching.
     Dismissed,
+    /// The session would not let this viewer pane watch, and why.
+    Refused(String),
 }
 
 impl fmt::Debug for AppEvent {
