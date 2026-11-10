@@ -7,7 +7,7 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use perilune_client::{Connection, SessionSender, SpawnOptions, spawn_host};
+use perilune_client::{Connection, SessionReceiver, SessionSender, SpawnOptions, spawn_host};
 use perilune_config::Paths;
 use perilune_proto::{AttachRequest, HostMessage, SessionId, WinSize};
 use perilune_term::alacritty_terminal::event::{Event, EventListener, WindowSize};
@@ -77,10 +77,21 @@ impl VirtualTerminal {
             env: Vec::new(),
             replay_scrollback: false,
         };
-        let (sender, mut receiver) = Connection::open(paths, id)
+        let (sender, receiver) = Connection::open(paths, id)
             .unwrap()
             .attach(request)
             .unwrap();
+        Self::over(paths, id, sender, receiver)
+    }
+
+    /// A terminal for halves already attached, as over a remote link; `paths` are where
+    /// the session's socket is, for ending it afterwards.
+    pub fn over(
+        paths: &Paths,
+        id: SessionId,
+        sender: SessionSender,
+        mut receiver: SessionReceiver,
+    ) -> Self {
         let (tx, incoming) = mpsc::channel();
         std::thread::spawn(move || {
             while let Ok(Some(message)) = receiver.recv() {

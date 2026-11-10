@@ -1,0 +1,180 @@
+//! `peri proxy`: what a remote tab runs on the far side of ssh. It greets the app, starts
+//! or finds the session the app asks for, then copies bytes between ssh and the session's
+//! socket until either side ends.
+
+use std::fs::File;
+use std::io::{self, Write};
+use std::os::fd::AsFd;
+use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use anyhow::{Context, Result};
+use perilune_client::{SpawnOptions, default_shell, host_binary, refreshable_env, spawn_host};
+use perilune_config::Paths;
+use perilune_proto::{
+    PROTOCOL_VERSION, PROXY_MAGIC, PROXY_VERSION, ProxyHello, ProxyReply, ProxyRequest,
+    RemoteSpawn, SessionId, read_frame, write_frame,
+};
+
+/// Longest directory or command the app may ask a new session for.
+const MAX_REQUEST_TEXT: usize = 4096;
+
+pub fn run(paths: &Paths) -> Result<ExitCode> {
+    // Straight to the descriptors: Rust's stdout holds lines back, and its stdin reads
+    // ahead into bytes that belong to the session.
+    let mut input = File::from(io::stdin().as_fd().try_clone_to_owned()?);
+    let mut output = File::from(io::stdout().as_fd().try_clone_to_owned()?);
+    output.write_all(&PROXY_MAGIC)?;
+    write_frame(&mut output, &hello())?;
+    let request: ProxyRequest =
+        read_frame(&mut input)?.context("the app left before asking for a session")?;
+    let (reply, socket) = match answer(paths, request) {
+        Ok(Some((id, socket))) => (ProxyReply::Ready { id }, Some(socket)),
+        Ok(None) => (ProxyReply::NoSession, None),
+        Err(err) => (ProxyReply::Error(format!("{err:#}")), None),
+    };
+    write_frame(&mut output, &reply)?;
+    match socket {
+        Some(socket) => relay(input, output, socket),
+        None => Ok(ExitCode::FAILURE),
+    }
+}
+
+fn hello() -> ProxyHello {
+    ProxyHello {
+        peri_version: env!("CARGO_PKG_VERSION").to_owned(),
+        protocol: PROTOCOL_VERSION,
+        proxy_version: PROXY_VERSION,
+        os: std::env::consts::OS.to_owned(),
+        arch: std::env::consts::ARCH.to_owned(),
+        hostname: rustix::system::uname()
+            .nodename()
+            .to_string_lossy()
+            .into_owned(),
+        host_found: host_binary().is_some(),
+        env: refreshable_env(),
+    }
+}
+
+/// The session the request names, connected; `None` when it is not running.
+fn answer(paths: &Paths, request: ProxyRequest) -> Result<Option<(SessionId, UnixStream)>> {
+    let id = match request {
+        ProxyRequest::Attach { id } => id,
+        ProxyRequest::Spawn(spawn) => spawn_host(paths, &spawn_options(spawn)?)?,
+    };
+    match UnixStream::connect(paths.socket_path(id.as_str())) {
+        Ok(socket) => Ok(Some((id, socket))),
+        Err(err) if is_gone(&err) => Ok(None),
+        Err(err) => Err(err).with_context(|| format!("could not reach session {id}")),
+    }
+}
+
+fn spawn_options(spawn: RemoteSpawn) -> Result<SpawnOptions> {
+    let too_long = |text: &Option<String>| {
+        text.as_ref()
+            .is_some_and(|text| text.len() > MAX_REQUEST_TEXT)
+    };
+    anyhow::ensure!(
+        !too_long(&spawn.cwd) && !too_long(&spawn.typed_command),
+        "the directory or command asked for is too long"
+    );
+    let cwd = spawn.cwd.map(PathBuf::from);
+    anyhow::ensure!(
+        cwd.as_ref().is_none_or(|cwd| cwd.is_absolute()),
+        "a session's directory must be an absolute path"
+    );
+    let mut options = SpawnOptions::new(spawn.size.clamped());
+    options.command = vec![default_shell().into_os_string()];
+    options.cwd = cwd.or_else(|| std::env::var_os("HOME").map(PathBuf::from));
+    options.name = spawn.name;
+    options.typed_command = spawn.typed_command;
+    options.scrollback = usize::try_from(spawn.scrollback).unwrap_or(usize::MAX);
+    if let Some(colors) = spawn.colors {
+        options.foreground = Some(hex(colors.foreground));
+        options.background = Some(hex(colors.background));
+    }
+    Ok(options)
+}
+
+fn hex([r, g, b]: [u8; 3]) -> String {
+    format!("#{r:02x}{g:02x}{b:02x}")
+}
+
+/// Copies both ways until either side ends.
+fn relay(mut input: File, mut output: File, socket: UnixStream) -> Result<ExitCode> {
+    let mut upstream = socket.try_clone()?;
+    std::thread::spawn(move || {
+        if let Err(err) = io::copy(&mut input, &mut upstream) {
+            eprintln!("peri proxy: reading from ssh failed: {err}");
+        }
+        // The app is gone; ending the socket ends the copy below, then the proxy.
+        if let Err(err) = upstream.shutdown(std::net::Shutdown::Both) {
+            eprintln!("peri proxy: {err}");
+        }
+    });
+    let mut downstream = socket;
+    match io::copy(&mut downstream, &mut output) {
+        Ok(_) => Ok(ExitCode::SUCCESS),
+        Err(err) if err.kind() == io::ErrorKind::BrokenPipe => Ok(ExitCode::SUCCESS),
+        Err(err) => Err(err).context("writing to ssh failed"),
+    }
+}
+
+fn is_gone(err: &io::Error) -> bool {
+    matches!(
+        err.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use perilune_proto::{SpawnColors, WinSize};
+
+    fn spawn() -> RemoteSpawn {
+        RemoteSpawn {
+            cwd: Some("/srv/app".into()),
+            name: Some("build".parse().unwrap()),
+            typed_command: Some("make".into()),
+            size: WinSize::cells(0, 9000),
+            scrollback: 500,
+            colors: Some(SpawnColors {
+                foreground: [0xd8, 0xd8, 0xd8],
+                background: [0x14, 0x15, 0x1f],
+            }),
+        }
+    }
+
+    #[test]
+    fn a_spawn_request_becomes_options_for_the_remote_s_own_shell() {
+        let options = spawn_options(spawn()).unwrap();
+        assert_eq!(options.cwd, Some(PathBuf::from("/srv/app")));
+        assert_eq!(
+            options.name.map(|name| name.to_string()),
+            Some("build".into())
+        );
+        assert_eq!(options.typed_command.as_deref(), Some("make"));
+        assert_eq!((options.size.cols, options.size.rows), (2, 500));
+        assert_eq!(options.scrollback, 500);
+        assert_eq!(options.foreground.as_deref(), Some("#d8d8d8"));
+        assert_eq!(options.background.as_deref(), Some("#14151f"));
+        assert_eq!(options.command, vec![default_shell().into_os_string()]);
+        assert!(options.login);
+    }
+
+    #[test]
+    fn a_spawn_request_needs_an_absolute_directory_and_sane_lengths() {
+        let relative = RemoteSpawn {
+            cwd: Some("../etc".into()),
+            ..spawn()
+        };
+        assert!(spawn_options(relative).is_err());
+        let long = RemoteSpawn {
+            typed_command: Some("x".repeat(MAX_REQUEST_TEXT + 1)),
+            ..spawn()
+        };
+        assert!(spawn_options(long).is_err());
+    }
+}

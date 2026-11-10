@@ -18,6 +18,7 @@ mod pick;
 mod plugin_cmd;
 mod project_env;
 mod prompt;
+mod proxy;
 mod secrets;
 mod sessions;
 mod shell_init;
@@ -194,6 +195,9 @@ enum Command {
         #[arg(required = true)]
         paths: Vec<PathBuf>,
     },
+    /// Connect a remote tab to a session on this machine (run by the app over ssh).
+    #[command(hide = true)]
+    Proxy,
 }
 
 fn main() -> ExitCode {
@@ -260,5 +264,6 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Plugin(command) => plugin_cmd::run(&paths, command),
         Command::Check(args) => check::run(&paths, args),
         Command::Trash { paths } => check::trash(&paths),
+        Command::Proxy => proxy::run(&paths),
     }
 }
