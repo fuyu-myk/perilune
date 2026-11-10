@@ -5,6 +5,7 @@ mod support;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use perilune_term::Marker;
 use support::{VirtualTerminal, sandbox, start_shell, start_shell_with};
 
 #[test]
@@ -29,6 +30,30 @@ fn zsh_gets_the_prompt_and_markers_without_editing_user_files() {
         !screen.contains(&injected.display().to_string()),
         "ZDOTDIR was restored:\n{screen}"
     );
+    terminal.type_line("exit");
+}
+
+#[test]
+fn zsh_reports_its_working_directory_to_the_terminal() {
+    let (root, paths) = sandbox();
+    let nested = root.path().join("deep dir");
+    std::fs::create_dir_all(&nested).unwrap();
+    let Some(id) = start_shell(&paths, root.path(), PathBuf::from("/bin/zsh")) else {
+        return;
+    };
+    let mut terminal = VirtualTerminal::attach(&paths, id);
+    terminal.wait_for("❯");
+    let at = |dir: &Path| {
+        let path = std::fs::canonicalize(dir).unwrap().display().to_string();
+        move |markers: &[Marker]| {
+            markers.iter().any(|marker| {
+                matches!(marker, Marker::WorkingDirectory { path: seen, .. } if *seen == path)
+            })
+        }
+    };
+    terminal.wait_for_markers("the starting directory", at(root.path()));
+    terminal.type_line("cd 'deep dir'");
+    terminal.wait_for_markers("the directory cd went to", at(&nested));
     terminal.type_line("exit");
 }
 

@@ -30,6 +30,7 @@ pub enum Appearance {
 pub enum Shell {
     Fish,
     Zsh,
+    Bash,
 }
 
 #[derive(Debug, Args)]
@@ -147,6 +148,8 @@ pub fn run(paths: &Paths, args: PromptArgs) -> Result<ExitCode> {
     let text = match args.shell {
         Shell::Fish => text,
         Shell::Zsh => zsh_escape(&text),
+        Shell::Bash if args.right => bash_right(&text),
+        Shell::Bash => bash_escape(&text),
     };
     let mut stdout = std::io::stdout().lock();
     stdout.write_all(text.as_bytes())?;
@@ -156,20 +159,46 @@ pub fn run(paths: &Paths, args: PromptArgs) -> Result<ExitCode> {
 
 /// zsh measures prompt width itself, so escapes are marked zero-width and `%` is literal.
 fn zsh_escape(prompt: &str) -> String {
+    mark_escapes(prompt, "%{", "%}", "%%")
+}
+
+/// Readline skips what lies between `\x01` and `\x02` when it measures the prompt. The
+/// plugin shows this text through a variable, so bash expands nothing in it.
+fn bash_escape(prompt: &str) -> String {
+    mark_escapes(prompt, "\x01", "\x02", "%")
+}
+
+/// bash has no right prompt, so this one is drawn at the right edge with the cursor saved
+/// and restored around it, all of it taking no width.
+fn bash_right(prompt: &str) -> String {
+    let width = perilune_prompt::visible_width(prompt);
+    if width == 0 {
+        return String::new();
+    }
+    let back = match width - 1 {
+        0 => String::new(),
+        columns => format!("\x1b[{columns}D"),
+    };
+    format!("\x01\x1b7\x1b[999C{back}{prompt}\x1b8\x02")
+}
+
+/// Wraps each escape sequence in `open` and `close`, and writes `%` as `percent`.
+fn mark_escapes(prompt: &str, open: &str, close: &str, percent: &str) -> String {
     let mut out = String::with_capacity(prompt.len() + 16);
-    let mut chars = prompt.chars().peekable();
+    let mut chars = prompt.chars();
     while let Some(c) = chars.next() {
         match c {
-            '%' => out.push_str("%%"),
+            '%' => out.push_str(percent),
             '\x1b' => {
-                out.push_str("%{\x1b");
+                out.push_str(open);
+                out.push(c);
                 for next in chars.by_ref() {
                     out.push(next);
-                    if next.is_ascii_alphabetic() && next != '[' {
+                    if next.is_ascii_alphabetic() {
                         break;
                     }
                 }
-                out.push_str("%}");
+                out.push_str(close);
             }
             _ => out.push(c),
         }
@@ -306,6 +335,24 @@ mod tests {
             zsh_escape("\x1b[1;36m~/a%b\x1b[0m ❯"),
             "%{\x1b[1;36m%}~/a%%b%{\x1b[0m%} ❯"
         );
+    }
+
+    #[test]
+    fn bash_prompts_mark_escapes_for_readline_and_keep_text_as_is() {
+        assert_eq!(
+            bash_escape("\x1b[1;36m~/a%b\\$(x)\x1b[0m\n❯ "),
+            "\x01\x1b[1;36m\x02~/a%b\\$(x)\x01\x1b[0m\x02\n❯ "
+        );
+    }
+
+    #[test]
+    fn a_bash_right_prompt_is_drawn_at_the_edge_without_moving_the_cursor() {
+        assert_eq!(
+            bash_right("\x1b[90m16:09\x1b[0m"),
+            "\x01\x1b7\x1b[999C\x1b[4D\x1b[90m16:09\x1b[0m\x1b8\x02"
+        );
+        assert_eq!(bash_right("x"), "\x01\x1b7\x1b[999Cx\x1b8\x02");
+        assert_eq!(bash_right(""), "");
     }
 
     fn project_with_rustc(dir: &std::path::Path) -> (Repo, std::ffi::OsString, PathBuf) {

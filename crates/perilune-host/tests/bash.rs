@@ -1,0 +1,388 @@
+//! Drives bash with the Perilune plugin through a real session, once for each bash on this
+//! machine, as older ones such as macOS's /bin/bash work differently. Skipped when peri is
+//! missing.
+
+mod support;
+
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use perilune_term::Marker;
+use support::{VirtualTerminal, sandbox, start_login_shell, start_shell, start_shell_with};
+
+/// A `bash` running `real` with its home and history in the sandbox, so the test reads
+/// none of your startup files and leaves your history alone.
+fn sandboxed_bash(root: &Path, real: &Path) -> PathBuf {
+    let home = root.join("home");
+    let bin = root.join("bin");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&bin).unwrap();
+    let bash = bin.join("bash");
+    std::fs::write(
+        &bash,
+        format!(
+            "#!/bin/sh\nHOME='{}' HISTFILE='{}' exec '{}' \"$@\"\n",
+            home.display(),
+            home.join(".bash_history").display(),
+            real.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&bash, std::fs::Permissions::from_mode(0o755)).unwrap();
+    bash
+}
+
+fn home(root: &Path) -> PathBuf {
+    root.join("home")
+}
+
+#[test]
+fn bash_gets_the_prompt_and_marks_without_editing_user_files() {
+    for (bash, modern) in support::bashes() {
+        prompt_and_marks(&bash, modern);
+    }
+}
+
+fn prompt_and_marks(real: &Path, modern: bool) {
+    let (root, paths) = sandbox();
+    let work = root.path().join("project");
+    std::fs::create_dir_all(&work).unwrap();
+    let bash = sandboxed_bash(root.path(), real);
+    // Like macOS's /etc/zshrc outside Terminal.app, this .bashrc ends in a failed test.
+    std::fs::write(
+        home(root.path()).join(".bashrc"),
+        "echo bashrc-ran\n[[ -f ~/.aliases ]] && . ~/.aliases\n",
+    )
+    .unwrap();
+    let Some(id) = start_shell(&paths, &work, bash) else {
+        return;
+    };
+    let mut terminal = VirtualTerminal::attach(&paths, id);
+    let screen = terminal.wait_for("❯");
+    assert!(
+        screen.contains("bashrc-ran"),
+        "{real:?} read ~/.bashrc:\n{screen}"
+    );
+    assert!(
+        !screen.contains('✘'),
+        "{real:?} has run no command yet:\n{screen}"
+    );
+
+    terminal.type_line("false");
+    let screen = terminal.wait_for("✘ 1");
+    assert!(
+        screen.lines().any(|line| line == "❯ false"),
+        "{real:?}:\n{screen}"
+    );
+    // "fetch" is among the names that ask peri, which finds nothing to show.
+    terminal.type_line("echo fetched");
+    let screen = terminal.wait_for("fetched\n");
+    if modern {
+        assert_eq!(
+            screen.matches("project").count(),
+            1,
+            "{real:?} collapsed each finished prompt:\n{screen}"
+        );
+        assert!(
+            screen.lines().any(|line| line == "❯ echo fetched"),
+            "{real:?}:\n{screen}"
+        );
+    }
+    terminal.type_line("true");
+    terminal.wait_for_markers("the third command's end", |markers| {
+        let ends = markers
+            .iter()
+            .filter(|marker| matches!(marker, Marker::CommandEnd { .. }));
+        ends.count() == 3
+    });
+    let markers = terminal.markers();
+    let commands: Vec<_> = markers
+        .iter()
+        .filter_map(|marker| match marker {
+            Marker::CommandStart { command } => Some(command.as_deref()),
+            _ => None,
+        })
+        .collect();
+    let ends: Vec<_> = markers
+        .iter()
+        .filter_map(|marker| match marker {
+            Marker::CommandEnd { exit_code } => Some(*exit_code),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        commands,
+        [Some("false"), Some("echo fetched"), Some("true")],
+        "{real:?}"
+    );
+    assert_eq!(ends, [Some(1), Some(0), Some(0)], "{real:?}");
+    let count = |wanted: &Marker| markers.iter().filter(|marker| *marker == wanted).count();
+    assert!(count(&Marker::PromptStart) >= 3, "{real:?}: {markers:?}");
+    assert!(count(&Marker::InputStart) >= 3, "{real:?}: {markers:?}");
+
+    terminal.type_line(
+        "echo plugin=${PERILUNE_BASH_PLUGIN:-unset} login=${PERILUNE_BASH_LOGIN:-unset}",
+    );
+    terminal.wait_for("plugin=unset login=unset");
+    terminal.type_line("exit");
+}
+
+#[test]
+fn the_working_directory_reaches_the_terminal() {
+    for (bash, _) in support::bashes() {
+        working_directory(&bash);
+    }
+}
+
+fn working_directory(real: &Path) {
+    let (root, paths) = sandbox();
+    let nested = root.path().join("deep dir");
+    std::fs::create_dir_all(&nested).unwrap();
+    let bash = sandboxed_bash(root.path(), real);
+    let Some(id) = start_shell(&paths, root.path(), bash) else {
+        return;
+    };
+    let mut terminal = VirtualTerminal::attach(&paths, id);
+    terminal.wait_for("❯");
+    let at = |dir: &Path| {
+        let path = std::fs::canonicalize(dir).unwrap().display().to_string();
+        move |markers: &[Marker]| {
+            markers.iter().any(|marker| {
+                matches!(marker, Marker::WorkingDirectory { path: seen, .. } if *seen == path)
+            })
+        }
+    };
+    terminal.wait_for_markers("the starting directory", at(root.path()));
+    terminal.type_line("cd 'deep dir'");
+    terminal.wait_for_markers("the directory cd went to", at(&nested));
+    terminal.type_line("exit");
+}
+
+#[test]
+fn bash_previews_destructive_commands_before_running_them() {
+    for (bash, modern) in support::bashes() {
+        safety_preview(&bash, modern);
+    }
+}
+
+fn safety_preview(real: &Path, modern: bool) {
+    let (root, paths) = sandbox();
+    let doomed = root.path().join("doomed");
+    std::fs::create_dir_all(doomed.join("inner")).unwrap();
+    std::fs::write(doomed.join("inner/file.txt"), "keep me").unwrap();
+    let bash = sandboxed_bash(root.path(), real);
+    let Some(id) = start_shell(&paths, root.path(), bash) else {
+        return;
+    };
+    let mut terminal = VirtualTerminal::attach(&paths, id);
+    terminal.wait_for("❯");
+
+    terminal.type_line("\\rm -r doomed");
+    terminal.wait_for("Enter runs it");
+    terminal.send(b"\x03");
+    terminal.settle(Duration::from_millis(300));
+    let screen = terminal.text();
+    assert!(doomed.exists(), "{real:?} kept the files when cancelled");
+    assert!(!screen.contains("peri:"), "{real:?}:\n{screen}");
+
+    if modern {
+        let last = screen.lines().rfind(|line| !line.trim().is_empty());
+        assert_eq!(
+            last,
+            Some("❯ \\rm -r doomed"),
+            "{real:?} kept the line to edit:\n{screen}"
+        );
+        terminal.send(b"\r");
+    } else {
+        terminal.type_line("\\rm -r doomed");
+    }
+    terminal.wait_until("the preview again", |screen| {
+        screen.matches("Enter runs it").count() == 2
+    });
+    terminal.send(b"\r");
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while doomed.exists() && std::time::Instant::now() < deadline {
+        terminal.pump(Duration::from_millis(50));
+    }
+    assert!(
+        !doomed.exists(),
+        "{real:?} ran the command once confirmed:\n{}",
+        terminal.text()
+    );
+    terminal.type_line("exit");
+}
+
+#[test]
+fn secrets_stay_out_of_both_histories_and_ordinary_commands_are_kept() {
+    for (bash, _) in support::bashes() {
+        history(&bash);
+    }
+}
+
+fn history(real: &Path) {
+    let (root, paths) = sandbox();
+    let bash = sandboxed_bash(root.path(), real);
+    let Some(id) = start_shell(&paths, root.path(), bash) else {
+        return;
+    };
+    let mut terminal = VirtualTerminal::attach(&paths, id);
+    terminal.wait_for("❯");
+
+    let token = format!("ghp_{}", "a1B2".repeat(9));
+    terminal.type_line(&format!("echo {token} > /dev/null"));
+    terminal.wait_for("kept out of history");
+    terminal.type_line(" echo spaced-out");
+    terminal.wait_for("spaced-out\n");
+    terminal.type_line("echo ordinary-command");
+    terminal.wait_for("ordinary-command\n");
+    terminal.settle(Duration::from_millis(300));
+    terminal.type_line("session history list --limit 5; echo end-of-$(echo list)");
+    let screen = terminal.wait_for("end-of-list\n");
+    let listed = output_of(&screen, "session history list", "end-of-list");
+    assert!(
+        listed.contains(&"echo ordinary-command"),
+        "{real:?}:\n{screen}"
+    );
+    assert!(
+        !listed
+            .iter()
+            .any(|line| line.contains("spaced-out") || line.contains(&token)),
+        "{real:?} recorded neither the secret nor the line starting with a space:\n{screen}"
+    );
+    terminal.type_line("history | grep -c -e 'gh[p]_' -e 'spaced[-]'; echo end-of-$(echo count)");
+    let screen = terminal.wait_for("end-of-count\n");
+    assert_eq!(
+        output_of(&screen, "history | grep", "end-of-count"),
+        ["0"],
+        "{real:?} kept both out of its own history:\n{screen}"
+    );
+    terminal.type_line("exit");
+}
+
+/// The lines a command printed: those after the last line showing `typed`, up to `end`.
+fn output_of<'a>(screen: &'a str, typed: &str, end: &str) -> Vec<&'a str> {
+    let lines: Vec<&str> = screen.lines().collect();
+    let start = lines
+        .iter()
+        .rposition(|line| line.contains(typed))
+        .map_or(lines.len(), |index| index + 1);
+    lines[start..]
+        .iter()
+        .take_while(|line| **line != end)
+        .copied()
+        .collect()
+}
+
+#[test]
+fn login_shells_read_the_profile_and_others_read_bashrc() {
+    for (bash, _) in support::bashes() {
+        startup_files(&bash);
+    }
+}
+
+fn startup_files(real: &Path) {
+    let (root, paths) = sandbox();
+    let bash = sandboxed_bash(root.path(), real);
+    std::fs::write(
+        home(root.path()).join(".bash_profile"),
+        "echo profile-ran\n",
+    )
+    .unwrap();
+    std::fs::write(home(root.path()).join(".bashrc"), "echo bashrc-ran\n").unwrap();
+    for login in [true, false] {
+        let started = if login {
+            start_login_shell(&paths, root.path(), bash.clone())
+        } else {
+            start_shell(&paths, root.path(), bash.clone())
+        };
+        let Some(id) = started else {
+            return;
+        };
+        let mut terminal = VirtualTerminal::attach(&paths, id);
+        let screen = terminal.wait_for("❯");
+        let (read, skipped) = if login {
+            ("profile-ran", "bashrc-ran")
+        } else {
+            ("bashrc-ran", "profile-ran")
+        };
+        assert!(screen.contains(read), "{real:?} login={login}:\n{screen}");
+        assert!(
+            !screen.contains(skipped),
+            "{real:?} login={login}:\n{screen}"
+        );
+        terminal.type_line("exit");
+    }
+}
+
+#[test]
+fn a_shell_carries_on_as_plain_bash_while_peri_is_gone() {
+    for (bash, _) in support::bashes() {
+        without_peri(&bash);
+    }
+}
+
+fn without_peri(real: &Path) {
+    let (root, paths) = sandbox();
+    let doomed = root.path().join("doomed");
+    std::fs::create_dir_all(&doomed).unwrap();
+    if !support::peri_next_to_host() {
+        return;
+    }
+    // The app can be moved, replaced or deleted while its sessions run.
+    let bin = root.path().join("app");
+    std::fs::create_dir_all(&bin).unwrap();
+    let host = Path::new(env!("CARGO_BIN_EXE_perilune-host"));
+    std::fs::copy(host, bin.join("perilune-host")).unwrap();
+    std::fs::copy(host.with_file_name("peri"), bin.join("peri")).unwrap();
+    let bash = sandboxed_bash(root.path(), real);
+    let Some(id) = start_shell_with(&paths, root.path(), bash, bin.join("perilune-host")) else {
+        return;
+    };
+    let mut terminal = VirtualTerminal::attach(&paths, id);
+    terminal.wait_for("❯");
+
+    std::fs::remove_file(bin.join("peri")).unwrap();
+    terminal.type_line("echo first-$(echo command)");
+    terminal.wait_for("first-command\n");
+    terminal.type_line("rm -r doomed; echo second-$(echo command)");
+    terminal.wait_for("second-command\n");
+    terminal.settle(Duration::from_millis(500));
+    let screen = terminal.text();
+    assert!(
+        !doomed.exists(),
+        "{real:?} ran commands without the preview:\n{screen}"
+    );
+    assert_eq!(
+        screen.matches("is gone").count(),
+        1,
+        "{real:?} said so once:\n{screen}"
+    );
+    assert!(
+        !screen.contains("No such file"),
+        "{real:?} printed no errors:\n{screen}"
+    );
+    let last = screen.lines().rfind(|line| !line.trim().is_empty());
+    assert!(
+        last.is_some_and(|line| line.trim_end().ends_with('❯')),
+        "{real:?} showed a plain prompt:\n{screen}"
+    );
+
+    terminal.type_line("z nowhere");
+    terminal.settle(Duration::from_millis(500));
+    let screen = terminal.text();
+    assert_eq!(
+        screen.matches("is gone").count(),
+        2,
+        "{real:?} said why a command did nothing:\n{screen}"
+    );
+
+    std::fs::copy(host.with_file_name("peri"), bin.join("peri")).unwrap();
+    terminal.type_line("echo back-$(echo again)");
+    terminal.wait_for("back-again\n");
+    terminal.wait_until("Perilune's prompt back once peri is", |screen| {
+        let last = screen.lines().rfind(|line| !line.trim().is_empty());
+        last.is_some_and(|line| line.starts_with('❯'))
+    });
+    terminal.type_line("exit");
+}

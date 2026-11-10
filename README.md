@@ -23,7 +23,7 @@ A native terminal for macOS and Linux whose panes are persistent sessions. Close
 
 ## Install
 
-Download the latest build from the [releases page](https://github.com/fuyu-myk/perilune/releases); `SHA256SUMS` there lists each file's checksum. Fish 4.1 or newer is the default shell and zsh is supported too; any other shell works without the prompt and safety features.
+Download the latest build from the [releases page](https://github.com/fuyu-myk/perilune/releases); `SHA256SUMS` there lists each file's checksum. Fish 4.1 or newer is the default shell, and zsh and bash are supported too; any other shell works without the prompt and safety features.
 
 - **macOS 13 or newer**, Apple silicon or Intel: unzip `Perilune-<version>-macos-universal.zip` and move `Perilune.app` to Applications. The app is signed ad hoc, not notarized, so macOS refuses its first launch. Click Open Anyway under System Settings, Privacy & Security, or run `xattr -dr com.apple.quarantine /Applications/Perilune.app`. Inside Perilune, `peri` is already a command. To run it from other terminals too, link it onto your PATH: `ln -s /Applications/Perilune.app/Contents/MacOS/peri ~/.local/bin/peri`.
 - **Linux on x86_64** with glibc 2.39 or newer (Ubuntu 24.04, Fedora 40, Debian 13 and later): unpack `perilune-<version>-linux-x86_64.tar.gz` and keep `perilune`, `peri` and `perilune-host` together in a directory on your PATH. Copy the archive's `share` folder into `~/.local/share` to start Perilune from your desktop's app list.
@@ -112,7 +112,7 @@ The shortcut names keys rather than the characters they type, so write `ctrl-shi
 
 ## Shell integration
 
-Fish and zsh sessions load Perilune's plugin automatically, without touching your shell config. It adds the prompt, Ctrl-R history, Ctrl-T files and Alt-C directories pickers, `z` for frecent directories, destructive-command previews on Enter, history with secret filtering, typo suggestions and Tab to accept the grey suggestion (both fish; → or Ctrl-F accept it too, Alt-→ takes one word of it, left Option-→ on a Mac, and `tab_accepts_suggestion = false` under `[keys]` turns Tab off) and these commands:
+Fish, zsh and bash sessions load Perilune's plugin automatically, without touching your shell config. It adds the prompt, Ctrl-R history, Ctrl-T files and Alt-C directories pickers, `z` for frecent directories, destructive-command previews on Enter, history with secret filtering, typo suggestions and Tab to accept the grey suggestion (both fish; → or Ctrl-F accept it too, Alt-→ takes one word of it, left Option-→ on a Mac, and `tab_accepts_suggestion = false` under `[keys]` turns Tab off) and these commands:
 
 | Command | What it does |
 | --- | --- |
@@ -122,7 +122,9 @@ Fish and zsh sessions load Perilune's plugin automatically, without touching you
 | `last-output` | Print the previous command's output |
 | `session ...` | Any `peri` command, for example `session list` |
 
-If Perilune.app is moved or deleted while sessions run, fish and zsh say so once and go on as plain shells, keeping nothing in history, until `peri` is back where it was.
+If Perilune.app is moved or deleted while sessions run, fish, zsh and bash say so once and go on as plain shells, keeping nothing in history, until `peri` is back where it was.
+
+In bash 4.4 or newer the preview comes up when you press Enter, as in fish and zsh, and each finished prompt collapses to its last line. Older bash, such as macOS's `/bin/bash`, previews a command just after Enter, so cancelling drops the line (Up brings it back), and goes without the pickers, the collapsing prompt and `cd` from the files sidebar. In any bash, slow prompt segments such as git status catch up at the next prompt, as bash cannot redraw one. A login session reads `/etc/profile` and `~/.bash_profile` (or `~/.bash_login`, `~/.profile`) itself rather than running as a login shell, so leave it with `exit`, not `logout`; `~/.bash_logout` does not run.
 
 A trusted `.perilune.toml` can set environment variables for its directory; they are restored when you leave:
 
@@ -153,7 +155,7 @@ The shells report events to plugins in the background, and only the events an in
 
 ## Configuration
 
-Settings live in `~/.config/perilune/config.toml` (or `$XDG_CONFIG_HOME`, or `$PERILUNE_CONFIG`). Every key is optional, unknown keys are errors that point at their line, and `peri config schema` prints a JSON Schema for editor completion. Saving it reloads the app at once. Running fish shells pick up the safety, history and Tab settings at their next prompt, or for Tab at the next press; key bindings, and zsh's settings, reach shells started afterwards. `peri config init` writes every setting at its default as a starting point, and `peri history import zsh` (or `fish`, `bash`) brings your old history along, minus anything that looks like a secret.
+Settings live in `~/.config/perilune/config.toml` (or `$XDG_CONFIG_HOME`, or `$PERILUNE_CONFIG`). Every key is optional, unknown keys are errors that point at their line, and `peri config schema` prints a JSON Schema for editor completion. Saving it reloads the app at once. Running fish shells pick up the safety, history and Tab settings at their next prompt, or for Tab at the next press; key bindings, and zsh's and bash's settings, reach shells started afterwards. `peri config init` writes every setting at its default as a starting point, and `peri history import zsh` (or `fish`, `bash`) brings your old history along, minus anything that looks like a secret.
 
 ```toml
 [app]
@@ -304,7 +306,7 @@ subagent_minutes = 30      # 0 lists none
 
 Cmd-Shift-F opens a sidebar down the left of the window with the focused pane's folder as a tree, in [Catppuccin's file icons](https://github.com/catppuccin/vscode-icons) recoloured to your theme. It follows whichever pane you focus and stays open across restarts. Typing searches every file and folder under it, leaving out what `.gitignore` excludes, which is also dimmed in the tree. In repositories you have trusted with `peri trust allow`, changed files carry git's letters and folders a dot.
 
-Click selects a row and opens or closes a folder; Shift-click extends the selection, Command-click adds to it, and dragging selects the rows passed over. Double-click a folder, or press Enter on it, to `cd` there, and `..` at the top to go up: fish or zsh changes directory without touching what you have typed, and nothing happens while a command runs. Right-click to open, reveal in Finder, copy paths (Cmd-C copies them too), type them at the prompt, open a tab there or move them to the trash. Open asks first when something would run as a program: an app, an installer, a script or an executable. The trash never takes `/`, the folders right under it, your home folder, the folders above it or other people's, and outside your home folder it wants a click rather than Return. Dragging rows onto a pane, or files from Finder onto the window, types their quoted paths.
+Click selects a row and opens or closes a folder; Shift-click extends the selection, Command-click adds to it, and dragging selects the rows passed over. Double-click a folder, or press Enter on it, to `cd` there, and `..` at the top to go up: fish, zsh and bash 4.4 or newer change directory without touching what you have typed, and nothing happens while a command runs. Right-click to open, reveal in Finder, copy paths (Cmd-C copies them too), type them at the prompt, open a tab there or move them to the trash. Open asks first when something would run as a program: an app, an installer, a script or an executable. The trash never takes `/`, the folders right under it, your home folder, the folders above it or other people's, and outside your home folder it wants a click rather than Return. Dragging rows onto a pane, or files from Finder onto the window, types their quoted paths.
 
 ## Hints
 

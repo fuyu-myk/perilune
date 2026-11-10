@@ -15,7 +15,7 @@ use perilune_term::alacritty_terminal::grid::Dimensions;
 use perilune_term::alacritty_terminal::index::{Column, Line};
 use perilune_term::alacritty_terminal::term::Config;
 use perilune_term::alacritty_terminal::vte::ansi::Rgb;
-use perilune_term::{Screen, TermSize};
+use perilune_term::{Marker, Screen, TermSize};
 
 pub const COLUMNS: u16 = 100;
 pub const ROWS: u16 = 30;
@@ -35,6 +35,7 @@ impl EventListener for Replies {
 pub struct VirtualTerminal {
     screen: Screen<Replies>,
     replies: Replies,
+    markers: Vec<Marker>,
     sender: SessionSender,
     incoming: mpsc::Receiver<HostMessage>,
     paths: Paths,
@@ -92,6 +93,7 @@ impl VirtualTerminal {
         Self {
             screen,
             replies,
+            markers: Vec::new(),
             sender,
             incoming,
             paths: paths.clone(),
@@ -131,7 +133,9 @@ impl VirtualTerminal {
         let (HostMessage::Output(bytes) | HostMessage::Snapshot(bytes)) = message else {
             return false;
         };
-        self.screen.feed(&bytes, |_, _, _| {});
+        let markers = &mut self.markers;
+        self.screen
+            .feed(&bytes, |_, _, marker| markers.extend(marker.cloned()));
         let events = std::mem::take(&mut *self.replies.0.lock().unwrap());
         for event in events {
             let reply = match event {
@@ -167,6 +171,25 @@ impl VirtualTerminal {
             })
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    /// The shell integration marks seen so far, in order.
+    pub fn markers(&self) -> &[Marker] {
+        &self.markers
+    }
+
+    /// Waits for the marks to pass `done`, which `what` names should they never.
+    pub fn wait_for_markers(&mut self, what: &str, done: impl Fn(&[Marker]) -> bool) {
+        let deadline = Instant::now() + WAIT;
+        while !done(&self.markers) {
+            assert!(
+                Instant::now() < deadline,
+                "never saw {what}; marks: {:?}\nscreen:\n{}",
+                self.markers,
+                self.text()
+            );
+            self.pump(Duration::from_millis(50));
+        }
     }
 
     pub fn wait_for(&mut self, needle: &str) -> String {
@@ -256,6 +279,38 @@ pub fn fish() -> Option<PathBuf> {
     .find(|path| path.is_file())
 }
 
+/// Each bash on this machine once, with whether it is 4.4 or newer, the first to run key
+/// bindings in place.
+pub fn bashes() -> Vec<(PathBuf, bool)> {
+    let mut found: Vec<(PathBuf, bool)> = Vec::new();
+    for path in [
+        "/bin/bash",
+        "/usr/bin/bash",
+        "/opt/homebrew/bin/bash",
+        "/usr/local/bin/bash",
+    ] {
+        let Ok(real) = std::fs::canonicalize(path) else {
+            continue;
+        };
+        if found.iter().any(|(seen, _)| *seen == real) {
+            continue;
+        }
+        let version = std::process::Command::new(&real)
+            .args([
+                "-c",
+                "echo $(( BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] ))",
+            ])
+            .output()
+            .unwrap();
+        let version: u32 = String::from_utf8_lossy(&version.stdout)
+            .trim()
+            .parse()
+            .unwrap();
+        found.push((real, version >= 404));
+    }
+    found
+}
+
 pub fn peri_next_to_host() -> bool {
     Path::new(env!("CARGO_BIN_EXE_perilune-host"))
         .with_file_name("peri")
@@ -293,13 +348,29 @@ pub fn start_shell_with(
     shell: PathBuf,
     host: PathBuf,
 ) -> Option<SessionId> {
+    start(paths, cwd, shell, host, false)
+}
+
+/// Starts `shell` as a login shell, as the app does.
+pub fn start_login_shell(paths: &Paths, cwd: &Path, shell: PathBuf) -> Option<SessionId> {
+    let host = env!("CARGO_BIN_EXE_perilune-host").into();
+    start(paths, cwd, shell, host, true)
+}
+
+fn start(
+    paths: &Paths,
+    cwd: &Path,
+    shell: PathBuf,
+    host: PathBuf,
+    login: bool,
+) -> Option<SessionId> {
     if !peri_next_to_host() {
         eprintln!("skipping: build peri first (cargo build -p perilune-cli)");
         return None;
     }
     let mut options = SpawnOptions::new(WinSize::cells(COLUMNS, ROWS));
     options.command = vec![shell.into_os_string()];
-    options.login = false;
+    options.login = login;
     options.cwd = Some(cwd.to_path_buf());
     options.host_binary = Some(host);
     Some(spawn_host(paths, &options).unwrap())

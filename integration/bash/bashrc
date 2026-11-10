@@ -1,0 +1,21 @@
+# Perilune starts bash with this file in place of ~/.bashrc. It reads your startup files
+# as bash would, then loads the plugin.
+if [[ -n "${PERILUNE_BASH_LOGIN-}" ]]; then
+    unset PERILUNE_BASH_LOGIN
+    # Bash ignores --rcfile in a login shell, so this one starts as an ordinary
+    # interactive shell and reads the login files here.
+    [[ -f /etc/profile ]] && . /etc/profile
+    if [[ -f ~/.bash_profile ]]; then
+        . ~/.bash_profile
+    elif [[ -f ~/.bash_login ]]; then
+        . ~/.bash_login
+    elif [[ -f ~/.profile ]]; then
+        . ~/.profile
+    fi
+elif [[ -f ~/.bashrc ]]; then
+    . ~/.bashrc
+fi
+if [[ -n "${PERILUNE_BASH_PLUGIN-}" ]]; then
+    . "$PERILUNE_BASH_PLUGIN"
+fi
+unset PERILUNE_BASH_PLUGIN
