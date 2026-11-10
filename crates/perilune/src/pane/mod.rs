@@ -1,6 +1,7 @@
 //! A pane is a client of one session host plus a local copy of its screen.
 
 mod reader;
+mod remote;
 
 use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -8,7 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 
 use perilune_client::{SessionSender, SpawnOptions};
 use perilune_config::Paths;
-use perilune_proto::{SessionId, SessionInfo, WinSize};
+use perilune_proto::{HostAlias, SessionId, SessionInfo, WinSize};
 use perilune_safety::text::strip;
 use perilune_term::alacritty_terminal::event::{Event as TermEvent, EventListener};
 use perilune_term::alacritty_terminal::grid::Dimensions;
@@ -23,6 +24,7 @@ use crate::marks::PromptMarks;
 use crate::triggers::highlight::{HighlightCache, Highlights};
 use crate::triggers::{Hit, SharedRules};
 use reader::Reader;
+pub use remote::RemoteOrigin;
 
 pub type PaneId = u64;
 
@@ -61,6 +63,7 @@ pub struct SelectionAnchor {
 pub enum Origin {
     New(SpawnOptions),
     Attach(SessionId),
+    Remote(Box<RemoteOrigin>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -91,6 +94,8 @@ pub struct Pane {
     pub cwd: Option<String>,
     /// The machine `cwd` is on, when the shell reported one other than this.
     pub remote: Option<String>,
+    /// The host a remote pane's session runs on, over ssh.
+    pub host: Option<HostAlias>,
     /// The session this pane was started to attach, known before the host answers.
     attaching: Option<SessionId>,
     pub size: WinSize,
@@ -141,7 +146,11 @@ impl Pane {
         let new_session = matches!(origin, Origin::New(_));
         let attaching = match &origin {
             Origin::Attach(id) => Some(*id),
-            Origin::New(_) => None,
+            Origin::New(_) | Origin::Remote(_) => None,
+        };
+        let host = match &origin {
+            Origin::Remote(remote) => Some(remote.host.clone()),
+            Origin::New(_) | Origin::Attach(_) => None,
         };
         let reported_size = Arc::new(Mutex::new(size));
         let running = Arc::new(AtomicBool::new(false));
@@ -150,6 +159,7 @@ impl Pane {
         let reader = Reader {
             running: Arc::clone(&running),
             tui: Arc::clone(&tui),
+            remote: host.is_some(),
             id,
             screen: Arc::clone(&screen),
             marks: Arc::clone(&marks),
@@ -176,7 +186,8 @@ impl Pane {
             state: PaneState::Connecting,
             title: None,
             cwd: None,
-            remote: None,
+            remote: host.as_ref().map(ToString::to_string),
+            host,
             attaching,
             running,
             tui,
@@ -304,8 +315,18 @@ impl Pane {
         }
     }
 
+    /// The session on this machine the pane shows. A remote pane has none, so nothing
+    /// that looks up this machine's sessions by id can reach one through it.
     pub fn session_id(&self) -> Option<SessionId> {
+        if self.is_remote() {
+            return None;
+        }
         self.info.as_ref().map(|info| info.id)
+    }
+
+    /// Whether the pane's session runs on another machine, over ssh.
+    pub fn is_remote(&self) -> bool {
+        self.host.is_some()
     }
 
     /// Whether this pane shows `session`, or is still attaching to it.

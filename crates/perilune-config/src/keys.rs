@@ -238,6 +238,7 @@ actions!(
     /// Things the app can do from a shortcut or the command palette.
     AppAction {
         NewTab = "new-tab",
+        NewRemoteTab = "new-remote-tab",
         NewWindow = "new-window",
         SplitRight = "split-right",
         SplitDown = "split-down",
@@ -540,6 +541,17 @@ mod tests {
             assert_eq!(action.id(), id);
             assert!(!defaults.values().any(|bound| *bound == action), "{id}");
         }
+    }
+
+    #[test]
+    fn a_remote_tab_opens_from_the_palette_without_a_default_chord() {
+        let action = AppAction::NewRemoteTab;
+        assert_eq!(action.id(), "new-remote-tab");
+        assert!(
+            !default_app_bindings()
+                .values()
+                .any(|bound| *bound == action)
+        );
     }
 
     #[test]

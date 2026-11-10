@@ -1,4 +1,4 @@
-//! The fuzzy command palette: actions, tabs, sessions and recent directories.
+//! The fuzzy command palette: actions, tabs, sessions, recent directories and hosts.
 
 use iced::widget::{Column, button, column, container, opaque, row, text, text_input};
 use iced::{Element, Fill, Task, window};
@@ -6,7 +6,7 @@ use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config as MatcherConfig, Matcher};
 use perilune_client::live_sessions;
 use perilune_config::AppAction;
-use perilune_proto::SessionId;
+use perilune_proto::{HostAlias, InvalidHost, SessionId};
 
 use crate::app::{App, Message};
 use crate::chrome::{card_style, truncate};
@@ -20,6 +20,8 @@ const VISIBLE_ROWS: usize = 12;
 pub enum PaletteMode {
     Commands,
     Sessions,
+    /// A host to open a remote tab on, as typed.
+    Hosts,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,6 +32,7 @@ pub enum Choice {
     Attach(SessionId),
     NewTabIn(String),
     OpenLayout(String),
+    Remote(HostAlias),
 }
 
 #[derive(Debug, Clone)]
@@ -64,6 +67,7 @@ impl PaletteState {
         let items = match mode {
             PaletteMode::Commands => command_items(app, window),
             PaletteMode::Sessions => session_items(app, true),
+            PaletteMode::Hosts => Vec::new(),
         };
         let mut state = Self {
             mode,
@@ -77,6 +81,12 @@ impl PaletteState {
     }
 
     fn refilter(&mut self) {
+        if self.mode == PaletteMode::Hosts {
+            self.items = typed_host(&self.query).into_iter().collect();
+            self.visible = (0..self.items.len()).collect();
+            self.selected = 0;
+            return;
+        }
         let pattern = Pattern::parse(&self.query, CaseMatching::Ignore, Normalization::Smart);
         let mut matcher = Matcher::new(MatcherConfig::DEFAULT);
         let haystacks: Vec<(usize, String)> = self
@@ -102,6 +112,16 @@ impl PaletteState {
             .and_then(|index| self.items.get(*index))
             .map(|item| &item.choice)
     }
+}
+
+/// The host typed so far as an item to pick, or why it cannot be one.
+fn typed_host(query: &str) -> Result<PaletteItem, InvalidHost> {
+    let host: HostAlias = query.trim().parse()?;
+    Ok(PaletteItem {
+        label: format!("Open a tab on {host}"),
+        detail: "over ssh".into(),
+        choice: Choice::Remote(host),
+    })
 }
 
 struct Haystack<'a>(usize, &'a String);
@@ -166,6 +186,7 @@ fn command_items(app: &App, window: window::Id) -> Vec<PaletteItem> {
     let mut directories: Vec<String> = app
         .panes
         .values()
+        .filter(|pane| !pane.is_remote())
         .filter_map(|pane| pane.cwd.clone())
         .collect();
     directories.sort();
@@ -283,6 +304,10 @@ impl App {
                 Task::none()
             }
             Choice::OpenLayout(name) => self.open_named_layout(window, &name),
+            Choice::Remote(host) => {
+                self.open_remote_tab(window, host);
+                Task::none()
+            }
             Choice::NewTabIn(dir) => {
                 let pane = self.new_session_pane(window, Some(dir));
                 if let Some(state) = self.windows.get_mut(&window) {
@@ -299,6 +324,7 @@ pub fn view<'a>(app: &'a App, window: window::Id, state: &'a PaletteState) -> El
     let placeholder = match state.mode {
         PaletteMode::Commands => "Type a command, tab, session or directory",
         PaletteMode::Sessions => "Pick a session to attach",
+        PaletteMode::Hosts => "Type a host to open a tab on, as you would after ssh",
     };
     let input = text_input(placeholder, &state.query)
         .id(INPUT_ID)
@@ -350,7 +376,13 @@ pub fn view<'a>(app: &'a App, window: window::Id, state: &'a PaletteState) -> El
         );
     }
     if state.visible.is_empty() {
-        rows = rows.push(container(text("Nothing matches.").size(13)).padding(10));
+        let why = match state.mode {
+            PaletteMode::Hosts => typed_host(&state.query)
+                .err()
+                .map_or_else(String::new, |err| err.to_string()),
+            PaletteMode::Commands | PaletteMode::Sessions => "Nothing matches.".to_owned(),
+        };
+        rows = rows.push(container(text(why).size(13)).padding(10));
     }
     let list = crate::chrome::quiet_scroll(rows).height(iced::Length::Shrink);
     opaque(
@@ -359,4 +391,26 @@ pub fn view<'a>(app: &'a App, window: window::Id, state: &'a PaletteState) -> El
             .padding(12)
             .style(card_style(app)),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_typed_host_becomes_a_remote_tab_to_pick() {
+        let item = typed_host("  me@devbox ").unwrap();
+        assert_eq!(item.label, "Open a tab on me@devbox");
+        assert_eq!(item.choice, Choice::Remote("me@devbox".parse().unwrap()));
+    }
+
+    #[test]
+    fn a_host_ssh_would_misread_is_refused_with_the_reason() {
+        assert_eq!(typed_host("").unwrap_err(), InvalidHost::Empty);
+        assert_eq!(
+            typed_host("-oProxyCommand=sh").unwrap_err(),
+            InvalidHost::LeadingDash
+        );
+        assert_eq!(typed_host("a;b").unwrap_err(), InvalidHost::Character);
+    }
 }

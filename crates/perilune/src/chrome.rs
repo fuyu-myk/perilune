@@ -269,7 +269,10 @@ fn pane_body<'a>(
         PaneState::Elsewhere => {
             Some("This session is attached in another window or terminal.".to_owned())
         }
-        PaneState::Lost => Some("The session host stopped unexpectedly.".to_owned()),
+        PaneState::Lost => Some(match &pane.host {
+            Some(host) => format!("The connection to {host} ended."),
+            None => "The session host stopped unexpectedly.".to_owned(),
+        }),
     };
     let link = app
         .hovered_link

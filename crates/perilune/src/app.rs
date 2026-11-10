@@ -628,7 +628,7 @@ impl App {
         Task::none()
     }
 
-    fn estimated_grid(&self, window: window::Id) -> Option<WinSize> {
+    pub(crate) fn estimated_grid(&self, window: window::Id) -> Option<WinSize> {
         let state = self.windows.get(&window)?;
         let cell = state.cell;
         let padding = f32::from(self.config.app.padding) * 2.0;

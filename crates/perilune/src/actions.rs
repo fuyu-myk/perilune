@@ -169,11 +169,11 @@ impl App {
             Hints => return self.open_hints(window),
             AgentsSidebar => return self.toggle_agents_sidebar(window),
             FilesSidebar => return self.toggle_files(window),
-            Palette | Sessions => {
-                let mode = if action == Palette {
-                    PaletteMode::Commands
-                } else {
-                    PaletteMode::Sessions
+            Palette | Sessions | NewRemoteTab => {
+                let mode = match action {
+                    Palette => PaletteMode::Commands,
+                    Sessions => PaletteMode::Sessions,
+                    _ => PaletteMode::Hosts,
                 };
                 let state = PaletteState::open(self, window, mode);
                 self.overlays.insert(window, Overlay::Palette(state));
@@ -253,11 +253,13 @@ impl App {
         Task::none()
     }
 
+    /// The focused pane's folder on this machine; a remote pane's is on its host.
     pub fn focused_cwd(&self, window: window::Id) -> Option<String> {
         self.windows
             .get(&window)
             .and_then(WindowState::focused_pane)
             .and_then(|pane| self.panes.get(&pane))
+            .filter(|pane| !pane.is_remote())
             .and_then(|pane| pane.cwd.clone())
     }
 

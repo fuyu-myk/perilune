@@ -42,6 +42,8 @@ pub(super) struct Reader {
     /// Whether the lines being finished are output, from the shell's markers.
     pub(super) source: Cell<Source>,
     pub(super) hits: Arc<Mutex<Vec<Hit>>>,
+    /// The session is on another machine, so the sessions its output names are too.
+    pub(super) remote: bool,
 }
 
 /// The key the session's shell plugin marks its commands with, asked on a connection of
@@ -53,10 +55,10 @@ fn mark_key(paths: &Paths, id: SessionId) -> Option<MarkKey> {
         .flatten()
 }
 
-struct Attached {
-    info: SessionInfo,
-    sender: SessionSender,
-    receiver: SessionReceiver,
+pub(super) struct Attached {
+    pub(super) info: SessionInfo,
+    pub(super) sender: SessionSender,
+    pub(super) receiver: SessionReceiver,
 }
 
 #[derive(PartialEq, Eq)]
@@ -93,8 +95,10 @@ impl Reader {
             if self.pump(&attached.sender, attached.receiver, &mut watched) == Ending::Closed {
                 return;
             }
-            let worth_retrying =
-                !self.released.load(Ordering::Acquire) && since.elapsed() >= STABLE_CONNECTION;
+            // A remote session's id means nothing to this machine's sessions.
+            let worth_retrying = !self.remote
+                && !self.released.load(Ordering::Acquire)
+                && since.elapsed() >= STABLE_CONNECTION;
             match worth_retrying
                 .then(|| self.connect(paths, Origin::Attach(session), false).ok())
                 .flatten()
@@ -117,6 +121,7 @@ impl Reader {
         let connection = match origin {
             Origin::New(spawn) => Connection::open(paths, spawn_host(paths, &spawn)?)?,
             Origin::Attach(id) => Connection::open(paths, id)?,
+            Origin::Remote(remote) => return self.connect_remote(*remote, replay_scrollback),
         };
         let info = connection.info().clone();
         // Asked before attaching, so every command the output reports meets the key.
@@ -210,8 +215,10 @@ impl Reader {
                     self.running.store(false, Ordering::Release)
                 }
                 Some(Marker::CommandStart { .. }) => self.running.store(true, Ordering::Release),
-                Some(Marker::OpenSession(id)) => opens.extend(id.parse::<SessionId>().ok()),
-                Some(Marker::OpenLayout(tabs)) => layouts.push(tabs.clone()),
+                Some(Marker::OpenSession(id)) if !self.remote => {
+                    opens.extend(id.parse::<SessionId>().ok())
+                }
+                Some(Marker::OpenLayout(tabs)) if !self.remote => layouts.push(tabs.clone()),
                 Some(Marker::AgentsPanel) => panels.push(AppEvent::AgentsPanel(self.id)),
                 Some(Marker::LogPanel) => panels.push(AppEvent::LogPanel(self.id)),
                 Some(Marker::PanelClosed) => panels.push(AppEvent::PanelClosed(self.id)),
@@ -288,7 +295,7 @@ impl Reader {
         }
     }
 
-    fn current_size(&self) -> WinSize {
+    pub(super) fn current_size(&self) -> WinSize {
         *self
             .size
             .lock()

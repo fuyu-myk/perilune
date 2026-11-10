@@ -46,6 +46,7 @@ mod native {
     const SHELL: &[Entry] = &[
         Some(("New Tab", AppAction::NewTab)),
         Some(("New Window", AppAction::NewWindow)),
+        Some(("New Remote Tab…", AppAction::NewRemoteTab)),
         None,
         Some(("Split Right", AppAction::SplitRight)),
         Some(("Split Down", AppAction::SplitDown)),

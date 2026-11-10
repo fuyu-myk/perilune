@@ -144,9 +144,13 @@ impl App {
     /// What a pane needs to come back after a relaunch.
     pub fn pane_seed(&self, id: PaneId) -> PaneSeed {
         let pane = self.panes.get(&id);
+        // A remote pane's folder is on its host, so it comes back as a shell in the home
+        // folder here.
         PaneSeed {
             session: pane.and_then(|pane| pane.session_id()),
-            cwd: pane.and_then(|pane| pane.cwd.clone()),
+            cwd: pane
+                .filter(|pane| !pane.is_remote())
+                .and_then(|pane| pane.cwd.clone()),
         }
     }
 
@@ -226,7 +230,10 @@ impl App {
             AppEvent::WorkingDirectory { pane, path, remote } => {
                 if let Some(pane) = self.panes.get_mut(&pane) {
                     pane.cwd = Some(path);
-                    pane.remote = remote;
+                    // A remote pane stays on its host, whatever its shell says.
+                    if !pane.is_remote() {
+                        pane.remote = remote;
+                    }
                 }
             }
             AppEvent::ClipboardWrite { pane, text } => return self.on_clipboard_write(pane, text),
@@ -508,7 +515,9 @@ impl App {
         let Some(mut pane) = self.panes.remove(&pane) else {
             return;
         };
-        if pane.state == PaneState::Connecting {
+        // A remote pane's reader ends what nobody saw over its own link, since its session
+        // id names nothing here.
+        if pane.state == PaneState::Connecting && !pane.is_remote() {
             let unseen = if pane.new_session {
                 Closing::End
             } else {
