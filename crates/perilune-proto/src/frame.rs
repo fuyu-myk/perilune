@@ -47,6 +47,14 @@ pub fn write_frame<W: Write, T: Serialize>(writer: &mut W, message: &T) -> Resul
 
 /// Reads one frame, returning `None` on a clean end of stream.
 pub fn read_frame<R: Read, T: DeserializeOwned>(reader: &mut R) -> Result<Option<T>, FrameError> {
+    match read_payload(reader)? {
+        Some(payload) => decode(&payload).map(Some),
+        None => Ok(None),
+    }
+}
+
+/// Reads one frame's payload without decoding it, returning `None` on a clean end of stream.
+pub fn read_payload<R: Read>(reader: &mut R) -> Result<Option<Vec<u8>>, FrameError> {
     let mut header = [0u8; 4];
     match reader.read_exact(&mut header) {
         Ok(()) => {}
@@ -55,7 +63,7 @@ pub fn read_frame<R: Read, T: DeserializeOwned>(reader: &mut R) -> Result<Option
     }
     let mut payload = vec![0u8; checked_len(header)?];
     reader.read_exact(&mut payload)?;
-    decode(&payload).map(Some)
+    Ok(Some(payload))
 }
 
 #[cfg(feature = "tokio")]

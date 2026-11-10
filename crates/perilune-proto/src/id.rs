@@ -131,6 +131,93 @@ impl<'de> Deserialize<'de> for SessionName {
     }
 }
 
+const MAX_HOST_BYTES: usize = 253;
+
+/// An ssh destination: a host name or ssh config alias, after an optional `user@`. Only
+/// letters, digits, `.`, `_` and `-`, and never a leading `-`, so ssh cannot read it as
+/// an option and a `ProxyCommand` that expands `%h` sees nothing a shell acts on.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct HostAlias(String);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum InvalidHost {
+    #[error("type a host name, with user@ in front if you like")]
+    Empty,
+    #[error("host names are at most {MAX_HOST_BYTES} characters")]
+    TooLong,
+    #[error("host and user names cannot start with -")]
+    LeadingDash,
+    #[error("host and user names are letters, digits, '.', '_' and '-'")]
+    Character,
+}
+
+impl HostAlias {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// The host name or alias, without the user.
+    pub fn host(&self) -> &str {
+        self.0.split_once('@').map_or(&self.0, |(_, host)| host)
+    }
+}
+
+fn check_host_part(part: &str) -> Result<(), InvalidHost> {
+    if part.is_empty() {
+        return Err(InvalidHost::Empty);
+    }
+    if part.starts_with('-') {
+        return Err(InvalidHost::LeadingDash);
+    }
+    if !part
+        .bytes()
+        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+    {
+        return Err(InvalidHost::Character);
+    }
+    Ok(())
+}
+
+impl FromStr for HostAlias {
+    type Err = InvalidHost;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        if text.is_empty() {
+            return Err(InvalidHost::Empty);
+        }
+        if text.len() > MAX_HOST_BYTES {
+            return Err(InvalidHost::TooLong);
+        }
+        match text.split_once('@') {
+            Some((user, host)) => {
+                check_host_part(user)?;
+                check_host_part(host)?;
+            }
+            None => check_host_part(text)?,
+        }
+        Ok(Self(text.to_owned()))
+    }
+}
+
+impl fmt::Display for HostAlias {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl Serialize for HostAlias {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for HostAlias {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        text.parse().map_err(serde::de::Error::custom)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -182,5 +269,61 @@ mod tests {
             "x".repeat(65).parse::<SessionName>(),
             Err(InvalidName::TooLong)
         );
+    }
+
+    #[test]
+    fn host_aliases_take_a_user_and_a_plain_host_name() {
+        for good in [
+            "devbox",
+            "me@devbox",
+            "build-01.example.com",
+            "a_b",
+            "10.0.0.7",
+        ] {
+            let host: HostAlias = good.parse().unwrap();
+            assert_eq!(host.as_str(), good);
+        }
+        let host: HostAlias = "me@devbox".parse().unwrap();
+        assert_eq!(host.host(), "devbox");
+        assert_eq!("devbox".parse::<HostAlias>().unwrap().host(), "devbox");
+    }
+
+    #[test]
+    fn host_aliases_refuse_what_ssh_or_a_shell_would_act_on() {
+        for (bad, error) in [
+            ("", InvalidHost::Empty),
+            ("me@", InvalidHost::Empty),
+            ("@devbox", InvalidHost::Empty),
+            ("-x", InvalidHost::LeadingDash),
+            ("-oProxyCommand=sh", InvalidHost::LeadingDash),
+            ("me@-x", InvalidHost::LeadingDash),
+            ("-me@devbox", InvalidHost::LeadingDash),
+            ("a;b", InvalidHost::Character),
+            ("a b", InvalidHost::Character),
+            ("$(id)", InvalidHost::Character),
+            ("a%h", InvalidHost::Character),
+            ("a@b@c", InvalidHost::Character),
+            ("dev\nbox", InvalidHost::Character),
+            ("devbox\u{202e}", InvalidHost::Character),
+        ] {
+            assert_eq!(bad.parse::<HostAlias>(), Err(error), "{bad:?}");
+        }
+        assert_eq!(
+            "a".repeat(253).parse::<HostAlias>().unwrap().as_str().len(),
+            253
+        );
+        assert_eq!(
+            "a".repeat(254).parse::<HostAlias>(),
+            Err(InvalidHost::TooLong)
+        );
+    }
+
+    #[test]
+    fn deserializing_a_bad_host_fails() {
+        let wire = postcard::to_stdvec("-oProxyCommand=sh").unwrap();
+        assert!(postcard::from_bytes::<HostAlias>(&wire).is_err());
+        let wire = postcard::to_stdvec("me@devbox").unwrap();
+        let host: HostAlias = postcard::from_bytes(&wire).unwrap();
+        assert_eq!(host.to_string(), "me@devbox");
     }
 }

@@ -8,13 +8,18 @@ mod agent;
 mod frame;
 mod id;
 mod mark_key;
+mod proxy;
 
 pub use agent::{AgentRun, AgentState, AgentStatus};
-pub use frame::{FrameError, MAX_FRAME_LEN, decode, encode, read_frame, write_frame};
+pub use frame::{FrameError, MAX_FRAME_LEN, decode, encode, read_frame, read_payload, write_frame};
 #[cfg(feature = "tokio")]
 pub use frame::{read_frame_async, write_frame_async};
-pub use id::{InvalidName, InvalidSessionId, SessionId, SessionName};
+pub use id::{HostAlias, InvalidHost, InvalidName, InvalidSessionId, SessionId, SessionName};
 pub use mark_key::{InvalidMarkKey, MarkKey};
+pub use proxy::{
+    PROXY_MAGIC, PROXY_VERSION, ProxyHello, ProxyReply, ProxyRequest, ProxyVersions, RemoteSpawn,
+    SpawnColors,
+};
 
 use serde::{Deserialize, Serialize};
 
