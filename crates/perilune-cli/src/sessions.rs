@@ -45,7 +45,7 @@ pub fn current_session() -> Option<SessionId> {
 }
 
 /// A session running the configured shell, sized like this terminal.
-fn shell_options(paths: &Paths) -> SpawnOptions {
+pub fn shell_options(paths: &Paths) -> SpawnOptions {
     let (cols, rows) = crossterm::terminal::size().unwrap_or((80, 24));
     let mut options = SpawnOptions::new(WinSize::cells(cols, rows));
     let session = perilune_config::Config::load(paths)

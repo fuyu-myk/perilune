@@ -28,6 +28,8 @@ pub enum Marker {
     },
     /// `peri agents` asking Perilune to show a session.
     OpenSession(String),
+    /// `peri layout` asking Perilune to arrange running sessions into tabs.
+    OpenLayout(Vec<crate::TabTree>),
     /// `peri agents` has opened, so the agents sidebar beside it can make room.
     AgentsPanel,
     /// `peri log` has opened.
@@ -37,7 +39,7 @@ pub enum Marker {
 }
 
 /// Session ids are eight characters of a-z and 2-7.
-fn is_session_id(text: &str) -> bool {
+pub(crate) fn is_session_id(text: &str) -> bool {
     text.len() == 8
         && text
             .bytes()
@@ -148,6 +150,9 @@ fn parse_osc(payload: &[u8]) -> Option<Marker> {
     }
     if let Some(id) = text.strip_prefix("5379;open;") {
         return is_session_id(id).then(|| Marker::OpenSession(id.to_owned()));
+    }
+    if let Some(tabs) = text.strip_prefix("5379;layout;") {
+        return crate::tab_tree::parse_layout(tabs).map(Marker::OpenLayout);
     }
     let url = text.strip_prefix("7;")?;
     let after_scheme = url.strip_prefix("file://")?;

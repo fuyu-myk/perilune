@@ -12,6 +12,7 @@ mod files_cmd;
 mod history;
 mod hook_cmd;
 mod import;
+mod layout_cmd;
 mod log;
 mod pick;
 mod plugin_cmd;
@@ -65,6 +66,9 @@ enum Command {
         #[arg(last = true)]
         command: Vec<OsString>,
     },
+    /// Open a named layout's tabs and splits in Perilune, list layouts, or save this
+    /// window as one.
+    Layout(layout_cmd::LayoutArgs),
     /// List running sessions.
     #[command(alias = "ls")]
     List {
@@ -218,6 +222,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             detached,
             command,
         } => sessions::new(&paths, name, cwd, detached, command),
+        Command::Layout(args) => layout_cmd::run(&paths, args),
         Command::List { ids } => sessions::list(&paths, ids),
         Command::Rename { target, name } => sessions::rename(&paths, &target, name),
         Command::Kill { target } => sessions::kill(&paths, &target),

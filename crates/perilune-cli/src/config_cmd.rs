@@ -16,6 +16,8 @@ pub enum ConfigCommand {
     Schema,
     /// Print the JSON Schema for theme files.
     ThemeSchema,
+    /// Print the JSON Schema for layout files.
+    LayoutSchema,
     /// List every key binding and whether it comes from you or the defaults.
     Keys,
     /// Write a config file with every setting at its default, to edit from.
@@ -40,6 +42,9 @@ pub fn run(paths: &Paths, command: ConfigCommand) -> Result<ExitCode> {
         },
         ConfigCommand::Schema => println!("{}", Config::json_schema()),
         ConfigCommand::ThemeSchema => println!("{}", Config::theme_json_schema()),
+        ConfigCommand::LayoutSchema => {
+            println!("{}", perilune_config::layouts::Layout::json_schema())
+        }
         ConfigCommand::Init { force } => {
             if paths.config_file.exists() && !force {
                 bail!(

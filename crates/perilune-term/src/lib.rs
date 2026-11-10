@@ -6,6 +6,7 @@ mod filter;
 mod graphics;
 mod markers;
 mod snapshot;
+mod tab_tree;
 
 use std::time::Instant;
 
@@ -16,6 +17,7 @@ pub use graphics::placeholder;
 pub use graphics::{ImageData, ImageStore, StoredImage};
 pub use markers::{Marker, MarkerScanner};
 pub use snapshot::{ScrollRegion, SnapshotOptions, snapshot};
+pub use tab_tree::{TabTree, layout_sequence};
 
 use alacritty_terminal::Term;
 use alacritty_terminal::event::{Event, EventListener};

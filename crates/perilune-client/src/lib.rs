@@ -7,6 +7,7 @@ pub mod codex;
 mod discovery;
 pub mod gemini;
 mod harness;
+pub mod layout;
 mod spawn;
 
 use std::io;
