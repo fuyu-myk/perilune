@@ -44,6 +44,7 @@ mod tab_bar;
 mod tab_dots;
 mod tab_drag;
 mod tab_edit;
+mod tab_eyes;
 mod tab_lines;
 mod tab_menu;
 mod tab_popover;
@@ -51,6 +52,7 @@ mod terminal_view;
 mod triggers;
 mod tui;
 mod unpack;
+mod viewers;
 mod workspace;
 
 fn main() -> iced::Result {

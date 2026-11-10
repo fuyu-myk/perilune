@@ -108,7 +108,7 @@ impl App {
     }
 
     /// The title of the tab holding `pane`, or the pane's own label outside a tab.
-    fn tab_title_of(&self, pane: PaneId) -> String {
+    pub(crate) fn tab_title_of(&self, pane: PaneId) -> String {
         crate::workspace::find_window(self.windows.iter(), pane)
             .and_then(|(window, index)| self.windows.get(&window)?.tabs.get(index))
             .map(|tab| crate::tab_bar::title(self, tab))

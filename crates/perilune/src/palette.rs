@@ -22,6 +22,8 @@ pub enum PaletteMode {
     Sessions,
     /// A host to open a remote tab on, as typed.
     Hosts,
+    /// A running session to watch, shown in this app or not.
+    Watch,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,6 +35,8 @@ pub enum Choice {
     NewTabIn(String),
     OpenLayout(String),
     Remote(HostAlias),
+    Watch(SessionId),
+    Viewers(crate::pane::PaneId, crate::viewers::ViewerOp),
 }
 
 #[derive(Debug, Clone)]
@@ -72,6 +76,7 @@ impl PaletteState {
             PaletteMode::Commands => command_items(app, window),
             PaletteMode::Sessions => session_items(app, true),
             PaletteMode::Hosts => Vec::new(),
+            PaletteMode::Watch => crate::viewers::watch_items(app),
         };
         let mut state = Self {
             mode,
@@ -193,6 +198,7 @@ fn command_items(app: &App, window: window::Id) -> Vec<PaletteItem> {
         );
     }
     items.extend(session_items(app, false));
+    items.extend(crate::viewers::viewer_items(app, window));
     let layouts = perilune_config::layouts::layout_names(&app.paths).unwrap_or_default();
     items.extend(layouts.into_iter().map(|name| PaletteItem {
         label: format!("Open layout: {name}"),
@@ -263,7 +269,7 @@ fn shortcut_of(app: &App, action: AppAction) -> String {
         .unwrap_or_default()
 }
 
-fn shorten_home(path: &str) -> String {
+pub(crate) fn shorten_home(path: &str) -> String {
     match std::env::var("HOME") {
         Ok(home) if !home.is_empty() && path.starts_with(&home) => {
             format!("~{}", &path[home.len()..])
@@ -360,6 +366,11 @@ impl App {
                 self.open_remote_tab(window, host);
                 Task::none()
             }
+            Choice::Watch(session) => self.watch_session(window, session),
+            Choice::Viewers(pane, op) => {
+                self.viewer_op(pane, op);
+                Task::none()
+            }
             Choice::NewTabIn(dir) => {
                 let pane = self.new_session_pane(window, Some(dir));
                 if let Some(state) = self.windows.get_mut(&window) {
@@ -377,6 +388,7 @@ pub fn view<'a>(app: &'a App, window: window::Id, state: &'a PaletteState) -> El
         PaletteMode::Commands => "Type a command, tab, session or directory",
         PaletteMode::Sessions => "Pick a session to attach",
         PaletteMode::Hosts => "Type a host to open a tab on, as you would after ssh",
+        PaletteMode::Watch => "Pick a session to watch",
     };
     let input = text_input(placeholder, &state.query)
         .id(INPUT_ID)
@@ -432,7 +444,9 @@ pub fn view<'a>(app: &'a App, window: window::Id, state: &'a PaletteState) -> El
             PaletteMode::Hosts => typed_host(&state.query)
                 .err()
                 .map_or_else(String::new, |err| err.to_string()),
-            PaletteMode::Commands | PaletteMode::Sessions => "Nothing matches.".to_owned(),
+            PaletteMode::Commands | PaletteMode::Sessions | PaletteMode::Watch => {
+                "Nothing matches.".to_owned()
+            }
         };
         rows = rows.push(container(text(why).size(13)).padding(10));
     }

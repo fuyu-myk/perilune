@@ -1,0 +1,239 @@
+//! Viewer panes: they watch a session at its owner's size, and type into it only while
+//! the owner gives them control.
+
+use std::cell::Cell;
+use std::sync::atomic::Ordering;
+
+use iced::Size;
+use perilune_client::{ClientError, Connection};
+use perilune_config::Paths;
+use perilune_proto::{SessionId, WinSize};
+use perilune_term::TermSize;
+use perilune_term::alacritty_terminal::grid::Dimensions;
+
+use super::Pane;
+use super::reader::{Attached, Reader, mark_key};
+use crate::events::{self, AppEvent};
+use crate::viewers::fit::{Fit, FitKey, fit};
+
+/// How the owner sees a viewer pane.
+const LABEL: &str = "Perilune window";
+
+#[derive(Debug)]
+pub struct Watching {
+    pub session: SessionId,
+    /// The owner lets this pane type.
+    pub control: bool,
+    /// The room the pane had when last laid out.
+    pub available: Option<Size>,
+    /// The fit last worked out, until what it depends on changes.
+    fitted: Cell<Option<(FitKey, Fit)>>,
+}
+
+impl Watching {
+    pub fn new(session: SessionId) -> Self {
+        Self {
+            session,
+            control: false,
+            available: None,
+            fitted: Cell::new(None),
+        }
+    }
+
+    /// The fit for `key`, measured with `measure` only when it changed.
+    pub fn fit(&self, key: FitKey, measure: impl Fn(f32) -> Size) -> Fit {
+        if let Some((kept, fitted)) = self.fitted.get()
+            && kept == key
+        {
+            return fitted;
+        }
+        let fitted = fit(key, measure);
+        self.fitted.set(Some((key, fitted)));
+        fitted
+    }
+}
+
+impl Pane {
+    /// Whether keys typed here reach the session: an owner's do unless it lent control,
+    /// and a viewer's only while it holds control. The host holds both to this too.
+    pub fn may_type(&self) -> bool {
+        match &self.watching {
+            Some(watching) => watching.control,
+            None => self.viewers.control.is_none(),
+        }
+    }
+
+    /// The session a viewer pane watches.
+    pub fn watched_session(&self) -> Option<SessionId> {
+        self.watching.as_ref().map(|watching| watching.session)
+    }
+}
+
+impl Reader {
+    pub(super) fn connect_watch(
+        &self,
+        paths: &Paths,
+        session: SessionId,
+        replay_scrollback: bool,
+    ) -> Result<Attached, ClientError> {
+        let connection = Connection::open(paths, session)?;
+        let info = connection.info().clone();
+        self.marks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .trust(mark_key(paths, info.id));
+        let (sender, receiver) = connection.view(LABEL, replay_scrollback)?;
+        Ok(Attached {
+            reattach: Some(info.id),
+            info,
+            sender,
+            receiver,
+            arrival: None,
+        })
+    }
+
+    /// Takes on the owner's size, before any output drawn at it.
+    pub(super) fn take_size(&self, size: WinSize) {
+        let size = size.clamped();
+        *self
+            .size
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = size;
+        let mut screen = self
+            .screen
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let width_changed = usize::from(size.cols) != screen.term().columns();
+        screen.resize(TermSize::new(size.cols.into(), size.rows.into()));
+        self.marks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .resized(screen.term(), width_changed);
+        let (cell_width, cell_height) = size.cell_pixels();
+        screen.set_cell_size(cell_width, cell_height);
+        drop(screen);
+        if !self.dirty.swap(true, Ordering::AcqRel) {
+            events::send(AppEvent::Dirty(self.id));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, RwLock};
+
+    use perilune_config::Theme;
+    use perilune_term::alacritty_terminal::term::Config as TermConfig;
+
+    use super::*;
+    use crate::colors::RenderPalette;
+    use crate::pane::{Origin, StartOptions};
+
+    #[test]
+    fn a_viewer_pane_keeps_its_keys_and_size_until_given_control() {
+        let home = tempfile::tempdir().unwrap();
+        let paths = Paths::from_lookup(|key| (key == "HOME").then(|| home.path().into())).unwrap();
+        let theme = Theme::builtin(perilune_config::BUILTIN_THEMES[0]).unwrap();
+        let options = StartOptions {
+            paths: &paths,
+            size: WinSize::cells(80, 24),
+            term_config: TermConfig::default(),
+            palette: Arc::new(RwLock::new(RenderPalette::from_theme(&theme))),
+            replay_scrollback: false,
+            triggers: crate::triggers::SharedRules::new(&[]),
+        };
+        let id: SessionId = "abcdefgh".parse().unwrap();
+        let mut pane = Pane::start(1, Origin::Watch(id), options);
+        assert_eq!(pane.watched_session(), Some(id));
+        assert_eq!(pane.session_id(), None, "it owns nothing");
+        assert!(!pane.shows(None, id));
+        assert!(!pane.may_type());
+        pane.resize(WinSize::cells(40, 10));
+        assert_eq!((pane.size.cols, pane.size.rows), (80, 24));
+        if let Some(watching) = pane.watching.as_mut() {
+            watching.control = true;
+        }
+        assert!(pane.may_type());
+    }
+
+    /// A reader for a pane whose triggers notify and mark on "ALERT".
+    fn reader(viewer: bool) -> Reader {
+        let triggers =
+            crate::triggers::SharedRules::new(&[crate::triggers::tests::reporting("ALERT")]);
+        let theme = Theme::builtin(perilune_config::BUILTIN_THEMES[0]).unwrap();
+        let listener = crate::pane::PaneListener::default();
+        let screen = perilune_term::Screen::new(
+            TermSize::new(40, 5),
+            TermConfig::default(),
+            listener.clone(),
+        );
+        Reader {
+            id: 1,
+            screen: Arc::new(std::sync::Mutex::new(screen)),
+            marks: Arc::default(),
+            listener,
+            dirty: Arc::default(),
+            palette: Arc::new(RwLock::new(RenderPalette::from_theme(&theme))),
+            size: Arc::new(std::sync::Mutex::new(WinSize::cells(40, 5))),
+            released: Arc::default(),
+            sync_timer: Arc::default(),
+            running: Arc::default(),
+            tui: Arc::default(),
+            triggers,
+            source: Cell::default(),
+            hits: Arc::default(),
+            nudge: Arc::default(),
+            remote: false,
+            viewer,
+            lent: Cell::default(),
+        }
+    }
+
+    #[test]
+    fn only_the_owners_pane_reports_trigger_hits() {
+        for (viewer, reported) in [(false, true), (true, false)] {
+            let reader = reader(viewer);
+            let mut watched = crate::triggers::watch::WatchState::default();
+            reader.feed(b"ALERT: disk full\r\nnext\r\n", Some(&mut watched));
+            let hits = reader.hits.lock().unwrap().len();
+            assert_eq!(hits > 0, reported, "viewer: {viewer}");
+        }
+    }
+
+    #[test]
+    fn a_viewer_takes_the_owners_size_from_the_host() {
+        let reader = reader(true);
+        reader.take_size(WinSize::cells(120, 30));
+        let screen = reader.screen.lock().unwrap();
+        assert_eq!(
+            (screen.term().columns(), screen.term().screen_lines()),
+            (120, 30)
+        );
+    }
+
+    #[test]
+    fn a_fit_is_measured_again_only_when_its_inputs_change() {
+        let watching = Watching::new("abcdefgh".parse().unwrap());
+        let measured = Cell::new(0);
+        let measure = |zoom: f32| {
+            measured.set(measured.get() + 1);
+            Size::new(10.0 * zoom, 20.0 * zoom)
+        };
+        let key = FitKey {
+            available: Size::new(900.0, 600.0),
+            grid: (80, 24),
+            font_size: 14.0,
+            scale: 2.0,
+            padding: 4.0,
+        };
+        let first = watching.fit(key, measure);
+        let count = measured.get();
+        assert_eq!(watching.fit(key, measure), first);
+        assert_eq!(measured.get(), count);
+        let smaller = FitKey {
+            available: Size::new(300.0, 200.0),
+            ..key
+        };
+        assert!(watching.fit(smaller, measure).zoom < first.zoom);
+    }
+}

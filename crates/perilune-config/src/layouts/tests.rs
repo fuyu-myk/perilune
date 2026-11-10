@@ -363,6 +363,7 @@ fn a_saved_window_becomes_a_layout_with_names_and_home_relative_folders() {
         name: None,
         session,
         cwd: cwd.map(str::to_owned),
+        viewer: false,
     };
     let split =
         |vertical: bool, ratio: f32, first: SavedNode, second: SavedNode| SavedNode::Split {
@@ -480,6 +481,7 @@ fn a_remote_pane_is_saved_on_its_host_in_its_folder_there() {
             host: Some("devbox".parse().unwrap()),
             owner: None,
             name: None,
+            viewer: false,
         }],
         active: 0,
         ..SavedWindow::default()

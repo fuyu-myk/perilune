@@ -98,7 +98,8 @@ impl App {
             }
             for (index, node) in saved.tabs.into_iter().enumerate() {
                 let mut start = |seed: PaneSeed| self.pane_from_seed(window, seed, attachable);
-                if let Some(tab) = into_tab(node, &mut start) {
+                let node = crate::layout::without_lost_viewers(node, attachable);
+                if let Some(tab) = node.and_then(|node| into_tab(node, &mut start)) {
                     tabs.push(tab);
                     kept.push(index);
                 }
@@ -129,6 +130,7 @@ impl App {
             return self.remote_pane(window, host, seed);
         }
         match seed.session.filter(|id| attachable.contains(id)) {
+            Some(session) if seed.viewer => self.watch_pane(window, session),
             Some(session) => self.attach_pane(window, session),
             None => self.new_session_pane(window, seed.cwd),
         }
@@ -165,13 +167,14 @@ impl App {
     pub fn pane_seed(&self, id: PaneId) -> PaneSeed {
         let pane = self.panes.get(&id);
         PaneSeed {
-            session: pane.and_then(Pane::saved_session),
+            session: pane.and_then(|pane| pane.saved_session().or_else(|| pane.watched_session())),
             cwd: pane.and_then(|pane| pane.cwd.clone()),
             host: pane.and_then(|pane| pane.host().cloned()),
             owner: pane
                 .and_then(|pane| pane.machine.as_ref())
                 .and_then(|machine| machine.owner),
             name: pane.and_then(Pane::remote_name),
+            viewer: pane.is_some_and(|pane| pane.watching.is_some()),
         }
     }
 
@@ -319,6 +322,7 @@ impl App {
                 {
                     pane.sender = None;
                     pane.state = PaneState::Elsewhere;
+                    pane.viewers = Default::default();
                 }
             }
             AppEvent::Reconnecting {
@@ -342,6 +346,7 @@ impl App {
                     pane.state = PaneState::Lost(reason);
                     // Retrying has stopped, so what was held is not sent.
                     pane.discard_held();
+                    pane.viewers = Default::default();
                 }
             }
             AppEvent::ConfigChanged(Ok(config)) => {
@@ -367,6 +372,7 @@ impl App {
                 return iced::widget::operation::snap_to(crate::settings::PAGE_ID, offset);
             }
             AppEvent::FilesChanged(paths) => return self.files_changed(&paths),
+            AppEvent::Watch(pane, news) => return self.on_watch(pane, news),
         }
         Task::none()
     }
@@ -609,6 +615,12 @@ impl App {
     pub(crate) fn drop_pane(&mut self, pane: PaneId, closing: Closing) {
         let Some(mut pane) = self.panes.remove(&pane) else {
             return;
+        };
+        // Closing a viewer pane only stops it watching; the session is its owner's.
+        let closing = if pane.watching.is_some() {
+            Closing::Detach
+        } else {
+            closing
         };
         self.remote.forget(pane.id);
         // A remote pane reconnecting may be mid-try, as one connecting is.

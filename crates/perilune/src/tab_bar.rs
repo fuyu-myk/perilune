@@ -423,7 +423,7 @@ pub fn view<'a>(app: &'a App, window: window::Id, state: &WindowState) -> Elemen
         .padding([BAR_PADDING.0, BAR_PADDING.1])
         .width(Fill);
     let lines = crate::tab_lines::GroupLines::of(state, &placed, app.palette.variant);
-    let dots = crate::tab_dots::Dots::of(app, state, &placed);
+    let dots = crate::tab_eyes::marks(app, state, &placed);
     // Held to the bar's height, since the lines fill whatever they are given.
     stack![bar, lines, dots]
         .width(Fill)

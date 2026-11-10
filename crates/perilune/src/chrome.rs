@@ -23,6 +23,8 @@ const LINK_PREVIEW_CHARS: usize = 160;
 const BROADCAST_COLOR: usize = 208;
 /// The theme's ANSI blue, the accent splits light up in, which marks a pane in copy mode.
 const COPY_COLOR: usize = 4;
+/// The theme's ANSI magenta, which the eye on a watched tab shows in too.
+const WATCHING_COLOR: usize = 5;
 
 pub fn iced_theme(theme: &Theme) -> IcedTheme {
     let p = &theme.palette;
@@ -262,6 +264,7 @@ fn pane_body<'a>(
             .map(|(ranges, _)| ranges.clone())
             .unwrap_or_default(),
         hint_labels: hints.map(|(_, labels)| labels).unwrap_or_default(),
+        scale: window.scale,
     };
     let banner = match &pane.state {
         PaneState::Running | PaneState::Connecting | PaneState::Reconnecting { .. } => None,
@@ -286,8 +289,18 @@ fn pane_body<'a>(
         (None, Some(message)) => Some(pane_banner(app, message)),
         (None, None) => link,
     };
-    let badges = badges(app, pane.in_copy_mode(), broadcast);
-    let toolbar = crate::blocks::toolbar::overlay(app, pane, window.cell, view.padding);
+    let badges = badges(
+        app,
+        pane.in_copy_mode(),
+        broadcast,
+        crate::viewers::badge(pane),
+    );
+    // A viewer pane's cells are drawn to fit, so a toolbar placed by them would miss.
+    let toolbar = pane
+        .watching
+        .is_none()
+        .then(|| crate::blocks::toolbar::overlay(app, pane, window.cell, view.padding))
+        .flatten();
     // Always a stack with the terminal first, so a banner or badge coming and going keeps
     // the terminal's own state.
     Stack::with_children(
@@ -308,11 +321,17 @@ pub(crate) fn sentence(text: &str) -> String {
 }
 
 /// The top right corner of a pane: "COPY" while it is in copy mode, then "Broadcasting"
-/// while its tab broadcasts, side by side.
-fn badges<'a>(app: &App, copying: bool, broadcast: bool) -> Option<Element<'a, Message>> {
+/// while its tab broadcasts, then how it is watched, side by side.
+fn badges<'a>(
+    app: &App,
+    copying: bool,
+    broadcast: bool,
+    watching: Option<String>,
+) -> Option<Element<'a, Message>> {
     let shown: Vec<Element<'a, Message>> = [
         copying.then(|| badge(app, "COPY", COPY_COLOR)),
         broadcast.then(|| badge(app, "Broadcasting", BROADCAST_COLOR)),
+        watching.map(|label| badge(app, label, WATCHING_COLOR)),
     ]
     .into_iter()
     .flatten()
@@ -326,7 +345,11 @@ fn badges<'a>(app: &App, copying: bool, broadcast: bool) -> Option<Element<'a, M
     })
 }
 
-fn badge<'a>(app: &App, label: &'a str, color: usize) -> Element<'a, Message> {
+fn badge<'a>(
+    app: &App,
+    label: impl iced::widget::text::IntoFragment<'a>,
+    color: usize,
+) -> Element<'a, Message> {
     let fill = to_iced(app.palette.indexed[color]);
     let ink = to_iced(app.palette.background);
     container(text(label).size(11))

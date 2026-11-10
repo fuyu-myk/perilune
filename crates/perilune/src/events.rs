@@ -123,6 +123,18 @@ pub enum AppEvent {
     Drive(crate::drive::Step),
     /// Folders a files sidebar watches, or their entries, changed on disk.
     FilesChanged(Vec<std::path::PathBuf>),
+    /// News of who watches a pane's session, or of a viewer pane's standing.
+    Watch(PaneId, WatchNews),
+}
+
+#[derive(Debug, Clone)]
+pub enum WatchNews {
+    /// Who watches the session this pane owns.
+    Viewers(perilune_proto::Viewers),
+    /// Whether this viewer pane may type.
+    Control(bool),
+    /// The owner stopped this viewer pane watching.
+    Dismissed,
 }
 
 impl fmt::Debug for AppEvent {
@@ -156,6 +168,7 @@ impl fmt::Debug for AppEvent {
             Self::Triggered(pane) => write!(f, "Triggered({pane})"),
             Self::ConfigChanged(result) => write!(f, "ConfigChanged(ok: {})", result.is_ok()),
             Self::FilesChanged(paths) => write!(f, "FilesChanged({})", paths.len()),
+            Self::Watch(pane, news) => write!(f, "Watch({pane}, {news:?})"),
             Self::Menu(id) => write!(f, "Menu({id})"),
             Self::Shortcut(id) => write!(f, "Shortcut({id})"),
             #[cfg(debug_assertions)]

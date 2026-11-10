@@ -58,6 +58,7 @@ mod native {
         Some(("Remove Tab from Group", AppAction::RemoveTabFromGroup)),
         None,
         Some(("Sessions…", AppAction::Sessions)),
+        Some(("Watch Session…", AppAction::WatchSession)),
         Some(("End Session…", AppAction::EndSession)),
         None,
         Some(("Close Pane", AppAction::ClosePane)),

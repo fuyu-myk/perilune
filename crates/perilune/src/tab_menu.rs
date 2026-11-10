@@ -1,10 +1,12 @@
-//! The menu a right-click on a tab opens: rename it, group it, close it.
+//! The menu a right-click on a tab opens: rename it, group it, deal with who watches its
+//! pane's session, close it.
 
 use iced::{Task, window};
 
 use crate::app::{App, Message};
 use crate::groups::{Group, GroupId};
 use crate::pane::PaneId;
+use crate::viewers::ViewerOp;
 use crate::workspace::{Tab, WindowState};
 
 /// The tab a menu was opened for, which its choice acts on.
@@ -21,6 +23,7 @@ pub enum TabMenuOp {
     AddTo(GroupId),
     RemoveFromGroup,
     Close,
+    Viewer(ViewerOp),
 }
 
 impl TabMenuOp {
@@ -35,6 +38,7 @@ impl TabMenuOp {
             TabMenuOp::AddTo(group) => format!("tab:add-to:{group}"),
             TabMenuOp::RemoveFromGroup => "tab:remove-from-group".to_owned(),
             TabMenuOp::Close => "tab:close".to_owned(),
+            TabMenuOp::Viewer(op) => format!("tab:viewer:{}", op.id()),
         }
     }
 
@@ -44,7 +48,10 @@ impl TabMenuOp {
             "new-group" => TabMenuOp::NewGroup,
             "remove-from-group" => TabMenuOp::RemoveFromGroup,
             "close" => TabMenuOp::Close,
-            other => TabMenuOp::AddTo(other.strip_prefix("add-to:")?.parse().ok()?),
+            other => match other.strip_prefix("viewer:") {
+                Some(op) => TabMenuOp::Viewer(ViewerOp::from_id(op)?),
+                None => TabMenuOp::AddTo(other.strip_prefix("add-to:")?.parse().ok()?),
+            },
         })
     }
 }
@@ -57,6 +64,8 @@ impl TabMenuOp {
 )]
 pub enum Entry {
     Item(TabMenuOp, &'static str),
+    /// An item named for what it acts on, such as a viewer.
+    Named(TabMenuOp, String),
     /// Add Tab to Group, with the groups to add it to.
     Groups(Vec<(TabMenuOp, String)>),
     Separator,
@@ -90,6 +99,19 @@ pub fn entries(state: &WindowState, index: usize) -> Vec<Entry> {
     entries
 }
 
+/// `entries` with what can be done about the pane's viewers, before Close Tab.
+pub fn with_viewers(mut entries: Vec<Entry>, ops: Vec<(ViewerOp, String)>) -> Vec<Entry> {
+    if ops.is_empty() {
+        return entries;
+    }
+    let at = entries.len().saturating_sub(2);
+    let named = ops
+        .into_iter()
+        .map(|(op, label)| Entry::Named(TabMenuOp::Viewer(op), label));
+    entries.splice(at..at, std::iter::once(Entry::Separator).chain(named));
+    entries
+}
+
 /// A group by its name, or its colour when it has none.
 fn group_label(group: &Group) -> String {
     group
@@ -106,7 +128,12 @@ impl App {
         let Some(pane) = state.tabs.get(index).and_then(Tab::focused_pane) else {
             return Task::none();
         };
-        let task = show_menu(window, entries(state, index));
+        let viewers = self
+            .panes
+            .get(&pane)
+            .map(|state| crate::viewers::ops(&state.viewers))
+            .unwrap_or_default();
+        let task = show_menu(window, with_viewers(entries(state, index), viewers));
         self.tab_menu_for = Some(MenuFor { window, pane });
         task
     }
@@ -128,6 +155,7 @@ impl App {
             TabMenuOp::AddTo(group) => self.add_tab_to_group(window, index, group),
             TabMenuOp::RemoveFromGroup => self.remove_tab_from_group(window, index),
             TabMenuOp::Close => return self.close_tab(window, index),
+            TabMenuOp::Viewer(op) => self.viewer_op(pane, op),
         }
         Task::none()
     }
@@ -157,6 +185,7 @@ fn append(menu: &muda::Menu, entry: &Entry) -> Result<(), muda::Error> {
     use muda::{MenuItem, PredefinedMenuItem, Submenu};
     match entry {
         Entry::Item(op, label) => menu.append(&MenuItem::with_id(op.id(), label, true, None)),
+        Entry::Named(op, label) => menu.append(&MenuItem::with_id(op.id(), label, true, None)),
         Entry::Separator => menu.append(&PredefinedMenuItem::separator()),
         Entry::Groups(groups) => {
             let submenu = Submenu::new("Add Tab to Group", true);
@@ -193,12 +222,32 @@ mod tests {
             TabMenuOp::AddTo(group),
             TabMenuOp::RemoveFromGroup,
             TabMenuOp::Close,
+            TabMenuOp::Viewer(ViewerOp::GiveControl(perilune_proto::ViewerId(4))),
+            TabMenuOp::Viewer(ViewerOp::DisconnectAll),
         ] {
             assert_eq!(TabMenuOp::from_id(&op.id()), Some(op));
         }
         for stray in ["files:open", "tab:add-to:x", "tab:", "rename-tab"] {
             assert_eq!(TabMenuOp::from_id(stray), None, "{stray}");
         }
+    }
+
+    #[test]
+    fn viewers_come_before_closing_the_tab() {
+        let state = window(1);
+        let plain = entries(&state, 0);
+        assert_eq!(with_viewers(plain.clone(), Vec::new()), plain);
+        let op = ViewerOp::TakeBackControl;
+        let menu = with_viewers(plain, vec![(op, "Take Back Control".into())]);
+        assert_eq!(
+            menu[menu.len() - 4..],
+            [
+                Entry::Separator,
+                Entry::Named(TabMenuOp::Viewer(op), "Take Back Control".into()),
+                Entry::Separator,
+                Entry::Item(TabMenuOp::Close, "Close Tab"),
+            ]
+        );
     }
 
     #[test]

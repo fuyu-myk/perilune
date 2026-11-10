@@ -426,6 +426,7 @@ mod tests {
             name: None,
             session,
             cwd: Some(cwd.into()),
+            viewer: false,
         };
         let window = |tabs| SavedWindow {
             tabs,

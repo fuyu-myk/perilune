@@ -182,10 +182,11 @@ impl App {
             Hints => return self.open_hints(window),
             AgentsSidebar => return self.toggle_agents_sidebar(window),
             FilesSidebar => return self.toggle_files(window),
-            Palette | Sessions | NewRemoteTab => {
+            Palette | Sessions | NewRemoteTab | WatchSession => {
                 let mode = match action {
                     Palette => PaletteMode::Commands,
                     Sessions => PaletteMode::Sessions,
+                    WatchSession => PaletteMode::Watch,
                     _ => PaletteMode::Hosts,
                 };
                 let state = PaletteState::open(self, window, mode);

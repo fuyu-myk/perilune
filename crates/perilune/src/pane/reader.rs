@@ -19,7 +19,7 @@ use perilune_term::{Marker, sanitize_title};
 use super::reconnect::{Lost, Nudge, Way};
 use super::{Arrival, Origin, PaneId, PaneListener, PaneScreen};
 use crate::colors::RenderPalette;
-use crate::events::{self, AppEvent};
+use crate::events::{self, AppEvent, WatchNews};
 use crate::marks::PromptMarks;
 use crate::triggers::watch::{Source, Watch, WatchState};
 use crate::triggers::{Hit, SharedRules};
@@ -47,11 +47,17 @@ pub(super) struct Reader {
     pub(super) nudge: Arc<Nudge>,
     /// The session is on another machine, so the sessions its output names are too.
     pub(super) remote: bool,
+    /// The pane watches rather than owns its session, so its output asks nothing of the
+    /// app and it answers no queries: the owner's pane does both.
+    pub(super) viewer: bool,
+    /// The owner lent control to a viewer, so the host answers queries meanwhile. Taken
+    /// from the host's news in order with output, so no query is answered twice.
+    pub(super) lent: Cell<bool>,
 }
 
 /// The key the session's shell plugin marks its commands with, asked on a connection of
 /// its own: hosts older than keys end the connection on the question, and have none.
-fn mark_key(paths: &Paths, id: SessionId) -> Option<MarkKey> {
+pub(super) fn mark_key(paths: &Paths, id: SessionId) -> Option<MarkKey> {
     Connection::open(paths, id)
         .and_then(|mut connection| connection.mark_key())
         .ok()
@@ -89,6 +95,7 @@ impl Reader {
                 spawn_host(paths, &spawn).and_then(|id| self.connect(paths, id, replay_scrollback))
             }
             Origin::Attach(id) => self.connect(paths, id, replay_scrollback),
+            Origin::Watch(id) => self.connect_watch(paths, id, replay_scrollback),
         };
         let mut attached = match (first, &mut way) {
             (Ok(attached), _) => attached,
@@ -163,9 +170,16 @@ impl Reader {
         since: Instant,
         cause: Option<ClientError>,
     ) -> Option<Attached> {
+        let again = |id| {
+            if self.viewer {
+                self.connect_watch(paths, id, false)
+            } else {
+                self.connect(paths, id, false)
+            }
+        };
         let next = id
             .filter(|_| since.elapsed() >= STABLE_CONNECTION)
-            .and_then(|id| self.connect(paths, id, false).ok());
+            .and_then(|id| again(id).ok());
         if next.is_none() {
             events::send(AppEvent::Disconnected {
                 pane: self.id,
@@ -254,6 +268,18 @@ impl Reader {
                     });
                     return Ending::Elsewhere;
                 }
+                Ok(Some(HostMessage::SessionSize(size))) => self.take_size(size),
+                Ok(Some(HostMessage::Viewers(viewers))) => {
+                    self.lent.set(viewers.control.is_some());
+                    events::send(AppEvent::Watch(self.id, WatchNews::Viewers(viewers)));
+                }
+                Ok(Some(HostMessage::Control(held))) => {
+                    events::send(AppEvent::Watch(self.id, WatchNews::Control(held)));
+                }
+                Ok(Some(HostMessage::Dismissed)) => {
+                    events::send(AppEvent::Watch(self.id, WatchNews::Dismissed));
+                    return Ending::Closed;
+                }
                 Ok(Some(_)) => {}
                 Ok(None) => return Ending::Dropped(None),
                 Err(err) => return Ending::Dropped(Some(err)),
@@ -270,7 +296,7 @@ impl Reader {
         }
     }
 
-    fn feed(&self, bytes: &[u8], watched: Option<&mut WatchState>) {
+    pub(super) fn feed(&self, bytes: &[u8], watched: Option<&mut WatchState>) {
         let mut cwd = None;
         let mut opens = Vec::new();
         let mut layouts = Vec::new();
@@ -300,6 +326,16 @@ impl Reader {
                     self.running.store(false, Ordering::Release)
                 }
                 Some(Marker::CommandStart { .. }) => self.running.store(true, Ordering::Release),
+                // A viewer's output asks nothing of the app; its owner's pane acts on it.
+                Some(
+                    Marker::OpenSession { .. }
+                    | Marker::OpenRemote { .. }
+                    | Marker::OpenLayout(_)
+                    | Marker::OpenNamedLayout { .. }
+                    | Marker::AgentsPanel
+                    | Marker::LogPanel
+                    | Marker::PanelClosed,
+                ) if self.viewer => {}
                 // A remote pane's names a session on its host, which the app looks to.
                 Some(Marker::OpenSession { id, key }) => {
                     let vouched = key.as_deref().is_some_and(|key| marks.vouches(key));
@@ -325,7 +361,8 @@ impl Reader {
         };
         let rules = self.triggers.current();
         let mut hits = Vec::new();
-        match watched.filter(|_| rules.reports()) {
+        // A viewer's matches are coloured, but only the owner's pane notifies or marks.
+        match watched.filter(|_| rules.reports() && !self.viewer) {
             Some(state) => {
                 state.begin(bytes.len(), &rules);
                 let mut watch = Watch {
@@ -486,20 +523,20 @@ impl Reader {
                     });
                     None
                 }
-                TermEvent::ClipboardStore(_, text) => {
+                TermEvent::ClipboardStore(_, text) if !self.viewer => {
                     events::send(AppEvent::ClipboardWrite {
                         pane: self.id,
                         text,
                     });
                     None
                 }
-                TermEvent::Bell => {
+                TermEvent::Bell if !self.viewer => {
                     events::send(AppEvent::Bell(self.id));
                     None
                 }
                 _ => None,
             };
-            if let Some(reply) = reply
+            if let Some(reply) = reply.filter(|_| !self.viewer && !self.lent.get())
                 && sender.input(reply.as_bytes()).is_err()
             {
                 return;

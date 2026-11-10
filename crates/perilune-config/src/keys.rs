@@ -274,6 +274,7 @@ actions!(
         RemoveTabFromGroup = "remove-tab-from-group",
         Palette = "palette",
         Sessions = "sessions",
+        WatchSession = "watch-session",
         Agents = "agents",
         AgentsSidebar = "agents-sidebar",
         FilesSidebar = "files-sidebar",
@@ -547,6 +548,17 @@ mod tests {
     fn a_remote_tab_opens_from_the_palette_without_a_default_chord() {
         let action = AppAction::NewRemoteTab;
         assert_eq!(action.id(), "new-remote-tab");
+        assert!(
+            !default_app_bindings()
+                .values()
+                .any(|bound| *bound == action)
+        );
+    }
+
+    #[test]
+    fn watching_a_session_opens_from_the_palette_without_a_default_chord() {
+        let action = AppAction::WatchSession;
+        assert_eq!(action.id(), "watch-session");
         assert!(
             !default_app_bindings()
                 .values()

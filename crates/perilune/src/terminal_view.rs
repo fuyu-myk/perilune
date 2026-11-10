@@ -3,6 +3,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use iced::advanced::Renderer as _;
 use iced::advanced::input_method::{self, InputMethod, Preedit, Purpose};
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::widget::{Tree, tree};
@@ -10,6 +11,7 @@ use iced::advanced::{Clipboard, Shell, Widget, mouse, renderer};
 use iced::{Element, Event, Length, Point, Rectangle, Size, keyboard, window};
 use iced_wgpu::primitive::Renderer as _;
 use perilune_render::{FontSpec, TerminalPrimitive};
+use perilune_term::alacritty_terminal::grid::Dimensions;
 use perilune_term::alacritty_terminal::index::Point as GridPoint;
 
 use crate::app::Message;
@@ -18,6 +20,7 @@ use crate::colors::RenderPalette;
 use crate::grid::{FrameOptions, build_frame};
 use crate::pane::Pane;
 use crate::triggers::paint::paint_frame;
+use crate::viewers::fit::{Fit, FitKey};
 
 const MULTI_CLICK: Duration = Duration::from_millis(400);
 
@@ -59,6 +62,8 @@ pub struct TerminalView<'a> {
     pub search_matches: Vec<(GridPoint, GridPoint)>,
     /// Hint labels still to type, by the cell they start on.
     pub hint_labels: Vec<(GridPoint, String)>,
+    /// The window's scale factor, which a viewer pane's fit is measured at.
+    pub scale: f32,
 }
 
 #[derive(Default)]
@@ -115,8 +120,42 @@ impl TerminalView<'_> {
         grid_size(bounds.size(), self.cell, self.padding)
     }
 
+    /// How a viewer pane fits its owner's screen into `bounds`.
+    fn fit(&self, bounds: Rectangle) -> Option<Fit> {
+        let watching = self.pane.watching.as_ref()?;
+        let grid = {
+            let screen = self.pane.screen();
+            let term = screen.term();
+            (term.columns(), term.screen_lines())
+        };
+        let key = FitKey {
+            available: bounds.size(),
+            grid: (
+                u16::try_from(grid.0).unwrap_or(u16::MAX),
+                u16::try_from(grid.1).unwrap_or(u16::MAX),
+            ),
+            font_size: self.font.size,
+            scale: self.scale,
+            padding: self.padding,
+        };
+        Some(watching.fit(key, |zoom| {
+            let (width, height) =
+                perilune_render::cell_metrics(self.font, self.scale * zoom).logical(self.scale);
+            Size::new(width, height)
+        }))
+    }
+
+    /// Where the grid is drawn within `bounds`, and how big its cells are.
+    fn placed(&self, bounds: Rectangle) -> (Rectangle, Size) {
+        match self.fit(bounds) {
+            Some(fit) => (fit.within(bounds), fit.cell),
+            None => (bounds, self.cell),
+        }
+    }
+
     fn cell_at(&self, bounds: Rectangle, position: Point) -> PointerCell {
-        pointer_cell(bounds, position, self.cell, self.padding)
+        let (bounds, cell) = self.placed(bounds);
+        pointer_cell(bounds, position, cell, self.padding)
     }
 
     fn pointer(
@@ -145,6 +184,7 @@ impl TerminalView<'_> {
     }
 
     fn input_method<'s>(&self, bounds: Rectangle, state: &'s ViewState) -> InputMethod<&'s str> {
+        let (bounds, cell) = self.placed(bounds);
         let screen = self.pane.screen();
         // Copy mode reads plain keys, so no input method composes them.
         if crate::copy_mode::is_on(screen.term()) {
@@ -159,10 +199,10 @@ impl TerminalView<'_> {
         InputMethod::Enabled {
             cursor: Rectangle::new(
                 Point::new(
-                    bounds.x + self.padding + column as f32 * self.cell.width,
-                    bounds.y + self.padding + row as f32 * self.cell.height,
+                    bounds.x + self.padding + column as f32 * cell.width,
+                    bounds.y + self.padding + row as f32 * cell.height,
                 ),
-                Size::new(self.cell.width, self.cell.height),
+                cell,
             ),
             purpose: Purpose::Terminal,
             preedit: state.preedit.as_ref().map(Preedit::as_ref),
@@ -307,7 +347,7 @@ impl Widget<Message, iced::Theme, iced::Renderer> for TerminalView<'_> {
                 };
                 let lines = match delta {
                     mouse::ScrollDelta::Lines { y, .. } => *y,
-                    mouse::ScrollDelta::Pixels { y, .. } => *y / self.cell.height,
+                    mouse::ScrollDelta::Pixels { y, .. } => *y / self.placed(bounds).1.height,
                 };
                 shell.publish(self.pointer(state, bounds, position, PointerKind::Scroll { lines }));
                 shell.capture_event();
@@ -370,6 +410,17 @@ impl Widget<Message, iced::Theme, iced::Renderer> for TerminalView<'_> {
         _cursor: mouse::Cursor,
         _viewport: &Rectangle,
     ) {
+        let fit = self.fit(layout.bounds());
+        if fit.is_some() {
+            // The margins around a viewer pane's screen, as screen sharing leaves them.
+            renderer.fill_quad(
+                renderer::Quad {
+                    bounds: layout.bounds(),
+                    ..renderer::Quad::default()
+                },
+                iced::Background::Color(iced::Color::from_rgba(0.0, 0.0, 0.0, 0.3)),
+            );
+        }
         let screen = self.pane.screen();
         // Folds are read under the same lock as the grid, so rows and lines agree.
         let shown = Shown::of(screen.term(), &self.pane.marks());
@@ -391,8 +442,10 @@ impl Widget<Message, iced::Theme, iced::Renderer> for TerminalView<'_> {
             id: self.pane.id,
             frame: Arc::new(frame),
             font: self.font.clone(),
+            zoom: fit.map_or(1.0, |fit| fit.zoom),
         };
-        renderer.draw_primitive(layout.bounds(), primitive);
+        let bounds = fit.map_or(layout.bounds(), |fit| fit.within(layout.bounds()));
+        renderer.draw_primitive(bounds, primitive);
     }
 }
 

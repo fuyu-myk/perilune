@@ -4,6 +4,7 @@ mod held;
 mod reader;
 mod reconnect;
 mod remote;
+mod watch;
 
 use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -30,6 +31,7 @@ use held::{Held, Moment};
 use reader::Reader;
 use reconnect::Nudge;
 pub use remote::{Arrival, Machine, RemoteOrigin};
+pub use watch::Watching;
 
 pub type PaneId = u64;
 
@@ -69,6 +71,8 @@ pub enum Origin {
     New(SpawnOptions),
     Attach(SessionId),
     Remote(Box<RemoteOrigin>),
+    /// Watches a session without taking it over.
+    Watch(SessionId),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -137,6 +141,10 @@ pub struct Pane {
     /// What is typed while a remote pane reconnects.
     held: Mutex<Held>,
     nudge: Arc<Nudge>,
+    /// Set for a viewer pane, which watches its session at the owner's size.
+    pub watching: Option<Watching>,
+    /// Who watches this pane's session, while it owns one.
+    pub viewers: perilune_proto::Viewers,
 }
 
 pub struct StartOptions<'a> {
@@ -163,7 +171,7 @@ impl Pane {
         let new_session = match &origin {
             Origin::New(_) => true,
             Origin::Remote(remote) => matches!(remote.request, ProxyRequest::Spawn(_)),
-            Origin::Attach(_) => false,
+            Origin::Attach(_) | Origin::Watch(_) => false,
         };
         let attaching = match &origin {
             Origin::Attach(id) => Some(*id),
@@ -171,7 +179,7 @@ impl Pane {
                 ProxyRequest::Attach { id, .. } => Some(*id),
                 ProxyRequest::Spawn(_) | ProxyRequest::Open { .. } => None,
             },
-            Origin::New(_) => None,
+            Origin::New(_) | Origin::Watch(_) => None,
         };
         let machine = match &origin {
             Origin::Remote(remote) => Some(Machine {
@@ -184,7 +192,11 @@ impl Pane {
                     _ => None,
                 },
             }),
-            Origin::New(_) | Origin::Attach(_) => None,
+            Origin::New(_) | Origin::Attach(_) | Origin::Watch(_) => None,
+        };
+        let watching = match &origin {
+            Origin::Watch(session) => Some(Watching::new(*session)),
+            Origin::New(_) | Origin::Attach(_) | Origin::Remote(_) => None,
         };
         let reported_size = Arc::new(Mutex::new(size));
         let running = Arc::new(AtomicBool::new(false));
@@ -208,6 +220,8 @@ impl Pane {
             triggers: options.triggers.clone(),
             source: Cell::default(),
             hits: Arc::clone(&hits),
+            viewer: watching.is_some(),
+            lent: Cell::default(),
         };
         let paths = options.paths.clone();
         let replay = options.replay_scrollback;
@@ -244,6 +258,8 @@ impl Pane {
             link: 0,
             held: Mutex::default(),
             nudge,
+            watching,
+            viewers: perilune_proto::Viewers::default(),
         }
     }
 
@@ -291,7 +307,8 @@ impl Pane {
             group: Some(group),
             bytes: bytes.to_vec(),
         };
-        if let Some(sender) = &self.sender
+        if self.may_type()
+            && let Some(sender) = &self.sender
             && sender.send(&message).is_err()
         {
             eprintln!("perilune: could not write to session");
@@ -315,6 +332,9 @@ impl Pane {
 
     /// Sends what is typed, or holds it while a remote pane reconnects.
     pub fn send(&self, bytes: &[u8]) {
+        if !self.may_type() {
+            return;
+        }
         match &self.sender {
             Some(sender) => {
                 if sender.input(bytes).is_err() {
@@ -365,9 +385,10 @@ impl Pane {
         self.nudge.reattach();
     }
 
+    /// Sizes the pane's session. A viewer pane keeps its owner's size instead.
     pub fn resize(&mut self, size: WinSize) {
         let size = size.clamped();
-        if size == self.size {
+        if size == self.size || self.watching.is_some() {
             return;
         }
         self.size = size;
@@ -399,7 +420,8 @@ impl Pane {
     }
 
     /// The session on this machine the pane shows. A remote pane has none, so nothing
-    /// that looks up this machine's sessions by id can reach one through it.
+    /// that looks up this machine's sessions by id can reach one through it, and nor does
+    /// a viewer pane, which does not own the one it watches.
     pub fn session_id(&self) -> Option<SessionId> {
         self.session_on(None)
     }
@@ -407,7 +429,7 @@ impl Pane {
     /// The session the pane shows on `host`, or on this machine for `None`. Ids are only
     /// unique on their own machine, so a session is always named with its host.
     pub fn session_on(&self, host: Option<&HostAlias>) -> Option<SessionId> {
-        (self.host() == host)
+        (self.host() == host && self.watching.is_none())
             .then(|| self.info.as_ref().map(|info| info.id))
             .flatten()
     }

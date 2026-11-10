@@ -104,6 +104,9 @@ pub enum SavedNode {
         /// A remote pane's session name there, so one that ended starts again under it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<SessionName>,
+        /// The pane watches `session` rather than owning it.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        viewer: bool,
     },
     Split {
         vertical: bool,
@@ -136,7 +139,7 @@ impl SavedLayout {
         fs::rename(tmp, path)
     }
 
-    /// Every saved session, the quick terminal's too when `with_quick`.
+    /// Every saved session a pane owns, the quick terminal's too when `with_quick`.
     pub fn sessions(&self, with_quick: bool) -> impl Iterator<Item = SessionId> + '_ {
         self.windows
             .iter()
@@ -157,15 +160,17 @@ impl SavedLayout {
 }
 
 impl SavedNode {
-    /// This machine's sessions in the tree; a remote pane's are on its host.
+    /// This machine's sessions its panes own; a remote pane's are on its host, and a
+    /// viewer pane owns none.
     pub fn sessions(&self) -> Vec<SessionId> {
         match self {
             SavedNode::Pane {
                 session,
                 host: None,
+                viewer: false,
                 ..
             } => session.iter().copied().collect(),
-            SavedNode::Pane { host: Some(_), .. } => Vec::new(),
+            SavedNode::Pane { .. } => Vec::new(),
             SavedNode::Split { first, second, .. } => {
                 [first.sessions(), second.sessions()].concat()
             }
@@ -184,6 +189,7 @@ mod tests {
             host: None,
             owner: None,
             name: None,
+            viewer: false,
         }
     }
 
@@ -250,6 +256,7 @@ mod tests {
             host: Some("me@devbox".parse().unwrap()),
             owner: Some(OwnerToken::random().unwrap()),
             name: Some("api".parse().unwrap()),
+            viewer: false,
         };
         let json = serde_json::to_string(&remote).unwrap();
         assert!(json.contains(r#""host":"me@devbox""#), "{json}");
@@ -283,6 +290,7 @@ mod tests {
                         host: Some("devbox".parse().unwrap()),
                         owner: None,
                         name: None,
+                        viewer: false,
                     },
                 ],
                 ..SavedWindow::default()
@@ -292,6 +300,24 @@ mod tests {
         let ids: Vec<String> = layout.sessions(true).map(|id| id.to_string()).collect();
         assert_eq!(ids, ["aaaaaaaa"]);
         assert!(layout.window_of("bbbbbbbb".parse().unwrap()).is_none());
+    }
+
+    #[test]
+    fn viewer_panes_round_trip_and_own_no_session() {
+        let watching = SavedNode::Pane {
+            session: Some("abcdefgh".parse().unwrap()),
+            cwd: None,
+            host: None,
+            owner: None,
+            name: None,
+            viewer: true,
+        };
+        let json = serde_json::to_string(&watching).unwrap();
+        assert!(json.contains(r#""viewer":true"#), "{json}");
+        assert_eq!(serde_json::from_str::<SavedNode>(&json).unwrap(), watching);
+        assert!(watching.sessions().is_empty());
+        let owning = serde_json::to_string(&pane(Some("abcdefgh"))).unwrap();
+        assert!(!owning.contains("viewer"), "{owning}");
     }
 
     #[test]

@@ -23,6 +23,8 @@ pub struct PaneSeed {
     pub owner: Option<OwnerToken>,
     /// A remote pane's session name there.
     pub name: Option<SessionName>,
+    /// It watches `session` rather than owning it.
+    pub viewer: bool,
 }
 
 /// Rebuilds a tab, asking `start` for a pane per leaf.
@@ -41,12 +43,14 @@ fn into_configuration(
             host,
             owner,
             name,
+            viewer,
         } => Configuration::Pane(start(PaneSeed {
             session,
             cwd,
             host,
             owner,
             name,
+            viewer,
         })),
         SavedNode::Split {
             vertical,
@@ -143,6 +147,36 @@ pub fn restore_groups(
     window.normalize_groups();
 }
 
+/// `node` without the viewer panes whose sessions are not in `live`, closing the splits
+/// around them; `None` when nothing is left.
+pub fn without_lost_viewers(node: SavedNode, live: &[SessionId]) -> Option<SavedNode> {
+    match node {
+        SavedNode::Pane {
+            session,
+            viewer: true,
+            ..
+        } if !session.is_some_and(|id| live.contains(&id)) => None,
+        SavedNode::Split {
+            vertical,
+            ratio,
+            first,
+            second,
+        } => match (
+            without_lost_viewers(*first, live),
+            without_lost_viewers(*second, live),
+        ) {
+            (Some(first), Some(second)) => Some(SavedNode::Split {
+                vertical,
+                ratio,
+                first: Box::new(first),
+                second: Box::new(second),
+            }),
+            (only, None) | (None, only) => only,
+        },
+        pane => Some(pane),
+    }
+}
+
 fn capture_node(
     grid: &pane_grid::State<PaneId>,
     node: &Node,
@@ -156,6 +190,7 @@ fn capture_node(
                 host,
                 owner,
                 name,
+                viewer,
             } = grid.get(*handle).map(|id| seed(*id)).unwrap_or_default();
             SavedNode::Pane {
                 session,
@@ -163,6 +198,7 @@ fn capture_node(
                 host,
                 owner,
                 name,
+                viewer,
             }
         }
         Node::Split {
@@ -203,6 +239,7 @@ mod tests {
             host: (id == 2).then(|| devbox.clone()),
             owner: None,
             name: None,
+            viewer: false,
         });
         let layout = SavedLayout {
             version: SavedLayout::VERSION,
@@ -245,6 +282,7 @@ mod tests {
                 host: None,
                 owner: None,
                 name: None,
+                viewer: false,
             }],
             active: 0,
             ..SavedWindow::default()
@@ -281,6 +319,7 @@ mod tests {
             host: None,
             owner: None,
             name: None,
+            viewer: false,
         }
     }
 
@@ -366,6 +405,7 @@ mod tests {
                     host: None,
                     owner: None,
                     name: None,
+                    viewer: false,
                 };
                 2
             ],
@@ -396,6 +436,39 @@ mod tests {
         );
         assert_eq!(restored_active(&[0, 1], 5), 1, "lost at the end: the last");
         assert_eq!(restored_active(&[], 3), 0);
+    }
+
+    #[test]
+    fn viewer_panes_come_back_as_viewers_while_their_sessions_run() {
+        let mut window = WindowState::new();
+        window.add_tab(1);
+        window
+            .active_tab_mut()
+            .unwrap()
+            .split(axis_for_split_right(), 2)
+            .unwrap();
+        let watched: SessionId = "watchedx".parse().unwrap();
+        let saved = capture(&window, &|id| PaneSeed {
+            session: Some(watched),
+            viewer: id == 2,
+            ..PaneSeed::default()
+        });
+        let node = saved.tabs[0].clone();
+        let mut seeds = Vec::new();
+        let kept = without_lost_viewers(node.clone(), &[watched]).unwrap();
+        into_tab(kept, &mut |seed| {
+            seeds.push(seed);
+            seeds.len() as PaneId
+        });
+        assert_eq!(
+            seeds.iter().map(|seed| seed.viewer).collect::<Vec<_>>(),
+            [false, true]
+        );
+        let gone = without_lost_viewers(node, &[]).unwrap();
+        assert!(
+            matches!(gone, SavedNode::Pane { viewer: false, .. }),
+            "the split closes around the viewer of a session that ended"
+        );
     }
 
     fn tempfile_dir() -> std::path::PathBuf {
