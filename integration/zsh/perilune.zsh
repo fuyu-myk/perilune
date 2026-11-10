@@ -46,12 +46,13 @@ typeset -ga __perilune_env_keys=()
 zmodload zsh/datetime 2>/dev/null
 zmodload -F zsh/stat b:zstat 2>/dev/null
 
+# Slashes stay, as a file URL's path needs them.
 __perilune_urlencode() {
     local LC_ALL=C char out=""
     for (( i = 1; i <= ${#1}; i++ )); do
         char="${1[i]}"
         case "$char" in
-            [a-zA-Z0-9.~_-]) out+="$char" ;;
+            [a-zA-Z0-9./~_-]) out+="$char" ;;
             *) out+=$(printf '%%%02X' "'$char") ;;
         esac
     done
