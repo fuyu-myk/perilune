@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use perilune_config::{Paths, command_dir, ensure_private_dir, integration};
+use perilune_proto::MarkKey;
 use perilune_pty::ShellCommand;
 
 use crate::HostConfig;
@@ -13,6 +14,9 @@ const DEFAULT_XDG_DATA_DIRS: &str = "/usr/local/share:/usr/share";
 
 /// The command a host types at the first prompt; the shell never sees it.
 pub const TYPED_COMMAND_ENV: &str = "PERILUNE_TYPED_COMMAND";
+
+/// The session's mark key, which the shell plugin keeps and unsets at once.
+const MARK_KEY_ENV: &str = "PERILUNE_MARK_KEY";
 
 /// Variables a fresh session must not inherit from whoever started its host.
 const STRIPPED: &[&str] = &[
@@ -27,6 +31,7 @@ const STRIPPED: &[&str] = &[
     "KITTY_WINDOW_ID",
     "WEZTERM_PANE",
     "PERILUNE_SESSION",
+    MARK_KEY_ENV,
     "PERILUNE_SOCKET",
     "PERILUNE_ENV_FILE",
     "PERILUNE_BIN",
@@ -66,10 +71,19 @@ pub fn shell_command(config: &HostConfig) -> Result<ShellCommand> {
         command = with_fish_integration(command, &config.paths)?;
     } else if is_shell(program, "zsh") {
         command = with_zsh_integration(command, &config.paths)?;
+        command = with_mark_key(command, config.mark_key.as_ref());
     } else if is_shell(program, "bash") {
-        command = with_bash_integration(command, &config.paths)?;
+        command = with_bash_integration(command, &config.paths, config.mark_key.as_ref())?;
     }
     Ok(command)
+}
+
+/// Only shells whose plugin takes the key out of the environment are given it.
+fn with_mark_key(command: ShellCommand, key: Option<&MarkKey>) -> ShellCommand {
+    match key {
+        Some(key) => command.env(MARK_KEY_ENV, key.as_str()),
+        None => command,
+    }
 }
 
 /// `PATH` with the folder that holds only this host's `peri` first, so `peri` runs as a
@@ -156,7 +170,11 @@ fn with_zsh_integration(command: ShellCommand, paths: &Paths) -> Result<ShellCom
 /// the plugin. A login shell would ignore `--rcfile`, so a login session starts as an
 /// ordinary interactive shell that reads the login files itself. bash given anything more
 /// than `-i` or `-l`, such as a script, runs as it is.
-fn with_bash_integration(mut command: ShellCommand, paths: &Paths) -> Result<ShellCommand> {
+fn with_bash_integration(
+    mut command: ShellCommand,
+    paths: &Paths,
+    key: Option<&MarkKey>,
+) -> Result<ShellCommand> {
     let Some(login) = bash_login(&command.args) else {
         return Ok(command);
     };
@@ -179,7 +197,7 @@ fn with_bash_integration(mut command: ShellCommand, paths: &Paths) -> Result<She
     if login {
         command = command.env("PERILUNE_BASH_LOGIN", "1");
     }
-    Ok(command)
+    Ok(with_mark_key(command, key))
 }
 
 /// Whether bash's arguments ask for a login shell, or `None` when they ask for more than
@@ -221,6 +239,21 @@ mod tests {
         assert!(marked("/opt/homebrew/bin/fish"));
         assert!(!marked("/bin/sh"));
         assert!(!marks_prompts(&[]));
+    }
+
+    #[test]
+    fn the_shell_gets_its_session_mark_key_and_never_an_inherited_one() {
+        assert!(is_stripped(OsStr::new(MARK_KEY_ENV)));
+        let key = perilune_proto::MarkKey::random().unwrap();
+        let command = with_mark_key(ShellCommand::new("/bin/zsh", "/"), Some(&key));
+        let value = command
+            .env
+            .iter()
+            .find(|(name, _)| name == MARK_KEY_ENV)
+            .map(|(_, value)| value.clone());
+        assert_eq!(value, Some(OsString::from(key.as_str())));
+        let without = with_mark_key(ShellCommand::new("/bin/zsh", "/"), None);
+        assert!(without.env.iter().all(|(name, _)| name != MARK_KEY_ENV));
     }
 
     #[test]

@@ -7,8 +7,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 use perilune_proto::{
-    AttachRequest, ClientMessage, CommandRecord, ExitStatus, HostMessage, PROTOCOL_VERSION,
-    REFRESHABLE_ENV, SessionId, SessionInfo, SessionName, WinSize,
+    AttachRequest, ClientMessage, CommandRecord, ExitStatus, HostMessage, MarkKey,
+    PROTOCOL_VERSION, REFRESHABLE_ENV, SessionId, SessionInfo, SessionName, WinSize,
 };
 use perilune_pty::{Pty, PtySize};
 use perilune_term::alacritty_terminal::event::{Event as TermEvent, EventListener, WindowSize};
@@ -219,6 +219,7 @@ struct Session {
     agents: AgentWatch,
     ephemeral: bool,
     typed: TypedCommand,
+    mark_key: Option<MarkKey>,
 }
 
 impl Session {
@@ -244,6 +245,7 @@ impl Session {
         Self {
             agents,
             typed: TypedCommand::new(config.typed_command),
+            mark_key: config.mark_key,
             ephemeral: config.ephemeral,
             env_path: config.paths.env_path(config.id.as_str()),
             id: config.id,
@@ -357,7 +359,7 @@ impl Session {
                 keys = Some(typed);
             }
             match marker {
-                Some(Marker::CommandStart { command }) => {
+                Some(Marker::CommandStart { command, .. }) => {
                     *running = Some(RunningCommand {
                         command: command.clone(),
                         started: Instant::now(),
@@ -487,6 +489,9 @@ impl Session {
             ClientMessage::QueryLastOutput => {
                 let text = self.last_output.as_deref().map(fitting_tail);
                 self.reply(conn, HostMessage::LastOutput(text));
+            }
+            ClientMessage::QueryMarkKey => {
+                self.reply(conn, HostMessage::MarkKey(self.mark_key.clone()));
             }
         }
     }

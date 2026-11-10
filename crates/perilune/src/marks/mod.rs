@@ -136,7 +136,7 @@ impl PromptMarks {
         match marker {
             Some(Marker::PromptStart) => self.prompt_started(term),
             Some(Marker::InputStart) => self.input_started(term),
-            Some(Marker::CommandStart { command }) => self.command_started(term, command),
+            Some(Marker::CommandStart { command, .. }) => self.command_started(term, command),
             Some(Marker::CommandEnd { .. }) => {
                 if let Some(last) = self.marks.back_mut().filter(|mark| mark.output.is_some()) {
                     last.ended = true;

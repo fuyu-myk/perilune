@@ -275,7 +275,8 @@ __perilune_preexec() {
     __perilune_ran=1
     __perilune_command=$command
     __perilune_urlencode "$command"
-    printf '\e]133;C;cmdline_url=%s\e\\' "$__perilune_encoded"
+    printf '\e]133;C;cmdline_url=%s%s\e\\' "$__perilune_encoded" \
+        "${__perilune_mark_key:+;perilune_key=$__perilune_mark_key}"
     if __perilune_wants_hook preexec; then
         : "$(printf '%s' "$command" | "$__perilune_peri" hook preexec --cwd "$PWD" &>/dev/null &)"
     fi

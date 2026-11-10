@@ -13,6 +13,8 @@ pub enum Marker {
     InputStart,
     CommandStart {
         command: Option<String>,
+        /// The key Perilune's shell plugin adds, which output cannot know.
+        key: Option<String>,
     },
     CommandEnd {
         exit_code: Option<i32>,
@@ -215,10 +217,12 @@ fn parse_semantic_prompt(rest: &str) -> Option<Marker> {
         "A" => Some(Marker::PromptStart),
         "B" => Some(Marker::InputStart),
         "C" => {
-            let command = fields
-                .find_map(|field| field.strip_prefix("cmdline_url="))
-                .and_then(percent_decode);
-            Some(Marker::CommandStart { command })
+            let fields: Vec<&str> = fields.collect();
+            let value = |name: &str| fields.iter().find_map(|field| field.strip_prefix(name));
+            Some(Marker::CommandStart {
+                command: value("cmdline_url=").and_then(percent_decode),
+                key: value("perilune_key=").map(str::to_owned),
+            })
         }
         "D" => Some(Marker::CommandEnd {
             exit_code: fields.next().and_then(|code| code.parse().ok()),
@@ -321,12 +325,34 @@ mod tests {
             scan_all(input),
             vec![
                 Marker::CommandStart {
-                    command: Some("cargo build".into())
+                    command: Some("cargo build".into()),
+                    key: None,
                 },
                 Marker::CommandEnd {
                     exit_code: Some(101)
                 },
             ]
+        );
+    }
+
+    #[test]
+    fn reads_the_key_a_shell_plugin_adds_to_its_command() {
+        let input = b"\x1b]133;C;cmdline_url=ls%3B%20pwd;perilune_key=0f9a\x07";
+        assert_eq!(
+            scan_all(input),
+            vec![Marker::CommandStart {
+                command: Some("ls; pwd".into()),
+                key: Some("0f9a".into()),
+            }]
+        );
+        let first = b"\x1b]133;C;perilune_key=0f9a;cmdline_url=ls\x07";
+        assert_eq!(
+            scan_all(first),
+            vec![Marker::CommandStart {
+                command: Some("ls".into()),
+                key: Some("0f9a".into()),
+            }],
+            "in either order"
         );
     }
 

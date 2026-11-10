@@ -22,6 +22,9 @@ fn zsh_gets_the_prompt_and_markers_without_editing_user_files() {
         screen.lines().any(|line| line == "❯ false"),
         "the finished prompt collapsed:\n{screen}"
     );
+    let key = support::mark_key(&paths, id);
+    assert_eq!(terminal.command_keys(), [Some(key)]);
+    terminal.assert_mark_key_hidden();
     terminal.type_line("echo zdotdir=${ZDOTDIR:-unset}");
     terminal.wait_for("zdotdir=");
     let screen = terminal.text();

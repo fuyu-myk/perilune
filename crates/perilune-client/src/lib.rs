@@ -17,8 +17,8 @@ use std::time::Duration;
 
 use perilune_config::{PathError, Paths};
 use perilune_proto::{
-    AttachRequest, ClientMessage, FrameError, HostMessage, PROTOCOL_VERSION, REFRESHABLE_ENV,
-    SessionId, SessionInfo, SessionName, WinSize, read_frame, write_frame,
+    AttachRequest, ClientMessage, FrameError, HostMessage, MarkKey, PROTOCOL_VERSION,
+    REFRESHABLE_ENV, SessionId, SessionInfo, SessionName, WinSize, read_frame, write_frame,
 };
 
 pub use agents::{
@@ -113,6 +113,15 @@ impl Connection {
     pub fn last_output(&mut self) -> Result<Option<String>> {
         match self.request(&ClientMessage::QueryLastOutput)? {
             HostMessage::LastOutput(text) => Ok(text),
+            _ => Err(ClientError::UnexpectedReply),
+        }
+    }
+
+    /// The key the session's shell plugin marks its commands with. Hosts older than this
+    /// end the connection, so this goes on a connection of its own.
+    pub fn mark_key(&mut self) -> Result<Option<MarkKey>> {
+        match self.request(&ClientMessage::QueryMarkKey)? {
+            HostMessage::MarkKey(key) => Ok(key),
             _ => Err(ClientError::UnexpectedReply),
         }
     }

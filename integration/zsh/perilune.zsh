@@ -129,7 +129,7 @@ __perilune_preexec() {
     __perilune_started=$EPOCHREALTIME
     __perilune_ran=1
     __perilune_command="$1"
-    print -n "\e]133;C;cmdline_url=$(__perilune_urlencode "$1")\e\\"
+    print -n "\e]133;C;cmdline_url=$(__perilune_urlencode "$1")${__perilune_mark_key:+;perilune_key=$__perilune_mark_key}\e\\"
     if __perilune_wants_hook preexec; then
         ( print -rn -- "$1" | "$__perilune_peri" hook preexec --cwd "$PWD" &>/dev/null & )
     fi

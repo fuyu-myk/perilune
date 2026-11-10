@@ -55,6 +55,16 @@ impl Drop for VirtualTerminal {
     }
 }
 
+/// The key the session's shell plugin marks its commands with.
+pub fn mark_key(paths: &Paths, id: SessionId) -> String {
+    let mut connection = Connection::open(paths, id).unwrap();
+    let key = connection
+        .mark_key()
+        .unwrap()
+        .expect("the host has a mark key");
+    key.as_str().to_owned()
+}
+
 impl VirtualTerminal {
     pub fn attach(paths: &Paths, id: SessionId) -> Self {
         let request = AttachRequest {
@@ -261,6 +271,23 @@ impl VirtualTerminal {
         while Instant::now() < deadline {
             self.pump(Duration::from_millis(20));
         }
+    }
+
+    /// The key every command marker carried, all of which must agree.
+    pub fn command_keys(&self) -> Vec<Option<String>> {
+        self.markers
+            .iter()
+            .filter_map(|marker| match marker {
+                Marker::CommandStart { key, .. } => Some(key.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Fails unless nothing the shell runs can see the session's mark key.
+    pub fn assert_mark_key_hidden(&mut self) {
+        self.type_line("echo mark-key-$(env | grep -c PERILUNE_MARK_KEY)");
+        self.wait_for("mark-key-0\n");
     }
 
     pub fn type_line(&mut self, line: &str) {

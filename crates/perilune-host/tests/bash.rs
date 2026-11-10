@@ -100,7 +100,7 @@ fn prompt_and_marks(real: &Path, modern: bool) {
     let commands: Vec<_> = markers
         .iter()
         .filter_map(|marker| match marker {
-            Marker::CommandStart { command } => Some(command.as_deref()),
+            Marker::CommandStart { command, .. } => Some(command.as_deref()),
             _ => None,
         })
         .collect();
@@ -120,6 +120,9 @@ fn prompt_and_marks(real: &Path, modern: bool) {
     let count = |wanted: &Marker| markers.iter().filter(|marker| *marker == wanted).count();
     assert!(count(&Marker::PromptStart) >= 3, "{real:?}: {markers:?}");
     assert!(count(&Marker::InputStart) >= 3, "{real:?}: {markers:?}");
+    let key = support::mark_key(&paths, id);
+    assert_eq!(terminal.command_keys(), vec![Some(key); 3], "{real:?}");
+    terminal.assert_mark_key_hidden();
 
     terminal.type_line(
         "echo plugin=${PERILUNE_BASH_PLUGIN:-unset} login=${PERILUNE_BASH_LOGIN:-unset}",

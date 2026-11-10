@@ -22,7 +22,7 @@ use std::process::ExitCode;
 use anyhow::{Context, Result};
 use clap::Parser;
 use perilune_config::Paths;
-use perilune_proto::{SessionId, SessionName, WinSize};
+use perilune_proto::{MarkKey, SessionId, SessionName, WinSize};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -73,6 +73,9 @@ pub struct HostConfig {
     pub detached_timeout: Option<std::time::Duration>,
     pub agents: perilune_config::AgentsConfig,
     pub ephemeral: bool,
+    /// What the shell plugin adds to the commands it reports; none if the OS had no
+    /// randomness to give, and then no command is trusted.
+    pub mark_key: Option<MarkKey>,
 }
 
 fn main() -> ExitCode {
@@ -117,6 +120,9 @@ fn start(args: Args) -> Result<()> {
         agents: perilune_config::Config::load(&paths)
             .unwrap_or_default()
             .agents,
+        mark_key: MarkKey::random()
+            .inspect_err(|err| eprintln!("perilune-host: no mark key for this session: {err}"))
+            .ok(),
         paths,
     };
     tokio::runtime::Builder::new_current_thread()

@@ -7,12 +7,14 @@
 mod agent;
 mod frame;
 mod id;
+mod mark_key;
 
 pub use agent::{AgentRun, AgentState, AgentStatus};
 pub use frame::{FrameError, MAX_FRAME_LEN, decode, encode, read_frame, write_frame};
 #[cfg(feature = "tokio")]
 pub use frame::{read_frame_async, write_frame_async};
 pub use id::{InvalidName, InvalidSessionId, SessionId, SessionName};
+pub use mark_key::{InvalidMarkKey, MarkKey};
 
 use serde::{Deserialize, Serialize};
 
@@ -99,6 +101,10 @@ pub enum ClientMessage {
         group: Option<i32>,
         bytes: Vec<u8>,
     },
+    /// The key the session's shell plugin marks its commands with. Answered with
+    /// `MarkKey`; hosts older than this end the connection, so ask on a connection of
+    /// its own.
+    QueryMarkKey,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -126,6 +132,8 @@ pub enum HostMessage {
     },
     /// What a `Type` asked for was typed.
     Typed,
+    /// The session's mark key, if it has one.
+    MarkKey(Option<MarkKey>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -202,6 +210,19 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn the_mark_key_query_and_answer_round_trip() {
+        let key = MarkKey::random().unwrap();
+        let mut wire = Vec::new();
+        write_frame(&mut wire, &ClientMessage::QueryMarkKey).unwrap();
+        write_frame(&mut wire, &HostMessage::MarkKey(Some(key.clone()))).unwrap();
+        let mut reader = wire.as_slice();
+        let query: ClientMessage = read_frame(&mut reader).unwrap().unwrap();
+        assert_eq!(query, ClientMessage::QueryMarkKey);
+        let answer: HostMessage = read_frame(&mut reader).unwrap().unwrap();
+        assert_eq!(answer, HostMessage::MarkKey(Some(key)));
     }
 
     #[test]
