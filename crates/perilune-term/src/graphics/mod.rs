@@ -22,6 +22,7 @@ use alacritty_terminal::term::TermMode;
 use alacritty_terminal::term::cell::Cell;
 
 pub use extract::{Extractor, Piece};
+pub use sixel::DEVICE_ATTRIBUTES;
 
 /// Pixel memory a screen keeps for images before dropping the oldest.
 const MAX_STORED_BYTES: usize = 192 * 1024 * 1024;

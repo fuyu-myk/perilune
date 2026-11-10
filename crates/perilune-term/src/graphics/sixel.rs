@@ -8,6 +8,10 @@
 
 use super::{After, Graphics, Outcome, Placement, Room, Size, decode};
 
+/// The reply to primary device attributes: a VT220-class terminal with Sixel (4) and
+/// ANSI colour (22).
+pub const DEVICE_ATTRIBUTES: &str = "\x1b[?62;4;22c";
+
 /// Colour registers an image has, as many as xterm's maximum.
 const REGISTERS: usize = 1024;
 const MAX_SIDE: usize = decode::MAX_SIDE as usize;
@@ -351,6 +355,35 @@ impl Graphics {
             }),
         }
     }
+
+    /// The reply to XTSMGRAPHICS (`CSI ? item ; action ; value S`), as xterm gives it:
+    /// the number of colour registers, or the largest image in pixels. Neither can be
+    /// changed.
+    pub fn graphics_attributes(&self, item: u16, action: u16, room: Room) -> String {
+        let side = decode::MAX_SIDE;
+        let screen = self.known_cell_size().map(|(width, height)| {
+            let pixels = |cells: usize, cell: u32| {
+                u32::try_from(cells).map_or(side, |cells| cells.saturating_mul(cell).min(side))
+            };
+            (pixels(room.columns, width), pixels(room.lines, height))
+        });
+        let result = match (item, action) {
+            (1, 1 | 2 | 4) => Ok(format!("{REGISTERS}")),
+            (1, 3) => Err(3),
+            (1, _) => Err(2),
+            (2, 1) => screen
+                .map(|(width, height)| format!("{width};{height}"))
+                .ok_or(3),
+            (2, 4) => Ok(format!("{side};{side}")),
+            (2, 2 | 3) => Err(3),
+            (2, _) => Err(2),
+            _ => Err(1),
+        };
+        match result {
+            Ok(value) => format!("\x1b[?{item};0;{value}S"),
+            Err(status) => format!("\x1b[?{item};{status}S"),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -536,6 +569,27 @@ mod tests {
         let mut graphics = Graphics::default();
         assert_eq!(graphics.sixel(b"q\"1;1;30;40", ROOM), Outcome::default());
         assert!(graphics.store.is_empty());
+    }
+
+    #[test]
+    fn graphics_attributes_are_reported_as_xterm_does() {
+        let mut graphics = Graphics::default();
+        let reply =
+            |graphics: &Graphics, item, action| graphics.graphics_attributes(item, action, ROOM);
+        assert_eq!(reply(&graphics, 1, 1), "\x1b[?1;0;1024S");
+        assert_eq!(reply(&graphics, 1, 4), "\x1b[?1;0;1024S");
+        assert_eq!(reply(&graphics, 1, 3), "\x1b[?1;3S");
+        assert_eq!(
+            reply(&graphics, 2, 1),
+            "\x1b[?2;3S",
+            "the cell size is not known yet"
+        );
+        graphics.set_cell_size(10, 20);
+        assert_eq!(reply(&graphics, 2, 1), "\x1b[?2;0;800;480S");
+        assert_eq!(reply(&graphics, 2, 4), "\x1b[?2;0;8192;8192S");
+        assert_eq!(reply(&graphics, 2, 3), "\x1b[?2;3S");
+        assert_eq!(reply(&graphics, 2, 9), "\x1b[?2;2S");
+        assert_eq!(reply(&graphics, 3, 1), "\x1b[?3;1S");
     }
 
     #[test]

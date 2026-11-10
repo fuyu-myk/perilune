@@ -173,12 +173,27 @@ impl<L: EventListener + Clone> Screen<L> {
                         self.listener.send_event(Event::PtyWrite(reply));
                     }
                 }
+                graphics::Piece::DeviceAttributes => {
+                    let reply = graphics::DEVICE_ATTRIBUTES.to_owned();
+                    self.reply_in_order(reply, feeds.as_deref_mut());
+                }
+                graphics::Piece::GraphicsAttributes { item, action } => {
+                    let reply = self.graphics.graphics_attributes(item, action, self.room());
+                    self.reply_in_order(reply, feeds.as_deref_mut());
+                }
                 graphics::Piece::ScrollRegion { top, bottom } => {
                     self.track_scroll_region(top, bottom);
                 }
                 graphics::Piece::Reset => self.scroll_region = None,
             }
         }
+    }
+
+    /// Answers the program after any synchronized update is applied, so replies to the
+    /// queries it holds go first.
+    fn reply_in_order(&mut self, reply: String, feeds: Option<&mut (dyn LineFeeds<L> + '_)>) {
+        self.stop_sync(feeds);
+        self.listener.send_event(Event::PtyWrite(reply));
     }
 
     /// Follows the region the parser just set, ignoring one it would ignore too.

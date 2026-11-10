@@ -106,3 +106,46 @@ fn sixel_display_mode_is_not_supported_and_changes_nothing() {
     screen.feed(b"\x1b[?80$p", |_, _, _| {});
     assert_eq!(*listener.0.lock().unwrap(), ["\x1b[?80;0$y"]);
 }
+
+fn replies(chunks: &[&[u8]]) -> Vec<String> {
+    let listener = VoidListener::default();
+    let mut screen = Screen::new(TermSize::new(20, 6), Config::default(), listener.clone());
+    screen.set_cell_size(10, 20);
+    for chunk in chunks {
+        screen.feed(chunk, |_, _, _| {});
+    }
+    std::mem::take(&mut *listener.0.lock().unwrap())
+}
+
+#[test]
+fn device_attributes_report_sixel_once_and_well_formed() {
+    let reply = "\x1b[?62;4;22c";
+    assert_eq!(replies(&[b"\x1b[c"]), [reply]);
+    assert_eq!(replies(&[b"\x1b[0c\x1bZ"]), [reply, reply]);
+    assert_eq!(
+        replies(&[b"\x1b", b"[", b"c"]),
+        [reply],
+        "split across reads"
+    );
+    assert_eq!(
+        replies(&[b"\x1b[>c"]).len(),
+        1,
+        "secondary attributes as before"
+    );
+}
+
+#[test]
+fn device_attributes_wait_for_replies_held_in_a_synchronized_update() {
+    assert_eq!(
+        replies(&[b"\x1b[?2026h\x1b[2;3H\x1b[6n\x1b[c"]),
+        ["\x1b[2;3R", "\x1b[?62;4;22c"]
+    );
+}
+
+#[test]
+fn graphics_attributes_are_answered_from_the_screen_size() {
+    assert_eq!(
+        replies(&[b"\x1b[?1;1;0S\x1b[?2;1;0S"]),
+        ["\x1b[?1;0;1024S", "\x1b[?2;0;200;120S"]
+    );
+}

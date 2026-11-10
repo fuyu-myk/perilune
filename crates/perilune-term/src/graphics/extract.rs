@@ -12,6 +12,8 @@ const ITERM_FILE: &[u8] = b"\x1b]1337;File=";
 /// A device control string, which is a Sixel image when its parameters end in `q`.
 const DCS: &[u8] = b"\x1bP";
 const RESET: &[u8] = b"\x1bc";
+/// DECID, an old way to ask for the device attributes.
+const IDENTIFY: &[u8] = b"\x1bZ";
 /// Longer control sequences and Sixel introducers are left to the parser.
 const MAX_INTRODUCER: usize = 24;
 /// One escape may carry a whole image; longer ones are dropped.
@@ -29,6 +31,13 @@ pub enum Piece {
     /// `CSI 16 t`, which asks for the cell size in pixels that image programs use to size
     /// their output.
     CellSizeQuery,
+    /// `CSI c`, `CSI 0 c` or `ESC Z`, which ask what the terminal is.
+    DeviceAttributes,
+    /// XTSMGRAPHICS, `CSI ? item ; action ; value S`, which asks about images.
+    GraphicsAttributes {
+        item: u16,
+        action: u16,
+    },
     /// Follows the text holding `CSI top ; bottom r`, read as the parser reads it: a
     /// missing or zero top is 1, and a missing or zero bottom is the last line.
     ScrollRegion {
@@ -64,6 +73,7 @@ fn recognize(rest: &[u8]) -> Found {
         // These stay in the text, so the parser keeps them in order, even inside a
         // synchronized update; the piece after them only reports them.
         Some(b'c') => Found::Kept(Piece::Reset, RESET.len()),
+        Some(b'Z') => Found::Lifted(Piece::DeviceAttributes, IDENTIFY.len()),
         Some(_) => Found::Other,
     }
 }
@@ -92,10 +102,11 @@ fn sixel(rest: &[u8]) -> Found {
     }
 }
 
-/// Matches `ESC [`, then digits, `;` and `:` up to the final byte.
+/// Matches `ESC [`, an optional `?`, then digits, `;` and `:` up to the final byte.
 fn control_sequence(rest: &[u8]) -> Found {
     let window = &rest[..rest.len().min(MAX_INTRODUCER)];
-    let start = 2;
+    let private = window.get(2) == Some(&b'?');
+    let start = 2 + usize::from(private);
     let Some(offset) = window[start..]
         .iter()
         .position(|byte| !matches!(byte, b'0'..=b'9' | b';' | b':'))
@@ -109,12 +120,24 @@ fn control_sequence(rest: &[u8]) -> Found {
     let end = start + offset;
     let params = &rest[start..end];
     let len = end + 1;
-    match rest[end] {
-        b'r' => {
+    match (private, rest[end]) {
+        (false, b'r') => {
             let (top, bottom) = region_params(params);
             Found::Kept(Piece::ScrollRegion { top, bottom }, len)
         }
-        b't' if params == b"16" => Found::Lifted(Piece::CellSizeQuery, len),
+        (false, b't') if params == b"16" => Found::Lifted(Piece::CellSizeQuery, len),
+        (false, b'c') if params.is_empty() || params == b"0" => {
+            Found::Lifted(Piece::DeviceAttributes, len)
+        }
+        (true, b'S') => {
+            let mut values = params.split(|byte| *byte == b';').map(first_value);
+            match (values.next(), values.next()) {
+                (Some(item), Some(action)) => {
+                    Found::Lifted(Piece::GraphicsAttributes { item, action }, len)
+                }
+                _ => Found::Other,
+            }
+        }
         _ => Found::Other,
     }
 }
@@ -386,6 +409,10 @@ mod tests {
                     Piece::Iterm(body) => format!("iterm:{}", String::from_utf8_lossy(&body)),
                     Piece::Sixel(body) => format!("sixel:{}", String::from_utf8_lossy(&body)),
                     Piece::CellSizeQuery => "cell-size?".to_owned(),
+                    Piece::DeviceAttributes => "attributes?".to_owned(),
+                    Piece::GraphicsAttributes { item, action } => {
+                        format!("graphics:{item}:{action}")
+                    }
                     Piece::ScrollRegion { top, bottom } => format!("region:{top}:{bottom:?}"),
                     Piece::Reset => "reset".to_owned(),
                 });
@@ -470,15 +497,48 @@ mod tests {
 
     #[test]
     fn sequences_split_at_any_byte_come_out_the_same() {
-        let input: &[u8] = b"a\x1b[31mb\x1bP0;1;0q#1;2;100;0;0!3~-@\x1b\\c\x1b_Gi=1;AA\x1b\\d";
+        let input: &[u8] =
+            b"a\x1b[31mb\x1bP0;1;0q#1;2;100;0;0!3~-@\x1b\\c\x1b_Gi=1;AA\x1b\\d\x1b[c\x1b[?2;1;0Se";
         let whole = joined(run(&[input]));
-        assert_eq!(whole.len(), 5, "{whole:?}");
+        assert_eq!(whole.len(), 8, "{whole:?}");
         for at in 0..=input.len() {
             let (first, second) = input.split_at(at);
             assert_eq!(joined(run(&[first, second])), whole, "split at {at}");
         }
         let bytes: Vec<&[u8]> = input.chunks(1).collect();
         assert_eq!(joined(run(&bytes)), whole, "a byte at a time");
+    }
+
+    #[test]
+    fn device_attribute_queries_are_lifted_out() {
+        assert_eq!(
+            run(&[b"a\x1b[cb\x1b[0c\x1bZ"]),
+            [
+                "text:a",
+                "attributes?",
+                "text:b",
+                "attributes?",
+                "attributes?"
+            ]
+        );
+        let others = b"\x1b[>c\x1b[1c\x1b[?c\x1b[>0c";
+        assert_eq!(
+            run(&[others]),
+            [format!("text:{}", String::from_utf8_lossy(others))]
+        );
+    }
+
+    #[test]
+    fn graphics_attribute_queries_need_an_item_and_an_action() {
+        assert_eq!(
+            run(&[b"\x1b[?1;1S\x1b[?2;1;0S\x1b[?2;4S"]),
+            ["graphics:1:1", "graphics:2:1", "graphics:2:4"]
+        );
+        let others = b"\x1b[?1S\x1b[1;1S\x1b[?1;1h";
+        assert_eq!(
+            run(&[others]),
+            [format!("text:{}", String::from_utf8_lossy(others))]
+        );
     }
 
     #[test]

@@ -174,7 +174,7 @@ fn the_host_answers_terminal_queries_while_detached() {
     let id = sandbox.spawn(&["/bin/bash", "-c", script]);
     std::thread::sleep(Duration::from_millis(300));
     let (sender, messages) = sandbox.attach(id);
-    read_until(&messages, "reply=[?6");
+    read_until(&messages, "reply=[?62;4;22");
     sender.input(b"\x03").unwrap();
 }
 
