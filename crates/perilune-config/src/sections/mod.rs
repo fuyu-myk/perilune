@@ -9,11 +9,13 @@ use crate::units::Millis;
 mod fetch;
 mod prompt;
 mod quick;
+mod remote;
 mod triggers;
 
 pub use fetch::*;
 pub use prompt::*;
 pub use quick::*;
+pub use remote::*;
 pub use triggers::*;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]

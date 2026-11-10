@@ -58,6 +58,7 @@ pub struct Config {
     pub quick_terminal: QuickTerminalConfig,
     /// Regexes matched against program output, written as `[[triggers]]` tables.
     pub triggers: Vec<TriggerConfig>,
+    pub remote: RemoteConfig,
 }
 
 impl Config {
@@ -133,6 +134,9 @@ impl Config {
             return problem(message);
         }
         if let Err(message) = check_triggers(&self.triggers) {
+            return problem(message);
+        }
+        if let Err(message) = self.remote.check() {
             return problem(message);
         }
         Ok(())
