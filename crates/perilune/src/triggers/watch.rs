@@ -11,7 +11,7 @@ use std::cell::Cell;
 use std::collections::VecDeque;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use perilune_term::alacritty_terminal::Term;
 use perilune_term::alacritty_terminal::grid::Dimensions;
@@ -19,7 +19,7 @@ use perilune_term::alacritty_terminal::term::TermMode;
 use perilune_term::{LineFeeds, Marker};
 
 use super::line::{self, MAX_LINE_CHARS};
-use super::{Allowance, Hit, Rules};
+use super::{Hit, Rules};
 
 /// Cells a chunk may read per byte it brings. A line costs a cell per character and one
 /// for its row, and printing it takes a byte per character and its line feed, so only
@@ -27,10 +27,48 @@ use super::{Allowance, Hit, Rules};
 const BUDGET_PER_BYTE: usize = 4;
 /// What unspent budget builds up to, for a synchronized update that lands all at once.
 const MAX_BUDGET: usize = 1 << 20;
-/// The time a chunk may spend matching. Drawing waits while output is read in, and a
-/// 64 KiB chunk takes about half a millisecond to parse, so this leaves a 60 Hz frame
-/// free even when chunks arrive back to back, with room for dozens of plain triggers.
-const WATCH_TIME: Duration = Duration::from_millis(2);
+/// The time a chunk may spend matching, apart from reading output in: half a 60 Hz
+/// frame, since drawing waits while a chunk is read. Ordinary output fits, even 64 KiB of
+/// CJK text under four Unicode word-boundary triggers, which takes about 4 ms.
+const WATCH_TIME: Duration = Duration::from_millis(8);
+/// The time spent matching, apart from reading output in. Every line is timed: charging
+/// some at the rate others took let one slow sample, a regex warming up or the thread
+/// being descheduled, skip ordinary output. The clock costs about 20 ns a line.
+#[derive(Debug, Clone, Copy)]
+struct MatchClock {
+    limit: Duration,
+    used: Duration,
+    spent: bool,
+}
+
+impl Default for MatchClock {
+    fn default() -> Self {
+        Self::new(WATCH_TIME)
+    }
+}
+
+impl MatchClock {
+    fn new(limit: Duration) -> Self {
+        Self {
+            limit,
+            used: Duration::ZERO,
+            spent: false,
+        }
+    }
+
+    fn left(&self) -> bool {
+        !self.spent
+    }
+
+    /// Runs `matching` and counts its time.
+    fn time<R>(&mut self, matching: impl FnOnce() -> R) -> R {
+        let started = Instant::now();
+        let result = matching();
+        self.used = self.used.saturating_add(started.elapsed());
+        self.spent = self.used >= self.limit;
+        result
+    }
+}
 
 /// Where the lines being finished come from: a program, or the shell drawing its prompt
 /// and echoing the command line.
@@ -75,7 +113,7 @@ pub struct WatchState {
     /// The pieces of the line being read, kept to reuse their memory.
     pieces: Vec<String>,
     /// The time this chunk has left to match.
-    allowance: Option<Allowance>,
+    clock: MatchClock,
     /// The time each chunk may take, when not [`WATCH_TIME`].
     limit: Option<Duration>,
     /// The version of the rules last watched for.
@@ -98,11 +136,11 @@ impl WatchState {
             .saturating_mul(BUDGET_PER_BYTE)
             .saturating_add(MAX_LINE_CHARS);
         self.budget = self.budget.saturating_add(earned).min(MAX_BUDGET);
-        self.allowance = Some(Allowance::new(self.limit.unwrap_or(WATCH_TIME)));
+        self.clock = MatchClock::new(self.limit.unwrap_or(WATCH_TIME));
     }
 
     fn out_of_time(&self) -> bool {
-        self.allowance.is_some_and(|allowance| !allowance.left())
+        !self.clock.left()
     }
 
     /// The row the cursor is on, as a place in `rows`, after a resize clears them.
@@ -202,18 +240,16 @@ impl<L> LineFeeds<L> for Watch<'_> {
             return;
         }
         let used = self.state.finished(term);
+        let rules = self.rules;
         let state = &mut *self.state;
         for piece in &state.pieces[..used] {
-            if state.allowance.is_some_and(|allowance| !allowance.left()) {
+            if !state.clock.left() {
                 break;
             }
-            for rule in self.rules.reporting(piece) {
+            for rule in state.clock.time(|| rules.reporting(piece)) {
                 if !state.hits.iter().any(|hit| hit.trigger == rule.index) {
                     state.hits.push(Hit::of(rule, piece));
                 }
-            }
-            if let Some(allowance) = state.allowance.as_mut() {
-                allowance.spend(piece.len(), self.rules.reporting_rules());
             }
         }
     }
@@ -451,6 +487,21 @@ mod tests {
             let bytes: String = lines.collect();
             assert_eq!(watched.feed(bytes.as_bytes()), ["FAIL x"], "chunk {chunk}");
         }
+    }
+
+    #[test]
+    fn only_time_spent_matching_counts() {
+        let pause = |ms| std::thread::sleep(Duration::from_millis(ms));
+        let mut clock = MatchClock::new(Duration::from_millis(5));
+        clock.time(|| ());
+        pause(10);
+        clock.time(|| ());
+        assert!(
+            clock.left(),
+            "reading output between matches is not matching"
+        );
+        clock.time(|| pause(10));
+        assert!(!clock.left());
     }
 
     #[test]

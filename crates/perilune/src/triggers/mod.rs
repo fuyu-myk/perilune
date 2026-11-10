@@ -139,11 +139,6 @@ impl Rules {
         self.painting.members.len()
     }
 
-    /// How many rules notify or mark the tab.
-    pub fn reporting_rules(&self) -> usize {
-        self.reporting.members.len()
-    }
-
     /// Rules that colour text and match `text`, in the order they are listed.
     pub fn painting(&self, text: &str) -> Vec<&Rule> {
         self.painting.matching(&self.rules, text)
