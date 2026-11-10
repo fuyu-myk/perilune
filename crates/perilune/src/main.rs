@@ -36,6 +36,7 @@ mod palette;
 mod pane;
 mod quick;
 mod remote_tab;
+mod remote_view;
 mod search;
 mod secure;
 mod settings;

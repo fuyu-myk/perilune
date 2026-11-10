@@ -212,6 +212,7 @@ impl App {
                 sender,
                 info,
                 arrival,
+                link,
             } => {
                 let Some(state) = self.panes.get_mut(&pane) else {
                     if self
@@ -233,6 +234,12 @@ impl App {
                 state.info = Some(*info);
                 state.sender = Some(sender);
                 state.state = PaneState::Running;
+                state.link = link;
+                // What was typed while a remote pane reconnected goes now it is back.
+                let held = state.take_held();
+                if !held.is_empty() {
+                    state.send(&held);
+                }
                 self.save_layout();
                 if let Some(arrival) = arrival {
                     self.remote_arrived(pane, arrival);
@@ -242,6 +249,7 @@ impl App {
                 self.abandoned.remove(&pane);
                 if let Some(pane) = self.panes.get_mut(&pane) {
                     pane.state = PaneState::Failed(error.clone());
+                    pane.take_held();
                 }
                 self.notice = Some(format!("Could not start a session: {error}").into());
             }
@@ -284,20 +292,39 @@ impl App {
                 self.maybe_notify(pane, &record);
             }
             AppEvent::LastOutput { pane, text } => return self.remote_last_output(pane, text),
-            AppEvent::Exited { pane, .. } => return self.close_pane(pane, Closing::Detach),
-            AppEvent::AttachedElsewhere(pane) => {
-                if let Some(pane) = self.panes.get_mut(&pane) {
+            // News from a link since replaced is stale, and must not end the new one.
+            AppEvent::Exited { pane, link, .. } => {
+                if self.panes.get(&pane).is_some_and(|pane| pane.link == link) {
+                    return self.close_pane(pane, Closing::Detach);
+                }
+            }
+            AppEvent::AttachedElsewhere { pane, link } => {
+                if let Some(pane) = self.panes.get_mut(&pane)
+                    && pane.link == link
+                {
                     pane.sender = None;
                     pane.state = PaneState::Elsewhere;
                 }
             }
+            AppEvent::Reconnecting {
+                pane,
+                attempt,
+                next,
+                reason,
+            } => self.remote_reconnecting(pane, attempt, next, reason),
+            AppEvent::Info { pane, info } => self.remote_info(pane, &info),
             AppEvent::Disconnected { pane, reason } => {
                 self.remote.forget(pane);
                 if let Some(pane) = self.panes.get_mut(&pane)
-                    && pane.state == PaneState::Running
+                    && matches!(
+                        pane.state,
+                        PaneState::Running | PaneState::Reconnecting { .. }
+                    )
                 {
                     pane.sender = None;
                     pane.state = PaneState::Lost(reason);
+                    // Retrying has stopped, so what was held is not sent.
+                    pane.take_held();
                 }
             }
             AppEvent::ConfigChanged(Ok(config)) => {
@@ -551,8 +578,13 @@ impl App {
                     .ok()?
                     .foreground
             }
-            // Asking a remote host would wait on the network, so the screen answers.
-            None if pane.is_remote() => (pane.is_running() || pane.in_tui()).then(|| pane.label()),
+            // Asking a remote host would wait on the network, so what its heartbeat last
+            // heard answers, and else the screen.
+            None if pane.is_remote() => pane
+                .info
+                .as_ref()
+                .and_then(|info| info.foreground.clone())
+                .or_else(|| (pane.is_running() || pane.in_tui()).then(|| pane.label())),
             None => None,
         }
     }

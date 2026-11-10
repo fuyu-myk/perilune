@@ -20,6 +20,20 @@ pub enum AppEvent {
         info: Box<SessionInfo>,
         /// For a remote pane, what its host's proxy said about the machine.
         arrival: Option<crate::pane::Arrival>,
+        /// Which of the pane's links this is; news from an earlier one is stale.
+        link: u64,
+    },
+    /// A remote pane's link dropped, and it tries again at `next`.
+    Reconnecting {
+        pane: PaneId,
+        attempt: u32,
+        next: std::time::Instant,
+        reason: String,
+    },
+    /// What the session runs, as a remote pane's heartbeat asked.
+    Info {
+        pane: PaneId,
+        info: Box<SessionInfo>,
     },
     Failed {
         pane: PaneId,
@@ -53,8 +67,12 @@ pub enum AppEvent {
     Exited {
         pane: PaneId,
         status: ExitStatus,
+        link: u64,
     },
-    AttachedElsewhere(PaneId),
+    AttachedElsewhere {
+        pane: PaneId,
+        link: u64,
+    },
     Disconnected {
         pane: PaneId,
         /// Why the connection dropped, when that is known.
@@ -104,8 +122,12 @@ impl fmt::Debug for AppEvent {
             Self::Bell(pane) => write!(f, "Bell({pane})"),
             Self::CommandFinished { pane, .. } => write!(f, "CommandFinished({pane})"),
             Self::LastOutput { pane, .. } => write!(f, "LastOutput({pane})"),
-            Self::Exited { pane, status } => write!(f, "Exited({pane}, {status:?})"),
-            Self::AttachedElsewhere(pane) => write!(f, "AttachedElsewhere({pane})"),
+            Self::Exited { pane, status, .. } => write!(f, "Exited({pane}, {status:?})"),
+            Self::AttachedElsewhere { pane, .. } => write!(f, "AttachedElsewhere({pane})"),
+            Self::Reconnecting { pane, attempt, .. } => {
+                write!(f, "Reconnecting({pane}, {attempt})")
+            }
+            Self::Info { pane, .. } => write!(f, "Info({pane})"),
             Self::Disconnected { pane, .. } => write!(f, "Disconnected({pane})"),
             Self::OpenSession { pane, session } => write!(f, "OpenSession({pane}, {session})"),
             Self::OpenLayout { pane, tabs } => write!(f, "OpenLayout({pane}, {})", tabs.len()),

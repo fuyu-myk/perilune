@@ -8,11 +8,12 @@ use iced::{Task, window};
 use perilune_client::SshSettings;
 use perilune_config::{Config, Palette, Rgb};
 use perilune_proto::{
-    ClientMessage, HostAlias, ProxyRequest, RemoteSpawn, SessionId, SpawnColors, WinSize,
+    ClientMessage, HostAlias, ProxyRequest, RemoteSpawn, SessionId, SessionInfo, SpawnColors,
+    WinSize,
 };
 
 use crate::app::{App, Message};
-use crate::pane::{Arrival, Origin, Pane, PaneId, RemoteOrigin};
+use crate::pane::{Arrival, Origin, Pane, PaneId, PaneState, RemoteOrigin};
 use crate::workspace::{WindowState, input_targets};
 
 /// Pastes into a pane on another machine are at most this long. A longer one could fill the
@@ -50,6 +51,36 @@ impl RemoteState {
 }
 
 impl App {
+    /// A remote pane's link dropped, and it tries again at `next`, holding what is typed.
+    pub fn remote_reconnecting(
+        &mut self,
+        pane: PaneId,
+        attempt: u32,
+        next: Instant,
+        reason: String,
+    ) {
+        if let Some(pane) = self.panes.get_mut(&pane) {
+            pane.sender = None;
+            pane.state = PaneState::Reconnecting {
+                attempt,
+                next,
+                reason,
+            };
+        }
+    }
+
+    /// What a remote session runs, which ending it asks about without waiting on the link.
+    pub fn remote_info(&mut self, pane: PaneId, info: &SessionInfo) {
+        if let Some(shown) = self
+            .panes
+            .get_mut(&pane)
+            .and_then(|pane| pane.info.as_mut())
+            .filter(|shown| shown.id == info.id)
+        {
+            shown.foreground.clone_from(&info.foreground);
+        }
+    }
+
     /// A remote pane connected. A host whose sessions end at logout says so once a run.
     pub fn remote_arrived(&mut self, pane: PaneId, arrival: Arrival) {
         let Some(machine) = self

@@ -1,6 +1,7 @@
 //! A pane is a client of one session host plus a local copy of its screen.
 
 mod reader;
+mod reconnect;
 mod remote;
 
 use std::cell::Cell;
@@ -24,6 +25,7 @@ use crate::marks::PromptMarks;
 use crate::triggers::highlight::{HighlightCache, Highlights};
 use crate::triggers::{Hit, SharedRules};
 use reader::Reader;
+use reconnect::{Held, Nudge};
 pub use remote::{Arrival, Machine, RemoteOrigin};
 
 pub type PaneId = u64;
@@ -74,6 +76,12 @@ pub enum PaneState {
     Elsewhere,
     /// The connection dropped, with why, when that is known.
     Lost(Option<String>),
+    /// A remote pane's link dropped, and it tries again at `next`.
+    Reconnecting {
+        attempt: u32,
+        next: std::time::Instant,
+        reason: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -121,6 +129,11 @@ pub struct Pane {
     pub marked: bool,
     /// When each trigger last notified about this pane.
     pub notified: crate::triggers::alert::Notified,
+    /// Which of its links the pane shows, so news from a replaced one is ignored.
+    pub link: u64,
+    /// What is typed while a remote pane reconnects.
+    held: Mutex<Held>,
+    nudge: Arc<Nudge>,
 }
 
 pub struct StartOptions<'a> {
@@ -168,10 +181,12 @@ impl Pane {
         let running = Arc::new(AtomicBool::new(false));
         let tui = Arc::new(AtomicBool::new(false));
         let hits = Arc::new(Mutex::new(Vec::new()));
+        let nudge = Arc::new(Nudge::default());
         let reader = Reader {
             running: Arc::clone(&running),
             tui: Arc::clone(&tui),
             remote: machine.is_some(),
+            nudge: Arc::clone(&nudge),
             id,
             screen: Arc::clone(&screen),
             marks: Arc::clone(&marks),
@@ -217,6 +232,9 @@ impl Pane {
             hits,
             marked: false,
             notified: crate::triggers::alert::Notified::default(),
+            link: 0,
+            held: Mutex::default(),
+            nudge,
         }
     }
 
@@ -286,12 +304,40 @@ impl Pane {
         self.running.load(Ordering::Acquire)
     }
 
+    /// Sends what is typed, or holds it while a remote pane reconnects.
     pub fn send(&self, bytes: &[u8]) {
-        if let Some(sender) = &self.sender
-            && sender.input(bytes).is_err()
-        {
-            eprintln!("perilune: could not write to session");
+        match &self.sender {
+            Some(sender) => {
+                if sender.input(bytes).is_err() {
+                    eprintln!("perilune: could not write to session");
+                }
+            }
+            None if matches!(self.state, PaneState::Reconnecting { .. }) => {
+                self.held().hold(bytes);
+            }
+            None => {}
         }
+    }
+
+    fn held(&self) -> MutexGuard<'_, Held> {
+        self.held
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// What was typed while reconnecting, to send now the pane is back.
+    pub fn take_held(&self) -> Vec<u8> {
+        self.held().take()
+    }
+
+    /// Whether typing was dropped while reconnecting, as more came than is held.
+    pub fn dropped_typing(&self) -> bool {
+        self.held().dropped()
+    }
+
+    /// Tries a reconnecting pane again now.
+    pub fn retry_now(&self) {
+        self.nudge.nudge();
     }
 
     pub fn resize(&mut self, size: WinSize) {

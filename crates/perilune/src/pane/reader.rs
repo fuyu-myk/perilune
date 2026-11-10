@@ -16,6 +16,7 @@ use perilune_term::alacritty_terminal::term::TermMode;
 use perilune_term::alacritty_terminal::vte::ansi::Rgb;
 use perilune_term::{Marker, sanitize_title};
 
+use super::reconnect::{Nudge, Way};
 use super::{Arrival, Origin, PaneId, PaneListener, PaneScreen};
 use crate::colors::RenderPalette;
 use crate::events::{self, AppEvent};
@@ -42,6 +43,8 @@ pub(super) struct Reader {
     /// Whether the lines being finished are output, from the shell's markers.
     pub(super) source: Cell<Source>,
     pub(super) hits: Arc<Mutex<Vec<Hit>>>,
+    /// Retry Now on a remote pane waiting to reconnect.
+    pub(super) nudge: Arc<Nudge>,
     /// The session is on another machine, so the sessions its output names are too.
     pub(super) remote: bool,
 }
@@ -75,9 +78,14 @@ enum Ending {
 impl Reader {
     pub(super) fn run(self, paths: &Paths, origin: Origin, replay_scrollback: bool) {
         let mut watched = WatchState::default();
-        let mut attached = match self.connect(paths, origin, replay_scrollback) {
-            Ok(attached) => attached,
-            Err(err) => {
+        let mut way = Way::of(&origin);
+        let mut attached = match (self.connect(paths, origin, replay_scrollback), &mut way) {
+            (Ok(attached), _) => attached,
+            (Err(err), Some(way)) => match self.first_failure(way, err) {
+                Some(attached) => attached,
+                None => return,
+            },
+            (Err(err), None) => {
                 events::send(AppEvent::Failed {
                     pane: self.id,
                     error: err.to_string(),
@@ -85,8 +93,18 @@ impl Reader {
                 return;
             }
         };
+        // Each link the pane gets, so the app can tell a replaced one's news from the new.
+        let mut link = 0;
         loop {
+            link += 1;
             let reattach = attached.reattach;
+            if let Some(way) = &mut way {
+                way.shown(attached.info.id);
+                let wakes = perilune_client::wake::global();
+                attached
+                    .sender
+                    .watch(perilune_client::Timings::default(), wakes);
+            }
             let since = Instant::now();
             self.screen
                 .lock()
@@ -97,12 +115,26 @@ impl Reader {
                 sender: attached.sender.clone(),
                 info: Box::new(attached.info),
                 arrival: attached.arrival,
+                link,
             });
             let Ending::Dropped(reason) =
-                self.pump(&attached.sender, attached.receiver, &mut watched)
+                self.pump(&attached.sender, attached.receiver, &mut watched, link)
             else {
                 return;
             };
+            if self.released.load(Ordering::Acquire) {
+                return;
+            }
+            if let Some(way) = &mut way {
+                let reason = reason.unwrap_or_else(|| "the link dropped".to_owned());
+                match self.reconnect(way, reason) {
+                    Some(next) => {
+                        attached = next;
+                        continue;
+                    }
+                    None => return,
+                }
+            }
             let worth_retrying =
                 !self.released.load(Ordering::Acquire) && since.elapsed() >= STABLE_CONNECTION;
             match reattach
@@ -157,6 +189,7 @@ impl Reader {
         sender: &SessionSender,
         mut receiver: SessionReceiver,
         watched: &mut WatchState,
+        link: u64,
     ) -> Ending {
         loop {
             match receiver.recv() {
@@ -179,15 +212,26 @@ impl Reader {
                         text,
                     });
                 }
+                // What a remote pane's heartbeat asked, which also tells what runs there.
+                Ok(Some(HostMessage::Info(info))) => {
+                    events::send(AppEvent::Info {
+                        pane: self.id,
+                        info: Box::new(info),
+                    });
+                }
                 Ok(Some(HostMessage::Exited(status))) => {
                     events::send(AppEvent::Exited {
                         pane: self.id,
                         status,
+                        link,
                     });
                     return Ending::Closed;
                 }
                 Ok(Some(HostMessage::AttachedElsewhere)) => {
-                    events::send(AppEvent::AttachedElsewhere(self.id));
+                    events::send(AppEvent::AttachedElsewhere {
+                        pane: self.id,
+                        link,
+                    });
                     return Ending::Closed;
                 }
                 Ok(Some(_)) => {}

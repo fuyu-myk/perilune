@@ -60,6 +60,7 @@ pub enum Message {
     TabPointer(window::Id, crate::tab_drag::TabPointer),
     Tabs(window::Id, crate::tab_edit::TabMessage),
     LastOutput(window::Id, Result<Option<String>, String>),
+    Reconnect(PaneId, crate::remote_view::ReconnectAction),
     Blink,
     DismissNotice,
     AgentsTick,
@@ -481,6 +482,7 @@ impl App {
                 self.notice = Some(format!("Could not read the last output: {err}").into());
                 Task::none()
             }
+            Message::Reconnect(pane, action) => self.on_reconnect(pane, action),
             Message::Blink => {
                 self.blink_on = !self.blink_on;
                 Task::none()

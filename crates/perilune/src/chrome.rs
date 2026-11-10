@@ -264,7 +264,7 @@ fn pane_body<'a>(
         hint_labels: hints.map(|(_, labels)| labels).unwrap_or_default(),
     };
     let banner = match &pane.state {
-        PaneState::Running | PaneState::Connecting => None,
+        PaneState::Running | PaneState::Connecting | PaneState::Reconnecting { .. } => None,
         PaneState::Failed(error) => Some(format!("This session could not start: {error}")),
         PaneState::Elsewhere => {
             Some("This session is attached in another window or terminal.".to_owned())
@@ -282,7 +282,7 @@ fn pane_body<'a>(
         .map(|(_, uri)| link_preview(app, uri));
     let over = match (banner, link) {
         (Some(message), _) => Some(pane_banner(app, message)),
-        (None, link) => link,
+        (None, link) => crate::remote_view::reconnecting(app, pane).or(link),
     };
     let badges = badges(app, pane.in_copy_mode(), broadcast);
     let toolbar = crate::blocks::toolbar::overlay(app, pane, window.cell, view.padding);
@@ -297,7 +297,7 @@ fn pane_body<'a>(
 }
 
 /// `text` with a capital first letter, as a banner shows it.
-fn sentence(text: &str) -> String {
+pub(crate) fn sentence(text: &str) -> String {
     let mut chars = text.chars();
     chars
         .next()
