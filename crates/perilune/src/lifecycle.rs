@@ -7,7 +7,7 @@ use perilune_proto::SessionId;
 
 use crate::app::{App, Message};
 use crate::events::AppEvent;
-use crate::layout::{PaneSeed, SavedLayout, SavedWindow, capture};
+use crate::layout::{PaneSeed, SavedLayout, SavedWindow, capture, into_tab};
 use crate::overlay::Overlay;
 use crate::pane::{ClipboardPermission, PaneId, PaneState};
 use crate::workspace::WindowState;
@@ -58,7 +58,7 @@ impl App {
             }
             for node in saved.tabs {
                 let mut start = |seed: PaneSeed| self.pane_from_seed(window, seed, attachable);
-                if let Some(tab) = node.into_tab(&mut start) {
+                if let Some(tab) = into_tab(node, &mut start) {
                     tabs.push(tab);
                 }
             }
@@ -141,7 +141,7 @@ impl App {
             .map(|window| capture(window, &seed))
             .or_else(|| self.pending_quick.clone());
         let layout = SavedLayout {
-            version: 1,
+            version: SavedLayout::VERSION,
             windows,
             quick,
         };

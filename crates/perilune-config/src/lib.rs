@@ -8,6 +8,7 @@ mod install;
 pub mod integration;
 mod keys;
 mod paths;
+mod saved;
 mod sections;
 mod theme;
 mod toolchain;
@@ -29,6 +30,7 @@ pub use keys::{
     default_shell_bindings,
 };
 pub use paths::{PathError, Paths, ensure_private_dir, verify_private_file};
+pub use saved::{SavedLayout, SavedNode, SavedWindow};
 pub use sections::*;
 pub use theme::{BUILTIN_THEMES, Palette, Roles, Theme, Variant};
 pub use toolchain::ToolchainSegment;
