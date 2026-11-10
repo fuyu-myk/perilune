@@ -77,6 +77,7 @@ Sessions run from a copy of `perilune-host` and `peri` in Perilune's data folder
 | Cmd-Shift-P | Command palette: actions, tabs, sessions, directories and layouts |
 | Cmd-Shift-S | Attach a detached session |
 | Cmd-F, Cmd-Up, Cmd-Down | Search scrollback, jump between prompts |
+| Cmd-Shift-Up, Cmd-Shift-Down | Select the previous or next command block |
 | Cmd-Shift-A, Cmd-B | Agents panel, agents sidebar |
 | Cmd-Shift-F | Files sidebar |
 | Cmd-Shift-H | The repository's history |
@@ -89,6 +90,8 @@ While a full-screen program such as vim, htop or `peri log`, or an AI agent such
 Broadcast Input sends keys, pastes and dropped paths from one pane to every pane of its tab, each marked with an orange border and a Broadcasting badge, until it is turned off again.
 
 Copy Mode puts a block cursor in the focused pane, marked with a COPY badge, and nothing typed reaches its program until you leave. h j k l and the arrows move it, w b e and W B E move by words, 0 $ ^ to the start, end and first character of a line, gg and G to the top of the scrollback and the bottom, H M L to the top, middle and bottom of the screen, Ctrl-u Ctrl-d by half a screen, Ctrl-b Ctrl-f by a screen, % to the matching bracket and { } by paragraphs. / and ? search down and up, and n and N repeat the search. v, V and Ctrl-v select characters, lines or a block, and the same key again clears the selection. y copies the selection, or the line under the cursor when there is none, and leaves; Esc clears a selection or closes the search first, and Esc or q leaves without copying. Each pane keeps its own copy mode.
+
+Each prompt, the command typed at it and its output make a block, found from the markers shell integration prints. Hovering a block lightly highlights it and shows a toolbar at its top right: Copy Command, Copy Output, Run Again and Fold. Run Again types the command at the prompt and runs it, and works only while the shell waits at an empty prompt, never while a command or a full-screen program runs; a command shows in the toolbar only when the screen shows it where it was typed, so output can never make the toolbar copy or run something else. Click a block's prompt to select the whole block, so Cmd-C copies it, or press Cmd-Shift-Up and Cmd-Shift-Down to select the block before or after, scrolled into view. Fold collapses a finished block's output into one dim row such as "… 240 lines"; click that row or Unfold to open it again. From the palette, `fold-block` folds or unfolds the selected block, or else the last finished one, and `unfold-all-blocks` opens every fold in the pane. A fold opens by itself when a search, a prompt jump or a selection reaches it. Folds belong to their pane until the app quits, are not saved, and are cleared when the pane's width changes, since the lines rewrap; while copy mode is on, every line shows.
 
 Every shortcut can be changed under `[keys.app]`; `peri config keys` lists them all and where each came from. On macOS the menu bar offers every action with its current shortcut. Drag a tab along the tab bar to move it, or onto a pane of the tab in front to split that pane and move the tab there.
 
