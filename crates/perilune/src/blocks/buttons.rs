@@ -27,7 +27,13 @@ pub fn shell<T>(pane: &Pane, term: &Term<T>, blocks: &[Block]) -> Shell {
         copy_mode: crate::copy_mode::is_on(term),
         waiting: command::waiting(term, blocks),
         bracketed: term.mode().contains(TermMode::BRACKETED_PASTE),
+        remote: pane.remote.is_some(),
     }
+}
+
+/// The shell's process group: it leads its own, so the group is its pid.
+fn shell_group(pane: &Pane) -> Option<i32> {
+    i32::try_from(pane.info.as_ref()?.shell_pid).ok()
 }
 
 impl App {
@@ -53,10 +59,11 @@ impl App {
             }
             BlockMessage::RunAgain(_) => {
                 let shell = shell(pane, term, &shown.blocks);
-                let Some(command) = block
+                let Some((command, group)) = block
                     .command
                     .as_deref()
                     .filter(|_| can_run_again(block, shell))
+                    .zip(shell_group(pane))
                 else {
                     return Task::none();
                 };
@@ -65,7 +72,9 @@ impl App {
                 term.selection = None;
                 drop(marks);
                 drop(screen);
-                pane.send(&typed);
+                // The host types it only while the shell holds the terminal, so a program
+                // that took over in the meantime never receives it.
+                pane.type_while_holding(group, &typed);
                 self.blink_on = true;
                 Task::none()
             }

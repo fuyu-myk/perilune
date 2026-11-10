@@ -72,10 +72,12 @@ pub struct Shell {
     pub waiting: bool,
     /// The shell asked for pastes to be bracketed.
     pub bracketed: bool,
+    /// The shell is on another machine, reached over ssh.
+    pub remote: bool,
 }
 
-/// Run Again types a finished block's command at the prompt, so only while the shell
-/// waits at an empty one.
+/// Run Again types a finished block's command at the prompt, so only while this
+/// machine's shell waits at an empty one.
 pub fn can_run_again(block: &Block, shell: Shell) -> bool {
     block.state == BlockState::Finished
         && block
@@ -86,6 +88,7 @@ pub fn can_run_again(block: &Block, shell: Shell) -> bool {
         && !shell.running
         && !shell.full_screen
         && !shell.copy_mode
+        && !shell.remote
 }
 
 /// Whether typing `command` types only its text: a control character would act as a
@@ -167,6 +170,10 @@ mod tests {
             },
             Shell {
                 copy_mode: true,
+                ..waiting
+            },
+            Shell {
+                remote: true,
                 ..waiting
             },
             Shell::default(),
