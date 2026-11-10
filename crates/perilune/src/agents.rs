@@ -329,7 +329,7 @@ impl App {
         options.command = vec![peri.into_os_string(), view.into()];
         options.login = false;
         options.ephemeral = true;
-        let pane = self.start_pane(Origin::New(options), Some(window));
+        let pane = self.start_pane(Origin::New(Box::new(options)), Some(window));
         if let Some(state) = self.windows.get_mut(&window) {
             state.floating = Some(pane);
         }

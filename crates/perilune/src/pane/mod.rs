@@ -23,6 +23,7 @@ use perilune_term::{Screen, TermSize};
 
 use crate::blocks::Shown;
 use crate::colors::RenderPalette;
+use crate::login_path::LoginPath;
 use crate::marks::PromptMarks;
 use crate::triggers::highlight::{HighlightCache, Highlights};
 use crate::triggers::{Hit, SharedRules};
@@ -68,7 +69,7 @@ pub struct SelectionAnchor {
 }
 
 pub enum Origin {
-    New(SpawnOptions),
+    New(Box<SpawnOptions>),
     Attach(SessionId),
     Remote(Box<RemoteOrigin>),
     /// Watches a session without taking it over.
@@ -156,6 +157,7 @@ pub struct StartOptions<'a> {
     pub palette: Arc<RwLock<RenderPalette>>,
     pub replay_scrollback: bool,
     pub triggers: SharedRules,
+    pub login_path: LoginPath,
 }
 
 impl Pane {
@@ -222,6 +224,7 @@ impl Pane {
             triggers: options.triggers.clone(),
             source: Cell::default(),
             hits: Arc::clone(&hits),
+            login_path: options.login_path,
             viewer: watching.is_some(),
             replies: Cell::default(),
             token: watching.as_ref().map_or(0, |watching| watching.token),

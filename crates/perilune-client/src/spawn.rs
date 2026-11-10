@@ -32,6 +32,8 @@ pub struct SpawnOptions {
     pub host_binary: Option<PathBuf>,
     /// Typed into the shell once its first prompt appears.
     pub typed_command: Option<String>,
+    /// `PATH` for the host and its shell; `None` keeps the inherited one.
+    pub path: Option<OsString>,
 }
 
 impl SpawnOptions {
@@ -48,6 +50,7 @@ impl SpawnOptions {
             background: None,
             host_binary: None,
             typed_command: None,
+            path: None,
         }
     }
 }
@@ -98,6 +101,9 @@ pub fn spawn_host(paths: &Paths, options: &SpawnOptions) -> Result<SessionId> {
     };
     command.arg("--").args(&options.command);
     command.envs(paths.env_overrides());
+    if let Some(path) = &options.path {
+        command.env("PATH", path);
+    }
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -202,5 +208,60 @@ mod sibling_tests {
         let expected = std::fs::canonicalize(install.join("perilune-host")).unwrap();
         assert_eq!(found, expected);
         assert_eq!(sibling_of(&bin.join("peri"), "missing"), None);
+    }
+}
+
+#[cfg(test)]
+mod path_tests {
+    use std::io::Write;
+
+    use super::*;
+
+    /// A child process writes it, so no test thread forking meanwhile holds it open for
+    /// writing as it runs (ETXTBSY).
+    fn write_script(path: &Path, text: &str) {
+        let mut writer = Command::new("/bin/sh")
+            .arg("-c")
+            .arg("cat > \"$0\" && chmod 755 \"$0\"")
+            .arg(path)
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = writer.stdin.take().unwrap();
+        stdin.write_all(text.as_bytes()).unwrap();
+        drop(stdin);
+        assert!(writer.wait().unwrap().success());
+    }
+
+    #[test]
+    fn the_host_starts_with_the_path_the_options_carry() {
+        let dir = tempfile::tempdir().unwrap();
+        let seen = dir.path().join("seen");
+        let host = dir.path().join("host");
+        let script = format!(
+            "#!/bin/sh\nprintf '%s' \"$PATH\" > '{}'\necho ready\n",
+            seen.display()
+        );
+        write_script(&host, &script);
+        let paths = Paths::from_lookup(|key| match key {
+            "HOME" => Some(dir.path().to_path_buf()),
+            "PERILUNE_RUNTIME_DIR" => Some(dir.path().join("run")),
+            _ => None,
+        })
+        .unwrap();
+        let mut options = SpawnOptions::new(WinSize::cells(80, 24));
+        options.host_binary = Some(host);
+
+        options.path = Some("/from/login:/usr/bin".into());
+        spawn_host(&paths, &options).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&seen).unwrap(),
+            "/from/login:/usr/bin"
+        );
+
+        options.path = None;
+        spawn_host(&paths, &options).unwrap();
+        let inherited = std::env::var("PATH").unwrap_or_default();
+        assert_eq!(std::fs::read_to_string(&seen).unwrap(), inherited);
     }
 }

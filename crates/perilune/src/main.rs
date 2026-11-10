@@ -26,6 +26,7 @@ mod input;
 mod keys;
 mod layout;
 mod lifecycle;
+mod login_path;
 mod marks;
 mod menu;
 mod mouse;

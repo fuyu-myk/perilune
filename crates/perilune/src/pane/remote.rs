@@ -194,6 +194,7 @@ mod tests {
             palette: Arc::new(RwLock::new(RenderPalette::from_theme(&theme))),
             replay_scrollback: false,
             triggers: crate::triggers::SharedRules::new(&[]),
+            login_path: crate::login_path::LoginPath::inherited(),
         };
         Pane::start(1, Origin::Remote(Box::new(origin)), options)
     }

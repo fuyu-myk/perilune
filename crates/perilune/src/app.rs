@@ -133,6 +133,8 @@ pub struct App {
     /// The quick terminal's saved tabs, until it first opens.
     pub pending_quick: Option<SavedWindow>,
     pub shortcut: Option<crate::hotkey::GlobalShortcut>,
+    /// PATH for new sessions, from the login shell.
+    pub login_path: crate::login_path::LoginPath,
     _watcher: Option<ConfigWatcher>,
 }
 
@@ -144,6 +146,7 @@ pub fn boot() -> (App, Task<Message>) {
             std::process::exit(1);
         }
     };
+    let login_path = crate::login_path::LoginPath::start();
     let (config, notice) = match Config::load(&paths) {
         Ok(config) => (config, None),
         Err(err) => (
@@ -206,6 +209,7 @@ pub fn boot() -> (App, Task<Message>) {
         quick_previous: None,
         pending_quick: None,
         shortcut: None,
+        login_path,
         _watcher: watcher
             .map_err(|err| eprintln!("perilune: config changes will need a restart: {err}"))
             .ok(),
@@ -566,6 +570,7 @@ impl App {
             palette: Arc::clone(&self.shared_palette),
             replay_scrollback: self.config.session.replay_scrollback,
             triggers: self.triggers.clone(),
+            login_path: self.login_path.clone(),
         };
         let pane = Pane::start(id, origin, options);
         self.panes.insert(id, pane);
@@ -582,7 +587,7 @@ impl App {
         if let Some(size) = self.estimated_grid(window) {
             options.size = size;
         }
-        self.start_pane(Origin::New(options), Some(window))
+        self.start_pane(Origin::New(Box::new(options)), Some(window))
     }
 
     pub fn attach_pane(&mut self, window: window::Id, session: SessionId) -> PaneId {

@@ -3734,6 +3734,7 @@ name = "perilune"
 version = "0.1.1"
 dependencies = [
  "anyhow",
+ "getrandom 0.4.3",
  "global-hotkey",
  "iced",
  "iced_wgpu",
@@ -3755,9 +3756,11 @@ dependencies = [
  "perilune-trust",
  "png 0.18.1",
  "regex",
+ "rustix 1.1.6",
  "serde",
  "serde_json",
  "tempfile",
+ "thiserror 2.0.21",
  "tokio",
  "toml_edit",
  "trash",

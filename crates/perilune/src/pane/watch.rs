@@ -149,6 +149,7 @@ mod tests {
             palette: Arc::new(RwLock::new(RenderPalette::from_theme(&theme))),
             replay_scrollback: false,
             triggers: crate::triggers::SharedRules::new(&[]),
+            login_path: crate::login_path::LoginPath::inherited(),
         };
         let id: SessionId = "abcdefgh".parse().unwrap();
         let mut pane = Pane::start(1, Origin::Watch(id), options);
@@ -191,6 +192,7 @@ mod tests {
             source: Cell::default(),
             hits: Arc::default(),
             nudge: Arc::default(),
+            login_path: crate::login_path::LoginPath::inherited(),
             remote: false,
             viewer,
             replies: Cell::default(),

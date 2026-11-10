@@ -23,7 +23,7 @@ A native terminal for macOS and Linux whose panes are persistent sessions. Close
 
 ## Install
 
-Download the latest build from the [releases page](https://github.com/fuyu-myk/perilune/releases); `SHA256SUMS` there lists each file's checksum. Fish 4.1 or newer is the default shell, and zsh and bash are supported too; any other shell works without the prompt and safety features.
+Download the latest build from the [releases page](https://github.com/fuyu-myk/perilune/releases); `SHA256SUMS` there lists each file's checksum. Fish 4.1 or newer is the default shell, and zsh and bash are supported too; any other shell works without the prompt and safety features. Opened from the Dock or an app launcher, Perilune takes PATH from your login shell, so tools set up in zsh's files are found in fish too.
 
 - **macOS 13 or newer**, Apple silicon or Intel: unzip `Perilune-<version>-macos-universal.zip` and move `Perilune.app` to Applications. The app is signed ad hoc, not notarized, so macOS refuses its first launch. Click Open Anyway under System Settings, Privacy & Security, or run `xattr -dr com.apple.quarantine /Applications/Perilune.app`. Inside Perilune, `peri` is already a command. To run it from other terminals too, link it onto your PATH: `ln -s /Applications/Perilune.app/Contents/MacOS/peri ~/.local/bin/peri`.
 - **Linux on x86_64** with glibc 2.39 or newer (Ubuntu 24.04, Fedora 40, Debian 13 and later): unpack `perilune-<version>-linux-x86_64.tar.gz` and keep `perilune`, `peri` and `perilune-host` together in a directory on your PATH. Copy the archive's `share` folder into `~/.local/share` to start Perilune from your desktop's app list.

@@ -22,6 +22,7 @@ use super::reconnect::{Lost, Nudge, Way};
 use super::{Arrival, Origin, PaneId, PaneListener, PaneScreen};
 use crate::colors::RenderPalette;
 use crate::events::{self, AppEvent, WatchNews};
+use crate::login_path::LoginPath;
 use crate::marks::PromptMarks;
 use crate::triggers::watch::{Source, Watch, WatchState};
 use crate::triggers::{Hit, SharedRules};
@@ -45,6 +46,8 @@ pub(super) struct Reader {
     /// Whether the lines being finished are output, from the shell's markers.
     pub(super) source: Cell<Source>,
     pub(super) hits: Arc<Mutex<Vec<Hit>>>,
+    /// PATH for a new session, from the login shell.
+    pub(super) login_path: LoginPath,
     /// Retry Now on a remote pane waiting to reconnect.
     pub(super) nudge: Arc<Nudge>,
     /// The session is on another machine, so the sessions its output names are too.
@@ -95,7 +98,9 @@ impl Reader {
             Origin::Remote(remote) => {
                 self.connect_remote(way.insert(Way::new(&remote)), replay_scrollback)
             }
-            Origin::New(spawn) => {
+            Origin::New(mut spawn) => {
+                // Waited for here, off the UI thread, so tabs opened at launch get it too.
+                spawn.path = self.login_path.wait();
                 spawn_host(paths, &spawn).and_then(|id| self.connect(paths, id, replay_scrollback))
             }
             Origin::Attach(id) => self.connect(paths, id, replay_scrollback),
