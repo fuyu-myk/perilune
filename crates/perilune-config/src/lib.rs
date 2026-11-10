@@ -7,6 +7,7 @@ mod color;
 mod install;
 pub mod integration;
 mod keys;
+pub mod layouts;
 mod paths;
 mod saved;
 mod sections;
