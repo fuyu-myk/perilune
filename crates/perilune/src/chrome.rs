@@ -51,10 +51,18 @@ pub fn window_view(app: &App, window: window::Id) -> Element<'_, Message> {
             let broadcast = tab.broadcast;
             let broadcast_color = to_iced(app.palette.indexed[BROADCAST_COLOR]);
             let grid = pane_grid(&tab.grid, |handle, pane, _| {
-                // While the files sidebar has the keyboard, no pane looks as if it does.
+                // While the files sidebar or a prompt over the window has the keyboard, no
+                // pane looks as if it does, nor takes composed text.
                 let sidebar = state.files.as_ref().is_some_and(|files| files.focused);
-                let focused =
-                    handle == focus && state.focused && state.floating.is_none() && !sidebar;
+                let prompt = !matches!(
+                    app.overlays.get(&window),
+                    None | Some(Overlay::Search(_) | Overlay::Hints(_))
+                );
+                let focused = handle == focus
+                    && state.focused
+                    && state.floating.is_none()
+                    && !sidebar
+                    && !prompt;
                 pane_grid::Content::new(pane_body(app, state, *pane, focused, broadcast)).style(
                     move |theme: &IcedTheme| {
                         let palette = theme.extended_palette();
