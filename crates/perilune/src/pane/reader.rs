@@ -1,363 +1,47 @@
-//! A pane is a client of one session host plus a local copy of its screen.
+//! The thread that reads a pane's session and keeps its screen up to date.
 
 use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use perilune_client::{
-    ClientError, Connection, SessionReceiver, SessionSender, SpawnOptions, refreshable_env,
-    spawn_host,
+    ClientError, Connection, SessionReceiver, SessionSender, refreshable_env, spawn_host,
 };
 use perilune_config::Paths;
 use perilune_proto::{AttachRequest, HostMessage, MarkKey, SessionId, SessionInfo, WinSize};
-use perilune_safety::text::strip;
 use perilune_term::alacritty_terminal::Term;
-use perilune_term::alacritty_terminal::event::{Event as TermEvent, EventListener, WindowSize};
-use perilune_term::alacritty_terminal::grid::Dimensions;
-use perilune_term::alacritty_terminal::index::Point as GridPoint;
-use perilune_term::alacritty_terminal::selection::{Selection, SelectionType};
-use perilune_term::alacritty_terminal::term::{Config as TermConfig, TermMode};
+use perilune_term::alacritty_terminal::event::{Event as TermEvent, WindowSize};
+use perilune_term::alacritty_terminal::term::TermMode;
 use perilune_term::alacritty_terminal::vte::ansi::Rgb;
-use perilune_term::{Marker, Screen, TermSize, sanitize_title};
+use perilune_term::{Marker, sanitize_title};
 
-use crate::blocks::Shown;
+use super::{Origin, PaneId, PaneListener, PaneScreen};
 use crate::colors::RenderPalette;
 use crate::events::{self, AppEvent};
 use crate::marks::PromptMarks;
-use crate::triggers::highlight::{HighlightCache, Highlights};
 use crate::triggers::watch::{Source, Watch, WatchState};
 use crate::triggers::{Hit, SharedRules};
-
-pub type PaneId = u64;
 
 /// A connection that lasted this long is worth one automatic reattach when it drops.
 const STABLE_CONNECTION: Duration = Duration::from_secs(5);
 
-#[derive(Clone, Default)]
-pub struct PaneListener(Arc<Mutex<Vec<TermEvent>>>);
-
-impl PaneListener {
-    fn drain(&self) -> Vec<TermEvent> {
-        self.0
-            .lock()
-            .map(|mut events| std::mem::take(&mut *events))
-            .unwrap_or_default()
-    }
-}
-
-impl EventListener for PaneListener {
-    fn send_event(&self, event: TermEvent) {
-        if let Ok(mut events) = self.0.lock() {
-            events.push(event);
-        }
-    }
-}
-
-pub type PaneScreen = Screen<PaneListener>;
-
-/// Where a mouse selection started, and the selection the last drag made from it. Drags
-/// keep building from the start only while the terminal still holds that selection, so
-/// output that scrolls or clears it is respected.
-#[derive(Debug, Clone)]
-pub struct SelectionAnchor {
-    pub start: GridPoint,
-    pub kind: SelectionType,
-    pub last: Selection,
-}
-
-pub enum Origin {
-    New(SpawnOptions),
-    Attach(SessionId),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PaneState {
-    Connecting,
-    Running,
-    Failed(String),
-    Elsewhere,
-    Lost,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ClipboardPermission {
-    Ask,
-    Allowed,
-    Denied,
-}
-
-pub struct Pane {
-    pub id: PaneId,
-    screen: Arc<Mutex<PaneScreen>>,
-    marks: Arc<Mutex<PromptMarks>>,
-    pub dirty: Arc<AtomicBool>,
-    pub sender: Option<SessionSender>,
-    pub info: Option<SessionInfo>,
-    pub state: PaneState,
-    pub title: Option<String>,
-    pub cwd: Option<String>,
-    /// The machine `cwd` is on, when the shell reported one other than this.
-    pub remote: Option<String>,
-    /// The session this pane was started to attach, known before the host answers.
-    attaching: Option<SessionId>,
-    pub size: WinSize,
-    pub clipboard: ClipboardPermission,
-    pub scroll_remainder: f32,
-    pub selection_anchor: Option<SelectionAnchor>,
-    pub copy: crate::copy_mode::CopyState,
-    /// The block under the pointer, whose toolbar shows.
-    pub hovered_block: Option<u64>,
-    pub new_session: bool,
-    released: Arc<AtomicBool>,
-    /// A command is running: the shell marked one started and no prompt since.
-    running: Arc<AtomicBool>,
-    /// The alternate screen is up, as full-screen programs use.
-    tui: Arc<AtomicBool>,
-    reported_size: Arc<Mutex<WinSize>>,
-    triggers: SharedRules,
-    highlights: Mutex<HighlightCache>,
-    /// Lines that matched triggers, until the app takes them.
-    hits: Arc<Mutex<Vec<Hit>>>,
-    /// A trigger matched out of sight; its tab shows a dot until looked at.
-    pub marked: bool,
-    /// When each trigger last notified about this pane.
-    pub notified: crate::triggers::alert::Notified,
-}
-
-pub struct StartOptions<'a> {
-    pub paths: &'a Paths,
-    pub size: WinSize,
-    pub term_config: TermConfig,
-    pub palette: Arc<RwLock<RenderPalette>>,
-    pub replay_scrollback: bool,
-    pub triggers: SharedRules,
-}
-
-impl Pane {
-    pub fn start(id: PaneId, origin: Origin, options: StartOptions<'_>) -> Self {
-        let size = options.size.clamped();
-        let listener = PaneListener::default();
-        let screen = Arc::new(Mutex::new(Screen::new(
-            TermSize::new(size.cols.into(), size.rows.into()),
-            options.term_config,
-            listener.clone(),
-        )));
-        let dirty = Arc::new(AtomicBool::new(false));
-        let marks = Arc::new(Mutex::new(PromptMarks::default()));
-        let released = Arc::new(AtomicBool::new(false));
-        let new_session = matches!(origin, Origin::New(_));
-        let attaching = match &origin {
-            Origin::Attach(id) => Some(*id),
-            Origin::New(_) => None,
-        };
-        let reported_size = Arc::new(Mutex::new(size));
-        let running = Arc::new(AtomicBool::new(false));
-        let tui = Arc::new(AtomicBool::new(false));
-        let hits = Arc::new(Mutex::new(Vec::new()));
-        let reader = Reader {
-            running: Arc::clone(&running),
-            tui: Arc::clone(&tui),
-            id,
-            screen: Arc::clone(&screen),
-            marks: Arc::clone(&marks),
-            listener,
-            dirty: Arc::clone(&dirty),
-            palette: options.palette,
-            size: Arc::clone(&reported_size),
-            released: Arc::clone(&released),
-            sync_timer: Arc::default(),
-            triggers: options.triggers.clone(),
-            source: Cell::default(),
-            hits: Arc::clone(&hits),
-        };
-        let paths = options.paths.clone();
-        let replay = options.replay_scrollback;
-        std::thread::spawn(move || reader.run(&paths, origin, replay));
-        Self {
-            id,
-            screen,
-            marks,
-            dirty,
-            sender: None,
-            info: None,
-            state: PaneState::Connecting,
-            title: None,
-            cwd: None,
-            remote: None,
-            attaching,
-            running,
-            tui,
-            size,
-            clipboard: ClipboardPermission::Ask,
-            scroll_remainder: 0.0,
-            selection_anchor: None,
-            copy: crate::copy_mode::CopyState::default(),
-            hovered_block: None,
-            new_session,
-            released,
-            reported_size,
-            triggers: options.triggers,
-            highlights: Mutex::default(),
-            hits,
-            marked: false,
-            notified: crate::triggers::alert::Notified::default(),
-        }
-    }
-
-    /// The lines that matched triggers since the last call.
-    pub fn take_hits(&self) -> Vec<Hit> {
-        std::mem::take(
-            &mut *self
-                .hits
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner()),
-        )
-    }
-
-    /// What triggers colour on the rows `shown` draws, from `screen`, this pane's screen.
-    pub fn highlights(&self, screen: &PaneScreen, shown: &Shown) -> Arc<Highlights> {
-        let rules = self.triggers.current();
-        self.highlights
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .get(screen, shown, &rules)
-    }
-
-    pub fn screen(&self) -> MutexGuard<'_, PaneScreen> {
-        self.screen
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
-
-    /// The pane's blocks. Lock the screen first, as the reader does.
-    pub fn marks(&self) -> MutexGuard<'_, PromptMarks> {
-        self.marks
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
-
-    pub fn jump_to_prompt(&self, earlier: bool) {
-        let mut screen = self.screen();
-        crate::blocks::jump(screen.term_mut(), &mut self.marks(), earlier);
-    }
-
-    /// Types `bytes` only while process group `group` holds the terminal; the host
-    /// checks, so a program that has taken over never receives them.
-    pub fn type_while_holding(&self, group: i32, bytes: &[u8]) {
-        let message = perilune_proto::ClientMessage::Type {
-            group: Some(group),
-            bytes: bytes.to_vec(),
-        };
-        if let Some(sender) = &self.sender
-            && sender.send(&message).is_err()
-        {
-            eprintln!("perilune: could not write to session");
-        }
-    }
-
-    /// Whether a full-screen program has the alternate screen up.
-    pub fn in_tui(&self) -> bool {
-        self.tui.load(Ordering::Acquire)
-    }
-
-    /// Whether copy mode is on, which keeps typing and pastes from the program.
-    pub fn in_copy_mode(&self) -> bool {
-        crate::copy_mode::is_on(self.screen().term())
-    }
-
-    /// Whether a command the shell started is still running.
-    pub fn is_running(&self) -> bool {
-        self.running.load(Ordering::Acquire)
-    }
-
-    pub fn send(&self, bytes: &[u8]) {
-        if let Some(sender) = &self.sender
-            && sender.input(bytes).is_err()
-        {
-            eprintln!("perilune: could not write to session");
-        }
-    }
-
-    pub fn resize(&mut self, size: WinSize) {
-        let size = size.clamped();
-        if size == self.size {
-            return;
-        }
-        self.size = size;
-        *self
-            .reported_size
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = size;
-        let mut screen = self.screen();
-        let width_changed = usize::from(size.cols) != screen.term().columns();
-        screen.resize(TermSize::new(size.cols.into(), size.rows.into()));
-        self.marks().resized(screen.term(), width_changed);
-        let (cell_width, cell_height) = size.cell_pixels();
-        screen.set_cell_size(cell_width, cell_height);
-        drop(screen);
-        if let Some(sender) = &self.sender
-            && sender.resize(size).is_err()
-        {
-            eprintln!("perilune: could not resize session");
-        }
-    }
-
-    pub fn detach(&mut self) {
-        self.released.store(true, Ordering::Release);
-        if let Some(sender) = self.sender.take()
-            && sender.detach().is_err()
-        {
-            eprintln!("perilune: the session was already gone when detaching");
-        }
-    }
-
-    pub fn session_id(&self) -> Option<SessionId> {
-        self.info.as_ref().map(|info| info.id)
-    }
-
-    /// Whether this pane shows `session`, or is still attaching to it.
-    pub fn shows(&self, session: SessionId) -> bool {
-        self.session_id().or(self.attaching) == Some(session)
-    }
-
-    /// Titles, names and directories come from the session, so hidden characters are removed.
-    pub fn label(&self) -> String {
-        let title = self.title.as_deref().map(strip);
-        let name = self
-            .info
-            .as_ref()
-            .and_then(|info| info.name.as_ref())
-            .map(|name| strip(name.as_str()));
-        let directory = self
-            .cwd
-            .as_deref()
-            .and_then(|cwd| std::path::Path::new(cwd).file_name())
-            .map(|name| strip(&name.to_string_lossy()));
-        [title, name, directory]
-            .into_iter()
-            .flatten()
-            .find(|label| !label.trim().is_empty())
-            .unwrap_or_else(|| "shell".to_owned())
-    }
-}
-
-struct Reader {
-    id: PaneId,
-    screen: Arc<Mutex<PaneScreen>>,
-    marks: Arc<Mutex<PromptMarks>>,
-    listener: PaneListener,
-    dirty: Arc<AtomicBool>,
-    palette: Arc<RwLock<RenderPalette>>,
-    size: Arc<Mutex<WinSize>>,
-    released: Arc<AtomicBool>,
-    sync_timer: Arc<AtomicBool>,
-    running: Arc<AtomicBool>,
-    tui: Arc<AtomicBool>,
-    triggers: SharedRules,
+pub(super) struct Reader {
+    pub(super) id: PaneId,
+    pub(super) screen: Arc<Mutex<PaneScreen>>,
+    pub(super) marks: Arc<Mutex<PromptMarks>>,
+    pub(super) listener: PaneListener,
+    pub(super) dirty: Arc<AtomicBool>,
+    pub(super) palette: Arc<RwLock<RenderPalette>>,
+    pub(super) size: Arc<Mutex<WinSize>>,
+    pub(super) released: Arc<AtomicBool>,
+    pub(super) sync_timer: Arc<AtomicBool>,
+    pub(super) running: Arc<AtomicBool>,
+    pub(super) tui: Arc<AtomicBool>,
+    pub(super) triggers: SharedRules,
     /// Whether the lines being finished are output, from the shell's markers.
-    source: Cell<Source>,
-    hits: Arc<Mutex<Vec<Hit>>>,
+    pub(super) source: Cell<Source>,
+    pub(super) hits: Arc<Mutex<Vec<Hit>>>,
 }
 
 /// The key the session's shell plugin marks its commands with, asked on a connection of
@@ -382,7 +66,7 @@ enum Ending {
 }
 
 impl Reader {
-    fn run(self, paths: &Paths, origin: Origin, replay_scrollback: bool) {
+    pub(super) fn run(self, paths: &Paths, origin: Origin, replay_scrollback: bool) {
         let mut watched = WatchState::default();
         let mut attached = match self.connect(paths, origin, replay_scrollback) {
             Ok(attached) => attached,
