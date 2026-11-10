@@ -28,8 +28,12 @@ pub struct LineText {
 /// The row the logical line holding `line` starts on, looking back no further than one
 /// read reaches, so reading from there gets to `line`.
 pub fn start_of<T>(term: &Term<T>, line: Line) -> Line {
+    start_within(term, line, (MAX_LINE_CHARS - 1) / term.columns().max(1))
+}
+
+/// The row the logical line holding `line` starts on, looking back at most `rows` rows.
+pub fn start_within<T>(term: &Term<T>, line: Line, rows: usize) -> Line {
     let top = term.grid().topmost_line();
-    let rows = (MAX_LINE_CHARS - 1) / term.columns().max(1);
     let mut at = line;
     for _ in 0..rows {
         if at <= top || !wraps(term, at - 1) {

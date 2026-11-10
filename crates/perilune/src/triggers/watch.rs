@@ -63,12 +63,6 @@ fn full_screen<T>(term: &Term<T>) -> bool {
     term.mode().contains(TermMode::ALT_SCREEN)
 }
 
-fn hash(text: &str) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    text.hash(&mut hasher);
-    hasher.finish()
-}
-
 /// What a pane's watcher keeps from one chunk of output to the next.
 #[derive(Debug, Default)]
 pub struct WatchState {
@@ -78,8 +72,8 @@ pub struct WatchState {
     size: (usize, usize),
     /// Cells left to read.
     budget: usize,
-    /// The line being read, kept to reuse its memory.
-    text: String,
+    /// The pieces of the line being read, kept to reuse their memory.
+    pieces: Vec<String>,
     /// The time this chunk has left to match.
     allowance: Option<Allowance>,
     /// The time each chunk may take, when not [`WATCH_TIME`].
@@ -121,33 +115,49 @@ impl WatchState {
         usize::try_from(term.grid().cursor.point.line.0).ok()
     }
 
-    /// Reads the line under the cursor into `text`, and whether it is news. Nothing is
-    /// read once the budget is spent.
-    fn finished<T>(&mut self, term: &Term<T>) -> bool {
+    /// Reads the line under the cursor into `pieces`, and how many it took when the line
+    /// is news, or none. A line the budget runs out on is not read to its end, and none
+    /// is read once the budget is spent.
+    fn finished<T>(&mut self, term: &Term<T>) -> usize {
         let Some(place) = self.place(term).filter(|_| self.budget > 0) else {
-            return false;
+            return 0;
         };
         let cursor = term.grid().cursor.point.line;
-        let start = line::start_of(term, cursor);
-        let mut read = line::read_text(term, start, &mut self.text);
-        let mut cost = read.cost;
-        // Combining marks fill a piece before its last row, which may leave it short.
-        while read.last < cursor {
-            read = line::read_text(term, read.last + 1, &mut self.text);
+        // No further back than the budget could read.
+        let rows = self.budget / (term.columns() + 1);
+        let mut at = line::start_within(term, cursor, rows);
+        let (mut used, mut cost, mut empty) = (0, 0, true);
+        let mut hasher = DefaultHasher::new();
+        let complete = loop {
+            if self.pieces.len() == used {
+                self.pieces.push(String::new());
+            }
+            let piece = &mut self.pieces[used];
+            let read = line::read_text(term, at, piece);
+            piece.hash(&mut hasher);
+            empty &= piece.is_empty();
+            used += 1;
             cost += read.cost;
-        }
+            if read.last >= cursor {
+                break true;
+            }
+            if cost >= self.budget {
+                break false;
+            }
+            at = read.last + 1;
+        };
         self.budget = self.budget.saturating_sub(cost);
         #[cfg(test)]
         {
             self.read += cost;
         }
-        let key = (!self.text.is_empty()).then(|| hash(&self.text));
+        let key = (complete && !empty).then(|| hasher.finish());
         let Some(slot) = self.rows.get_mut(place) else {
-            return false;
+            return 0;
         };
         let news = key.is_some() && *slot != key;
         *slot = key;
-        news
+        if news { used } else { 0 }
     }
 
     /// The shell finished a line on the cursor's row, which is no longer what it held.
@@ -191,17 +201,20 @@ impl<L> LineFeeds<L> for Watch<'_> {
             self.state.forget_row(term);
             return;
         }
-        if !self.state.finished(term) {
-            return;
-        }
+        let used = self.state.finished(term);
         let state = &mut *self.state;
-        for rule in self.rules.reporting(&state.text) {
-            if !state.hits.iter().any(|hit| hit.trigger == rule.index) {
-                state.hits.push(Hit::of(rule, &state.text));
+        for piece in &state.pieces[..used] {
+            if state.allowance.is_some_and(|allowance| !allowance.left()) {
+                break;
             }
-        }
-        if let Some(allowance) = state.allowance.as_mut() {
-            allowance.spend(state.text.len(), self.rules.reporting_rules());
+            for rule in self.rules.reporting(piece) {
+                if !state.hits.iter().any(|hit| hit.trigger == rule.index) {
+                    state.hits.push(Hit::of(rule, piece));
+                }
+            }
+            if let Some(allowance) = state.allowance.as_mut() {
+                allowance.spend(piece.len(), self.rules.reporting_rules());
+            }
         }
     }
 
@@ -395,6 +408,15 @@ mod tests {
             ["error one"],
             "the old rules might have missed lines"
         );
+    }
+
+    #[test]
+    fn every_piece_of_a_very_long_line_is_checked() {
+        let mut watched = Watched::new(100, 10, 200, &[reporting("^error"), reporting("FAIL")]);
+        let line = format!("error{}FAIL{}\r\n", "x".repeat(4500), "x".repeat(4500));
+        let hits = watched.feed(line.as_bytes());
+        assert_eq!(hits.len(), 2, "the first piece and a middle one");
+        assert!(hits[0].starts_with("errorxxx"), "{}", &hits[0][..10]);
     }
 
     #[test]
