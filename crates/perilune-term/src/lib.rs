@@ -4,6 +4,7 @@
 mod capture;
 mod filter;
 mod graphics;
+mod line_feeds;
 mod markers;
 mod snapshot;
 mod tab_tree;
@@ -15,6 +16,7 @@ pub use capture::OutputCapture;
 pub use filter::ClipboardReadFilter;
 pub use graphics::placeholder;
 pub use graphics::{ImageData, ImageStore, StoredImage};
+pub use line_feeds::LineFeeds;
 pub use markers::{Marker, MarkerScanner};
 pub use snapshot::{ScrollRegion, SnapshotOptions, snapshot};
 pub use tab_tree::{TabTree, layout_sequence};
@@ -76,6 +78,7 @@ pub struct Screen<L: EventListener> {
     listener: L,
     /// The terminal keeps its scroll region to itself, so a snapshot repeats this copy.
     scroll_region: Option<ScrollRegion>,
+    generation: u64,
 }
 
 impl<L: EventListener + Clone> Screen<L> {
@@ -89,7 +92,18 @@ impl<L: EventListener + Clone> Screen<L> {
             graphics: graphics::Graphics::default(),
             listener,
             scroll_region: None,
+            generation: 0,
         }
+    }
+
+    /// Changes whenever the terminal may have, so what is worked out from it can be kept
+    /// while it stays the same.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    fn changed(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
     }
 
     pub fn images(&self) -> &ImageStore {
@@ -106,12 +120,34 @@ impl<L: EventListener + Clone> Screen<L> {
     pub fn feed(
         &mut self,
         bytes: &[u8],
-        mut on_segment: impl FnMut(&mut Term<L>, &[u8], Option<&Marker>),
+        on_segment: impl FnMut(&mut Term<L>, &[u8], Option<&Marker>),
     ) {
+        self.feed_inner(bytes, on_segment, None);
+    }
+
+    /// Feeds output as [`Screen::feed`] does, telling `feeds` of each line feed as it runs.
+    pub fn feed_watching(
+        &mut self,
+        bytes: &[u8],
+        on_segment: impl FnMut(&mut Term<L>, &[u8], Option<&Marker>),
+        feeds: &mut dyn LineFeeds<L>,
+    ) {
+        self.feed_inner(bytes, on_segment, Some(feeds));
+    }
+
+    fn feed_inner<'f>(
+        &mut self,
+        bytes: &[u8],
+        mut on_segment: impl FnMut(&mut Term<L>, &[u8], Option<&Marker>),
+        mut feeds: Option<&mut (dyn LineFeeds<L> + 'f)>,
+    ) {
+        self.changed();
         let (data, pieces) = self.extractor.split(bytes);
         for piece in pieces {
             match piece {
-                graphics::Piece::Text(range) => self.feed_text(&data[range], &mut on_segment),
+                graphics::Piece::Text(range) => {
+                    self.feed_text(&data[range], &mut on_segment, feeds.as_deref_mut())
+                }
                 graphics::Piece::Kitty(body) => {
                     self.flush_sync();
                     let outcome = self.graphics.kitty(&body, self.room());
@@ -206,20 +242,21 @@ impl<L: EventListener + Clone> Screen<L> {
         }
     }
 
-    fn feed_text(
+    fn feed_text<'f>(
         &mut self,
         bytes: &[u8],
         on_segment: &mut impl FnMut(&mut Term<L>, &[u8], Option<&Marker>),
+        mut feeds: Option<&mut (dyn LineFeeds<L> + 'f)>,
     ) {
         let mut start = 0;
         for (end, marker) in self.markers.scan(bytes) {
-            self.advance(&bytes[start..end]);
+            self.advance_watching(&bytes[start..end], feeds.as_deref_mut());
             self.track_prompt(&bytes[start..end], Some(&marker));
             on_segment(&mut self.term, &bytes[start..end], Some(&marker));
             start = end;
         }
         if start < bytes.len() {
-            self.advance(&bytes[start..]);
+            self.advance_watching(&bytes[start..], feeds);
             self.track_prompt(&bytes[start..], None);
             on_segment(&mut self.term, &bytes[start..], None);
         }
@@ -249,8 +286,19 @@ impl<L: EventListener + Clone> Screen<L> {
     /// Program output must never take the session down, so a panic inside the terminal
     /// core resets this screen instead of unwinding into the caller.
     fn advance(&mut self, bytes: &[u8]) {
-        let fed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            self.parser.advance(&mut self.term, bytes);
+        self.advance_watching(bytes, None);
+    }
+
+    fn advance_watching(&mut self, bytes: &[u8], feeds: Option<&mut (dyn LineFeeds<L> + '_)>) {
+        let fed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match feeds {
+            Some(feeds) => {
+                let mut watched = line_feeds::Watched {
+                    term: &mut self.term,
+                    feeds,
+                };
+                self.parser.advance(&mut watched, bytes);
+            }
+            None => self.parser.advance(&mut self.term, bytes),
         }));
         if fed.is_err() {
             self.parser = Processor::new();
@@ -266,6 +314,7 @@ impl<L: EventListener + Clone> Screen<L> {
     /// Applies any buffered synchronized update now, for example before a snapshot.
     pub fn flush_sync(&mut self) {
         if self.sync_deadline().is_some() {
+            self.changed();
             self.parser.stop_sync(&mut self.term);
         }
     }
@@ -278,6 +327,7 @@ impl<L: EventListener + Clone> Screen<L> {
             .sync_timeout()
             .is_some_and(|deadline| deadline <= Instant::now());
         if expired {
+            self.changed();
             self.parser.stop_sync(&mut self.term);
         }
         expired
@@ -290,6 +340,7 @@ impl<L: EventListener + Clone> Screen<L> {
     /// A prompt on screen is blanked before the grid rewraps, as the shell redraws it at
     /// the new width and would otherwise leave the rewrapped copy behind.
     pub fn resize(&mut self, size: TermSize) {
+        self.changed();
         if size.columns != self.term.columns()
             && let Some(top) = self.prompt_top()
         {
@@ -350,6 +401,7 @@ impl<L: EventListener + Clone> Screen<L> {
     }
 
     pub fn term_mut(&mut self) -> &mut Term<L> {
+        self.changed();
         &mut self.term
     }
 

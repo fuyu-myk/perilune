@@ -547,3 +547,25 @@ fn hostile_output_resets_the_screen_instead_of_panicking() {
     original.feed(b"still alive", |_, _, _| {});
     assert!(text_of(&original).iter().any(|line| line.contains("still")));
 }
+
+#[test]
+fn the_generation_moves_whenever_the_screen_may_have_changed() {
+    let mut screen = screen(10, 3);
+    let mut last = screen.generation();
+    let mut moved = |screen: &Screen<VoidListener>| {
+        let now = screen.generation();
+        let changed = now != last;
+        last = now;
+        changed
+    };
+    screen.feed(b"a", |_, _, _| {});
+    assert!(moved(&screen), "output");
+    assert_eq!(screen.term().columns(), 10);
+    assert!(!moved(&screen), "reading");
+    screen.resize(TermSize::new(12, 3));
+    assert!(moved(&screen), "a resize");
+    screen
+        .term_mut()
+        .scroll_display(alacritty_terminal::grid::Scroll::Top);
+    assert!(moved(&screen), "anything done to the terminal itself");
+}

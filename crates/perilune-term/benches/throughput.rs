@@ -8,9 +8,10 @@ use std::time::{Duration, Instant};
 use perilune_bench::{Report, median};
 use perilune_term::alacritty_terminal::Term;
 use perilune_term::alacritty_terminal::event::VoidListener;
+use perilune_term::alacritty_terminal::index::Column;
 use perilune_term::alacritty_terminal::term::Config;
 use perilune_term::alacritty_terminal::vte::ansi::{Processor, StdSyncHandler};
-use perilune_term::{Screen, TermSize};
+use perilune_term::{LineFeeds, Screen, TermSize};
 
 const COLUMNS: usize = 200;
 const LINES: usize = 60;
@@ -67,20 +68,45 @@ fn full_screen_redraws() -> Vec<u8> {
     repeat_to_target(unit.as_bytes())
 }
 
-/// A name and the output it stands for.
-type Case = (&'static str, fn() -> Vec<u8>);
+/// A name, the output it stands for, and whether line feeds are watched as the app
+/// watches them for triggers.
+type Case = (&'static str, fn() -> Vec<u8>, bool);
+
+/// Reads the first cell of each line as it is finished, as a trigger watcher starts to.
+#[derive(Default)]
+struct Watcher {
+    lines: usize,
+}
+
+impl<L> LineFeeds<L> for Watcher {
+    fn before(&mut self, term: &Term<L>) {
+        let cursor = term.grid().cursor.point;
+        if term.grid()[cursor.line][Column(0)].c != ' ' {
+            self.lines += 1;
+        }
+    }
+
+    fn after(&mut self, _term: &Term<L>) {}
+}
 
 fn size() -> TermSize {
     TermSize::new(COLUMNS, LINES)
 }
 
-fn through_screen(input: &[u8]) -> Duration {
+fn through_screen(input: &[u8], watched: bool) -> Duration {
     let mut screen = Screen::new(size(), Config::default(), Listener);
+    let mut watcher = Watcher::default();
     let started = Instant::now();
     for chunk in input.chunks(CHUNK) {
-        screen.feed(chunk, |_, _, _| {});
+        if watched {
+            screen.feed_watching(chunk, |_, _, _| {}, &mut watcher);
+        } else {
+            screen.feed(chunk, |_, _, _| {});
+        }
     }
-    started.elapsed()
+    let took = started.elapsed();
+    assert!(!watched || watcher.lines > 0, "line feeds were watched");
+    took
 }
 
 fn through_parser(input: &[u8]) -> Duration {
@@ -101,21 +127,22 @@ fn main() -> ExitCode {
     if !perilune_bench::benching() {
         return ExitCode::SUCCESS;
     }
-    let cases: [Case; 4] = [
-        ("plain lines", plain_lines),
-        ("coloured lines", coloured_lines),
-        ("wide text", wide_text),
-        ("full-screen redraws", full_screen_redraws),
+    let cases: [Case; 5] = [
+        ("plain lines", plain_lines, false),
+        ("coloured lines", coloured_lines, false),
+        ("wide text", wide_text, false),
+        ("full-screen redraws", full_screen_redraws, false),
+        ("plain lines, line feeds watched", plain_lines, true),
     ];
     let mut report = Report::new("Output throughput, share of bare alacritty_terminal parsing");
     let mut rates = Vec::new();
-    for (name, make) in cases {
+    for (name, make, watched) in cases {
         let input = make();
         // Alternating the two spreads any slowdown of the machine over both.
         let runs: Vec<(f64, f64)> = (0..RUNS)
             .map(|_| {
                 let parser = rate(input.len(), through_parser(&input));
-                let screen = rate(input.len(), through_screen(&input));
+                let screen = rate(input.len(), through_screen(&input, watched));
                 (screen, parser)
             })
             .collect();
