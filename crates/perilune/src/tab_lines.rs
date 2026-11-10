@@ -8,8 +8,11 @@ use iced::advanced::{Widget, mouse};
 use iced::border::Radius;
 use iced::{Background, Border, Color, Element, Length, Point, Rectangle, Size};
 
+use perilune_config::Variant;
+
+use crate::colors::to_iced;
 use crate::groups::GroupId;
-use crate::tab_bar::{BAR_PADDING, Item, LINE, Placed, TAB_RADIUS};
+use crate::tab_bar::{BAR_PADDING, Item, LINE, Placed, TAB_RADIUS, group_fill};
 use crate::workspace::WindowState;
 
 /// How far the line runs on past the group's last tab when that tab is in front: past
@@ -142,7 +145,15 @@ pub struct GroupLines {
 }
 
 impl GroupLines {
-    pub fn new(lines: Vec<(Underline, Color)>) -> Self {
+    /// The line of each open group in `state`, in its colour over `variant` themes.
+    pub fn of(state: &WindowState, placed: &[Placed], variant: Variant) -> Self {
+        let lines = underlines(state, placed)
+            .into_iter()
+            .filter_map(|line| {
+                let group = state.group(line.group)?;
+                Some((line, to_iced(group_fill(group.color, variant))))
+            })
+            .collect();
         Self { lines }
     }
 }

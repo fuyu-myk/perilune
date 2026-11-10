@@ -58,7 +58,7 @@ impl TriggerConfig {
     pub const MAX_TRIGGERS: usize = 64;
     pub const MAX_REGEX_BYTES: usize = 1024;
     /// The most memory one compiled regex may take.
-    const COMPILED_LIMIT: usize = 1 << 20;
+    pub const COMPILED_LIMIT: usize = 1 << 20;
 
     /// A trigger listening for `regex` and doing nothing yet.
     pub fn new(regex: &str) -> Self {

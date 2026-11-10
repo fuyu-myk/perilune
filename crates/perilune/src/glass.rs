@@ -15,6 +15,22 @@ pub fn background_alpha(config: &perilune_config::Config) -> f32 {
     }
 }
 
+/// On macOS the window's content extends under a transparent title bar.
+pub fn content_under_titlebar() -> window::settings::PlatformSpecific {
+    #[cfg(target_os = "macos")]
+    {
+        window::settings::PlatformSpecific {
+            titlebar_transparent: true,
+            fullsize_content_view: true,
+            ..window::settings::PlatformSpecific::default()
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        window::settings::PlatformSpecific::default()
+    }
+}
+
 /// What sits behind a window's content.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Backdrop {

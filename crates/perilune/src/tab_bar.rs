@@ -94,7 +94,7 @@ fn runs(state: &WindowState) -> Vec<Run<'_>> {
 }
 
 /// How far below the top of the bar a chip starts: centred.
-const fn chip_top() -> f32 {
+pub const fn chip_top() -> f32 {
     (TAB_BAR_HEIGHT - CHIP_HEIGHT) / 2.0
 }
 
@@ -422,15 +422,10 @@ pub fn view<'a>(app: &'a App, window: window::Id, state: &WindowState) -> Elemen
         .height(TAB_BAR_HEIGHT)
         .padding([BAR_PADDING.0, BAR_PADDING.1])
         .width(Fill);
-    let lines = crate::tab_lines::underlines(state, &placed)
-        .into_iter()
-        .filter_map(|line| {
-            let group = state.group(line.group)?;
-            Some((line, to_iced(group_fill(group.color, app.palette.variant))))
-        })
-        .collect();
+    let lines = crate::tab_lines::GroupLines::of(state, &placed, app.palette.variant);
+    let dots = crate::tab_dots::Dots::of(app, state, &placed);
     // Held to the bar's height, since the lines fill whatever they are given.
-    stack![bar, crate::tab_lines::GroupLines::new(lines)]
+    stack![bar, lines, dots]
         .width(Fill)
         .height(TAB_BAR_HEIGHT)
         .into()

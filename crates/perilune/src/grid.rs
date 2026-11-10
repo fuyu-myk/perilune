@@ -185,7 +185,12 @@ fn summary(
 }
 
 /// Hint labels over the cells they start on, in colours that stand out from any text.
-fn label(cells: &mut Vec<FrameCell>, options: &FrameOptions<'_>, shown: &Shown, columns: usize) {
+pub(crate) fn label(
+    cells: &mut Vec<FrameCell>,
+    options: &FrameOptions<'_>,
+    shown: &Shown,
+    columns: usize,
+) {
     let palette = options.palette;
     let style = CellStyle {
         fg: palette.background,

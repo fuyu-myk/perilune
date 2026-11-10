@@ -1,5 +1,6 @@
 //! A pane is a client of one session host plus a local copy of its screen.
 
+use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use std::time::{Duration, Instant};
@@ -11,6 +12,7 @@ use perilune_client::{
 use perilune_config::Paths;
 use perilune_proto::{AttachRequest, HostMessage, MarkKey, SessionId, SessionInfo, WinSize};
 use perilune_safety::text::strip;
+use perilune_term::alacritty_terminal::Term;
 use perilune_term::alacritty_terminal::event::{Event as TermEvent, EventListener, WindowSize};
 use perilune_term::alacritty_terminal::grid::Dimensions;
 use perilune_term::alacritty_terminal::index::Point as GridPoint;
@@ -19,9 +21,13 @@ use perilune_term::alacritty_terminal::term::{Config as TermConfig, TermMode};
 use perilune_term::alacritty_terminal::vte::ansi::Rgb;
 use perilune_term::{Marker, Screen, TermSize, sanitize_title};
 
+use crate::blocks::Shown;
 use crate::colors::RenderPalette;
 use crate::events::{self, AppEvent};
 use crate::marks::PromptMarks;
+use crate::triggers::SharedRules;
+use crate::triggers::highlight::{HighlightCache, Highlights};
+use crate::triggers::watch::{Source, Watch, WatchState};
 
 pub type PaneId = u64;
 
@@ -109,6 +115,12 @@ pub struct Pane {
     /// The alternate screen is up, as full-screen programs use.
     tui: Arc<AtomicBool>,
     reported_size: Arc<Mutex<WinSize>>,
+    triggers: SharedRules,
+    highlights: Mutex<HighlightCache>,
+    /// A trigger matched out of sight; its tab shows a dot until looked at.
+    pub marked: bool,
+    /// When each trigger last notified about this pane.
+    pub notified: crate::triggers::alert::Notified,
 }
 
 pub struct StartOptions<'a> {
@@ -117,6 +129,7 @@ pub struct StartOptions<'a> {
     pub term_config: TermConfig,
     pub palette: Arc<RwLock<RenderPalette>>,
     pub replay_scrollback: bool,
+    pub triggers: SharedRules,
 }
 
 impl Pane {
@@ -151,6 +164,8 @@ impl Pane {
             size: Arc::clone(&reported_size),
             released: Arc::clone(&released),
             sync_timer: Arc::default(),
+            triggers: options.triggers.clone(),
+            source: Cell::default(),
         };
         let paths = options.paths.clone();
         let replay = options.replay_scrollback;
@@ -178,7 +193,20 @@ impl Pane {
             new_session,
             released,
             reported_size,
+            triggers: options.triggers,
+            highlights: Mutex::default(),
+            marked: false,
+            notified: crate::triggers::alert::Notified::default(),
         }
+    }
+
+    /// What triggers colour on the rows `shown` draws, from `screen`, this pane's screen.
+    pub fn highlights(&self, screen: &PaneScreen, shown: &Shown) -> Arc<Highlights> {
+        let rules = self.triggers.current();
+        self.highlights
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(screen, shown, &rules)
     }
 
     pub fn screen(&self) -> MutexGuard<'_, PaneScreen> {
@@ -311,6 +339,9 @@ struct Reader {
     sync_timer: Arc<AtomicBool>,
     running: Arc<AtomicBool>,
     tui: Arc<AtomicBool>,
+    triggers: SharedRules,
+    /// Whether the lines being finished are output, from the shell's markers.
+    source: Cell<Source>,
 }
 
 /// The key the session's shell plugin marks its commands with, asked on a connection of
@@ -336,6 +367,7 @@ enum Ending {
 
 impl Reader {
     fn run(self, paths: &Paths, origin: Origin, replay_scrollback: bool) {
+        let mut watched = WatchState::default();
         let mut attached = match self.connect(paths, origin, replay_scrollback) {
             Ok(attached) => attached,
             Err(err) => {
@@ -358,7 +390,7 @@ impl Reader {
                 sender: attached.sender.clone(),
                 info: Box::new(attached.info),
             });
-            if self.pump(&attached.sender, attached.receiver) == Ending::Closed {
+            if self.pump(&attached.sender, attached.receiver, &mut watched) == Ending::Closed {
                 return;
             }
             let worth_retrying =
@@ -404,16 +436,17 @@ impl Reader {
         })
     }
 
-    fn pump(&self, sender: &SessionSender, mut receiver: SessionReceiver) -> Ending {
+    fn pump(
+        &self,
+        sender: &SessionSender,
+        mut receiver: SessionReceiver,
+        watched: &mut WatchState,
+    ) -> Ending {
         loop {
             match receiver.recv() {
-                Ok(Some(HostMessage::Output(bytes) | HostMessage::Snapshot(bytes))) => {
-                    self.feed(&bytes);
-                    self.answer_terminal_events(sender);
-                    if !self.dirty.swap(true, Ordering::AcqRel) {
-                        events::send(AppEvent::Dirty(self.id));
-                    }
-                }
+                Ok(Some(HostMessage::Output(bytes))) => self.show(sender, &bytes, Some(watched)),
+                // A snapshot repeats what was shown before, or printed while detached.
+                Ok(Some(HostMessage::Snapshot(bytes))) => self.show(sender, &bytes, None),
                 Ok(Some(HostMessage::CommandFinished(record))) => {
                     events::send(AppEvent::CommandFinished {
                         pane: self.id,
@@ -437,7 +470,16 @@ impl Reader {
         }
     }
 
-    fn feed(&self, bytes: &[u8]) {
+    /// Takes output in, watched for triggers when `watched` is given.
+    fn show(&self, sender: &SessionSender, bytes: &[u8], watched: Option<&mut WatchState>) {
+        self.feed(bytes, watched);
+        self.answer_terminal_events(sender);
+        if !self.dirty.swap(true, Ordering::AcqRel) {
+            events::send(AppEvent::Dirty(self.id));
+        }
+    }
+
+    fn feed(&self, bytes: &[u8], watched: Option<&mut WatchState>) {
         let mut cwd = None;
         let mut opens = Vec::new();
         let mut layouts = Vec::new();
@@ -451,8 +493,12 @@ impl Reader {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         marks.before_output(bytes);
-        screen.feed(bytes, |term, segment, marker| {
+        let source = &self.source;
+        let on_segment = |term: &mut Term<PaneListener>,
+                          segment: &[u8],
+                          marker: Option<&Marker>| {
             marks.observe(term, segment.len(), marker);
+            source.set(source.get().after(term, marker));
             match marker {
                 Some(Marker::WorkingDirectory { host, path }) => {
                     cwd = Some((host.clone(), path.clone()))
@@ -468,7 +514,22 @@ impl Reader {
                 Some(Marker::PanelClosed) => panels.push(AppEvent::PanelClosed(self.id)),
                 _ => {}
             }
-        });
+        };
+        let rules = self.triggers.current();
+        let mut hits = Vec::new();
+        match watched.filter(|_| rules.reports()) {
+            Some(state) => {
+                state.begin(bytes.len(), &rules);
+                let mut watch = Watch {
+                    state: &mut *state,
+                    rules: &rules,
+                    source,
+                };
+                screen.feed_watching(bytes, on_segment, &mut watch);
+                hits = state.take_hits();
+            }
+            None => screen.feed(bytes, on_segment),
+        }
         drop(marks);
         crate::copy_mode::apply::clamp(screen.term_mut());
         let alternate = screen.term().mode().contains(TermMode::ALT_SCREEN);
@@ -510,6 +571,12 @@ impl Reader {
                 pane: self.id,
                 path,
                 remote: (!perilune_pty::is_local_host(&host)).then_some(host),
+            });
+        }
+        if !hits.is_empty() {
+            events::send(AppEvent::Triggered {
+                pane: self.id,
+                hits,
             });
         }
     }

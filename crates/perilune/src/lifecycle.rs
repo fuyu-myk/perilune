@@ -241,6 +241,7 @@ impl App {
             AppEvent::PanelClosed(pane) => self.panel_closed(pane),
             // Every update looks for full-screen programs coming and going.
             AppEvent::Tui(_) => {}
+            AppEvent::Triggered { pane, hits } => self.on_triggered(pane, &hits),
             AppEvent::CommandFinished { pane, record } => {
                 // Also covers a panel that ended without saying so, as when killed.
                 self.panel_closed(pane);

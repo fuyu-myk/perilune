@@ -17,6 +17,7 @@ use crate::blocks::Shown;
 use crate::colors::RenderPalette;
 use crate::grid::{FrameOptions, build_frame};
 use crate::pane::Pane;
+use crate::triggers::paint::paint_frame;
 
 const MULTI_CLICK: Duration = Duration::from_millis(400);
 
@@ -372,6 +373,7 @@ impl Widget<Message, iced::Theme, iced::Renderer> for TerminalView<'_> {
         let screen = self.pane.screen();
         // Folds are read under the same lock as the grid, so rows and lines agree.
         let shown = Shown::of(screen.term(), &self.pane.marks());
+        let highlights = self.pane.highlights(&screen, &shown);
         let options = FrameOptions {
             palette: self.palette,
             focused: self.focused,
@@ -382,7 +384,8 @@ impl Widget<Message, iced::Theme, iced::Renderer> for TerminalView<'_> {
             hint_labels: &self.hint_labels,
             shown: Some(&shown),
         };
-        let frame = build_frame(screen.term(), screen.images(), &options);
+        let mut frame = build_frame(screen.term(), screen.images(), &options);
+        paint_frame(&mut frame, screen.term(), &options, &highlights);
         drop(screen);
         let primitive = TerminalPrimitive {
             id: self.pane.id,

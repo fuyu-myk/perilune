@@ -11,11 +11,12 @@ use crate::app::App;
 use crate::chrome::truncate;
 use crate::pane::PaneId;
 
-const MIN_GAP: Duration = Duration::from_secs(2);
+/// The least time between any two notifications.
+pub const MIN_GAP: Duration = Duration::from_secs(2);
 
 impl App {
     /// Whether the pane's tab is in front in a focused window.
-    fn in_sight(&self, pane: PaneId) -> bool {
+    pub fn in_sight(&self, pane: PaneId) -> bool {
         crate::workspace::find_window(self.windows.iter(), pane)
             .and_then(|(window, tab)| {
                 self.windows
@@ -101,7 +102,7 @@ fn human_duration(ms: u64) -> String {
 }
 
 /// Text travels as arguments, never inside the script, so it cannot inject AppleScript.
-fn show(title: &str, body: &str) {
+pub fn show(title: &str, body: &str) {
     let spawned = if cfg!(target_os = "macos") {
         Command::new("/usr/bin/osascript")
             .args([

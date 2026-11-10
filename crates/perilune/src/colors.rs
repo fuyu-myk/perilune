@@ -1,6 +1,6 @@
 //! The active theme resolved into the colors the grid and chrome need.
 
-use perilune_config::{Rgb, Theme, Variant};
+use perilune_config::{ColorRef, Rgb, Theme, Variant};
 use perilune_render::Srgb;
 use perilune_term::alacritty_terminal::term::color::Colors;
 use perilune_term::alacritty_terminal::vte::ansi::{Color, NamedColor};
@@ -54,6 +54,14 @@ impl RenderPalette {
             selection_background: srgb(palette.selection_background),
             selection_foreground: palette.selection_foreground.map(srgb),
             indexed,
+        }
+    }
+
+    /// A colour from config: a theme slot, so it follows the theme, or a fixed one.
+    pub fn color(&self, color: ColorRef) -> Srgb {
+        match color {
+            ColorRef::Ansi(ansi) => self.indexed[usize::from(ansi.0 & 15)],
+            ColorRef::Rgb(rgb) => srgb(rgb),
         }
     }
 

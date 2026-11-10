@@ -79,6 +79,7 @@ pub struct App {
     pub theme: Theme,
     pub palette: RenderPalette,
     pub shared_palette: Arc<RwLock<RenderPalette>>,
+    pub triggers: crate::triggers::SharedRules,
     pub iced_theme: iced::Theme,
     pub system_variant: Variant,
     pub font: FontSpec,
@@ -160,6 +161,7 @@ pub fn boot() -> (App, Task<Message>) {
         bindings: config.keys.app_bindings(),
         iced_theme: crate::chrome::iced_theme(&theme),
         shared_palette: Arc::new(RwLock::new(palette.clone())),
+        triggers: crate::triggers::SharedRules::new(&config.triggers),
         palette,
         theme,
         system_variant: Variant::Dark,
@@ -214,22 +216,6 @@ pub fn boot() -> (App, Task<Message>) {
     )
 }
 
-/// On macOS the window's content extends under a transparent title bar.
-fn content_under_titlebar() -> window::settings::PlatformSpecific {
-    #[cfg(target_os = "macos")]
-    {
-        window::settings::PlatformSpecific {
-            titlebar_transparent: true,
-            fullsize_content_view: true,
-            ..window::settings::PlatformSpecific::default()
-        }
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        window::settings::PlatformSpecific::default()
-    }
-}
-
 fn font_spec(config: &Config, delta: f32) -> FontSpec {
     FontSpec {
         family: config.app.font_family.clone(),
@@ -246,7 +232,7 @@ impl App {
             min_size: Some(Size::new(320.0, 200.0)),
             exit_on_close_request: false,
             transparent: cfg!(target_os = "macos") || self.config.app.opacity < 1.0,
-            platform_specific: content_under_titlebar(),
+            platform_specific: crate::glass::content_under_titlebar(),
             ..window::Settings::default()
         }));
         self.windows.insert(id, WindowState::new());
@@ -339,6 +325,7 @@ impl App {
     pub fn update(&mut self, message: Message) -> Task<Message> {
         let task = Task::batch([self.dispatch(message), self.follow_tuis()]);
         self.drop_stale_popovers();
+        self.clear_seen_marks();
         // An open files sidebar follows its window's focused pane wherever that moved.
         if self.windows.values().any(|state| state.files.is_some()) || self.files_watcher.is_some()
         {
@@ -566,6 +553,7 @@ impl App {
             term_config: self.term_config(),
             palette: Arc::clone(&self.shared_palette),
             replay_scrollback: self.config.session.replay_scrollback,
+            triggers: self.triggers.clone(),
         };
         let pane = Pane::start(id, origin, options);
         self.panes.insert(id, pane);
@@ -697,6 +685,7 @@ impl App {
         self.widget_font = perilune_render::widget_font(&self.config.app.font_family);
         self.refresh_cells();
         self.apply_theme();
+        self.triggers.set(&self.config.triggers);
         if let Some(menu) = &self.menu {
             menu.refresh(&self.bindings);
         }

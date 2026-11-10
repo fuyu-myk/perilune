@@ -3754,6 +3754,7 @@ dependencies = [
  "perilune-term",
  "perilune-trust",
  "png 0.18.1",
+ "regex",
  "serde",
  "serde_json",
  "tempfile",

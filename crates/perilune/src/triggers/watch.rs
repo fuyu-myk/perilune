@@ -1,0 +1,346 @@
+//! Lines checked for triggers that notify or mark the tab, each once, as a line feed
+//! finishes it. A line feed runs once, so redraws and resizes never check a line again,
+//! and a line that scrolls away in the same chunk was checked before it went. A line
+//! still being written waits for its line feed: until then the program may rewrite it,
+//! as progress bars do, and a chunk can end part way through a word.
+//!
+//! A program that redraws lines in place, as some agents do while they work, finishes
+//! the same line on the same row again; that is not news, so it is not reported again.
+
+use std::cell::Cell;
+use std::collections::VecDeque;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+
+use perilune_term::alacritty_terminal::Term;
+use perilune_term::alacritty_terminal::grid::Dimensions;
+use perilune_term::alacritty_terminal::index::Line;
+use perilune_term::alacritty_terminal::term::TermMode;
+use perilune_term::{LineFeeds, Marker};
+
+use super::line::{self, MAX_LINE_CHARS};
+use super::{Hit, Rules};
+
+/// Cells a chunk may read per byte it brings. Printing a line takes a byte per cell, so
+/// only lines finished again and again, as by moving up and feeding a line, run short.
+const BUDGET_PER_BYTE: usize = 4;
+/// What unspent budget builds up to, for a synchronized update that lands all at once.
+const MAX_BUDGET: usize = 1 << 20;
+
+/// Where the lines being finished come from: a program, or the shell drawing its prompt
+/// and echoing the command line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Source {
+    /// Until the shell marks a prompt, every line counts as output.
+    #[default]
+    Output,
+    Shell,
+}
+
+impl Source {
+    /// Where lines come from once `marker` ends a segment of output. Full-screen
+    /// programs' markers are not the shell's.
+    pub fn after<T>(self, term: &Term<T>, marker: Option<&Marker>) -> Self {
+        if full_screen(term) {
+            return self;
+        }
+        match marker {
+            Some(Marker::CommandStart { .. }) => Source::Output,
+            Some(Marker::PromptStart | Marker::InputStart | Marker::CommandEnd { .. }) => {
+                Source::Shell
+            }
+            _ => self,
+        }
+    }
+}
+
+fn full_screen<T>(term: &Term<T>) -> bool {
+    term.mode().contains(TermMode::ALT_SCREEN)
+}
+
+fn hash(text: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    text.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// What a pane's watcher keeps from one chunk of output to the next.
+#[derive(Debug, Default)]
+pub struct WatchState {
+    /// What each row on screen last finished, top first, to tell a redraw from news.
+    rows: VecDeque<Option<u64>>,
+    /// Columns and rows `rows` was kept for; a resize rewraps every line.
+    size: (usize, usize),
+    /// Cells left to read.
+    budget: usize,
+    /// The version of the rules last watched for.
+    rules: u64,
+    /// The cursor's row while a line feed runs.
+    row: Option<Line>,
+    hits: Vec<Hit>,
+    #[cfg(test)]
+    read: usize,
+}
+
+impl WatchState {
+    /// Readies for a chunk of `bytes` bytes of output, to be watched for `rules`.
+    pub fn begin(&mut self, bytes: usize, rules: &Rules) {
+        // Output went unwatched while there were no rules to report, so what the rows
+        // finished since is unknown.
+        if self.rules != rules.version() {
+            self.rules = rules.version();
+            self.size = (0, 0);
+        }
+        let earned = bytes
+            .saturating_mul(BUDGET_PER_BYTE)
+            .saturating_add(MAX_LINE_CHARS);
+        self.budget = self.budget.saturating_add(earned).min(MAX_BUDGET);
+    }
+
+    /// The row the cursor is on, as a place in `rows`, after a resize clears them.
+    fn place<T>(&mut self, term: &Term<T>) -> Option<usize> {
+        let size = (term.columns(), term.screen_lines());
+        if self.size != size {
+            self.size = size;
+            self.rows = std::iter::repeat_n(None, size.1).collect();
+        }
+        usize::try_from(term.grid().cursor.point.line.0).ok()
+    }
+
+    /// Reads the line under the cursor, when the budget allows and it is news.
+    fn finished<T>(&mut self, term: &Term<T>) -> Option<String> {
+        let place = self.place(term)?;
+        let cursor = term.grid().cursor.point.line;
+        let start = line::start_of(term, cursor);
+        let rows = usize::try_from(cursor.0 - start.0 + 1).unwrap_or(usize::MAX);
+        if rows.saturating_mul(term.columns()) > self.budget {
+            return None;
+        }
+        let line = line::read(term, start);
+        self.budget = self.budget.saturating_sub(line.cost);
+        #[cfg(test)]
+        {
+            self.read += line.cost;
+        }
+        let key = (!line.text.is_empty()).then(|| hash(&line.text));
+        let slot = self.rows.get_mut(place)?;
+        if key.is_none() || *slot == key {
+            *slot = key;
+            return None;
+        }
+        *slot = key;
+        Some(line.text)
+    }
+
+    /// The shell finished a line on the cursor's row, which is no longer what it held.
+    fn forget<T>(&mut self, term: &Term<T>) {
+        if let Some(slot) = self.place(term).and_then(|place| self.rows.get_mut(place)) {
+            *slot = None;
+        }
+    }
+
+    /// The lines moved up past the row the line feed left: so do the rows' memories.
+    fn scrolled(&mut self) {
+        self.rows.pop_front();
+        self.rows.push_back(None);
+    }
+
+    /// The lines that matched since the last call, the first for each trigger.
+    pub fn take_hits(&mut self) -> Vec<Hit> {
+        std::mem::take(&mut self.hits)
+    }
+}
+
+/// Watches one chunk of output.
+pub struct Watch<'a> {
+    pub state: &'a mut WatchState,
+    pub rules: &'a Rules,
+    pub source: &'a Cell<Source>,
+}
+
+impl<L> LineFeeds<L> for Watch<'_> {
+    fn before(&mut self, term: &Term<L>) {
+        self.state.row = None;
+        if full_screen(term) {
+            return;
+        }
+        self.state.row = Some(term.grid().cursor.point.line);
+        if self.source.get() == Source::Shell {
+            self.state.forget(term);
+            return;
+        }
+        let Some(text) = self.state.finished(term) else {
+            return;
+        };
+        for rule in self.rules.reporting(&text) {
+            if !self.state.hits.iter().any(|hit| hit.trigger == rule.index) {
+                self.state.hits.push(Hit::of(rule, &text));
+            }
+        }
+    }
+
+    fn after(&mut self, term: &Term<L>) {
+        if self.state.row.take() == Some(term.grid().cursor.point.line) {
+            self.state.scrolled();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use perilune_config::TriggerConfig;
+    use perilune_term::alacritty_terminal::term::Config;
+    use perilune_term::{Screen, TermSize};
+
+    use super::*;
+    use crate::pane::PaneListener;
+    use crate::triggers::line::MAX_LINE_CHARS;
+    use crate::triggers::tests::reporting;
+
+    struct Watched {
+        screen: Screen<PaneListener>,
+        state: WatchState,
+        source: Cell<Source>,
+        rules: Rules,
+    }
+
+    impl Watched {
+        fn new(
+            columns: usize,
+            lines: usize,
+            scrollback: usize,
+            triggers: &[TriggerConfig],
+        ) -> Self {
+            let config = Config {
+                scrolling_history: scrollback,
+                ..Config::default()
+            };
+            Self {
+                screen: Screen::new(
+                    TermSize::new(columns, lines),
+                    config,
+                    PaneListener::default(),
+                ),
+                state: WatchState::default(),
+                source: Cell::new(Source::default()),
+                rules: Rules::compile(triggers),
+            }
+        }
+
+        /// Feeds a chunk as a pane's reader does, and the lines it reported.
+        fn feed(&mut self, bytes: &[u8]) -> Vec<String> {
+            let source = &self.source;
+            self.state.begin(bytes.len(), &self.rules);
+            let mut watch = Watch {
+                state: &mut self.state,
+                rules: &self.rules,
+                source,
+            };
+            self.screen.feed_watching(
+                bytes,
+                |term, _, marker| source.set(source.get().after(term, marker)),
+                &mut watch,
+            );
+            self.state
+                .take_hits()
+                .into_iter()
+                .map(|hit| hit.line)
+                .collect()
+        }
+    }
+
+    fn errors() -> Watched {
+        Watched::new(20, 4, 100, &[reporting("error")])
+    }
+
+    #[test]
+    fn a_line_is_reported_once_its_line_feed_finishes_it() {
+        let mut watched = errors();
+        assert_eq!(
+            watched.feed(b"ok\r\nerror one\r\nerror two\r\n"),
+            ["error one"]
+        );
+        assert_eq!(watched.feed(b"error thr"), Vec::<String>::new());
+        assert_eq!(watched.feed(b"ee"), Vec::<String>::new());
+        assert_eq!(watched.feed(b"\r\n"), ["error three"]);
+    }
+
+    #[test]
+    fn lines_that_scroll_away_within_a_chunk_are_still_checked() {
+        let mut watched = Watched::new(20, 3, 0, &[reporting("error")]);
+        let mut chunk = b"error early\r\n".to_vec();
+        chunk.extend(b"more\r\n".repeat(10));
+        assert_eq!(watched.feed(&chunk), ["error early"]);
+    }
+
+    #[test]
+    fn the_prompt_and_command_line_do_not_count_once_the_shell_marks_them() {
+        let mut watched = Watched::new(30, 6, 100, &[reporting("error")]);
+        let session = concat!(
+            "\x1b]133;A\x07$ \x1b]133;B\x07echo error\r\n",
+            "\x1b]133;C\x07error printed\r\n",
+            "\x1b]133;D;0\x07\x1b]133;A\x07$ error typed\r\n",
+        );
+        assert_eq!(watched.feed(session.as_bytes()), ["error printed"]);
+    }
+
+    #[test]
+    fn nothing_counts_while_a_full_screen_program_is_up() {
+        let mut watched = errors();
+        assert!(watched.feed(b"\x1b[?1049herror in vim\r\n").is_empty());
+        assert!(
+            watched.feed(b"\x1b]133;A\x07").is_empty(),
+            "its markers are not the shell's"
+        );
+        assert_eq!(watched.feed(b"\x1b[?1049lerror after\r\n"), ["error after"]);
+    }
+
+    #[test]
+    fn a_line_redrawn_in_place_is_not_news_but_a_changed_one_is() {
+        let mut watched = errors();
+        assert_eq!(watched.feed(b"error one\r\nnext"), ["error one"]);
+        assert!(watched.feed(b"\x1b[1A\r\x1b[2Kerror one\r\n").is_empty());
+        assert_eq!(
+            watched.feed(b"\x1b[1A\r\x1b[2Kerror two\r\n"),
+            ["error two"]
+        );
+    }
+
+    #[test]
+    fn new_triggers_start_without_memories_of_old_lines() {
+        let mut watched = errors();
+        assert_eq!(watched.feed(b"error one\r\nnext"), ["error one"]);
+        watched.rules = Rules::compile(&[reporting("error")]);
+        let redrawn = watched.feed(b"\x1b[1A\r\x1b[2Kerror one\r\n");
+        assert_eq!(
+            redrawn,
+            ["error one"],
+            "the old rules might have missed lines"
+        );
+    }
+
+    #[test]
+    fn the_same_line_printed_again_below_is_news() {
+        let mut watched = Watched::new(20, 3, 100, &[reporting("error")]);
+        for _ in 0..5 {
+            assert_eq!(watched.feed(b"error\r\n"), ["error"]);
+        }
+    }
+
+    #[test]
+    fn finishing_a_long_line_over_and_over_reads_only_so_much() {
+        let mut watched = Watched::new(100, 50, 100, &[reporting("x")]);
+        let long = "x".repeat(4000);
+        watched.feed(long.as_bytes());
+        // Each line feed finishes the long line again, which a byte or two cannot pay for.
+        let again = b"\x1b[1A\n".repeat(1000);
+        watched.feed(&again);
+        let allowed = 2 * MAX_LINE_CHARS + BUDGET_PER_BYTE * (long.len() + again.len());
+        assert!(watched.state.read > 4000, "{}", watched.state.read);
+        assert!(
+            watched.state.read <= allowed,
+            "{} > {allowed}",
+            watched.state.read
+        );
+    }
+}
