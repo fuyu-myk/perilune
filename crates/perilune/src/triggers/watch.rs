@@ -101,6 +101,16 @@ fn full_screen<T>(term: &Term<T>) -> bool {
     term.mode().contains(TermMode::ALT_SCREEN)
 }
 
+/// A line read as a line feed finished it.
+struct Finished {
+    /// Its last row's place among the rows remembered.
+    place: usize,
+    /// What it holds, when read to its end and not blank.
+    key: Option<u64>,
+    /// The pieces it was read in.
+    pieces: usize,
+}
+
 /// What a pane's watcher keeps from one chunk of output to the next.
 #[derive(Debug, Default)]
 pub struct WatchState {
@@ -153,13 +163,10 @@ impl WatchState {
         usize::try_from(term.grid().cursor.point.line.0).ok()
     }
 
-    /// Reads the line under the cursor into `pieces`, and how many it took when the line
-    /// is news, or none. A line the budget runs out on is not read to its end, and none
-    /// is read once the budget is spent.
-    fn finished<T>(&mut self, term: &Term<T>) -> usize {
-        let Some(place) = self.place(term).filter(|_| self.budget > 0) else {
-            return 0;
-        };
+    /// Reads the line under the cursor into `pieces`. A line the budget runs out on is not
+    /// read to its end, and none is read once the budget is spent.
+    fn finished<T>(&mut self, term: &Term<T>) -> Option<Finished> {
+        let place = self.place(term).filter(|_| self.budget > 0)?;
         let cursor = term.grid().cursor.point.line;
         // No further back than the budget could read.
         let rows = self.budget / (term.columns() + 1);
@@ -189,13 +196,18 @@ impl WatchState {
         {
             self.read += cost;
         }
-        let key = (complete && !empty).then(|| hasher.finish());
-        let Some(slot) = self.rows.get_mut(place) else {
-            return 0;
-        };
-        let news = key.is_some() && *slot != key;
-        *slot = key;
-        if news { used } else { 0 }
+        Some(Finished {
+            place,
+            key: (complete && !empty).then(|| hasher.finish()),
+            pieces: used,
+        })
+    }
+
+    /// Remembers what the row at `place` finished.
+    fn remember(&mut self, place: usize, key: Option<u64>) {
+        if let Some(slot) = self.rows.get_mut(place) {
+            *slot = key;
+        }
     }
 
     /// The shell finished a line on the cursor's row, which is no longer what it held.
@@ -239,10 +251,18 @@ impl<L> LineFeeds<L> for Watch<'_> {
             self.state.forget_row(term);
             return;
         }
-        let used = self.state.finished(term);
+        let Some(found) = self.state.finished(term) else {
+            return;
+        };
         let rules = self.rules;
         let state = &mut *self.state;
-        for piece in &state.pieces[..used] {
+        let seen = state.rows.get(found.place).copied().flatten();
+        if found.key.is_none() || seen == found.key {
+            state.remember(found.place, found.key);
+            return;
+        }
+        let mut checked = 0;
+        for piece in &state.pieces[..found.pieces] {
             if !state.clock.left() {
                 break;
             }
@@ -251,7 +271,11 @@ impl<L> LineFeeds<L> for Watch<'_> {
                     state.hits.push(Hit::of(rule, piece));
                 }
             }
+            checked += 1;
         }
+        // A line cut short for time is not remembered, so a redraw checks it again.
+        let whole = checked == found.pieces;
+        state.remember(found.place, found.key.filter(|_| whole));
     }
 
     // The rows remembered are the main screen's, which a full-screen program leaves alone.
@@ -515,6 +539,20 @@ mod tests {
             ["error b"],
             "each chunk has its own"
         );
+    }
+
+    #[test]
+    fn a_long_line_cut_short_for_time_is_checked_again_when_redrawn() {
+        let mut watched = Watched::new(100, 60, 200, &[reporting("FAIL")]);
+        watched.state.limit = Some(Duration::ZERO);
+        let line = format!("{}FAIL\r\n", "x".repeat(4500));
+        assert!(
+            watched.feed(line.as_bytes()).is_empty(),
+            "no time past its first piece"
+        );
+        watched.state.limit = None;
+        let redrawn = watched.feed(format!("\x1b[H{line}").as_bytes());
+        assert_eq!(redrawn.len(), 1, "its second piece was never checked");
     }
 
     #[test]
