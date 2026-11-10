@@ -470,6 +470,17 @@ mod tests {
     }
 
     #[test]
+    fn a_region_set_late_in_a_synchronized_update_applies_only_after_it_is_set() {
+        let mut watched = Watched::new(20, 4, 100, &[reporting("error")]);
+        assert!(watched.feed(b"a\r\nb\r\nc\r\n").is_empty());
+        // The line feed scrolls the whole screen; the region comes after it.
+        let update = watched.feed(b"\x1b[?2026herror X\r\n\x1b[1;2r\x1b[?2026l");
+        assert_eq!(update, ["error X"]);
+        let redrawn = watched.feed(b"\x1b[r\x1b[3;1H\x1b[2Kerror X\r\n");
+        assert!(redrawn.is_empty(), "a redraw: {redrawn:?}");
+    }
+
+    #[test]
     fn new_triggers_start_without_memories_of_old_lines() {
         let mut watched = errors();
         assert_eq!(watched.feed(b"error one\r\nnext"), ["error one"]);

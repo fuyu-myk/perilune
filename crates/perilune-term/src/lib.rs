@@ -79,6 +79,9 @@ pub struct Screen<L: EventListener> {
     /// The terminal keeps its scroll region to itself, so a snapshot repeats this copy.
     scroll_region: Option<ScrollRegion>,
     generation: u64,
+    /// The scroll region's rows as far as the parser has got, for watchers;
+    /// `scroll_region` is ahead of it while a synchronized update is held back.
+    parsed_region: (i32, i32),
 }
 
 impl<L: EventListener + Clone> Screen<L> {
@@ -93,6 +96,7 @@ impl<L: EventListener + Clone> Screen<L> {
             listener,
             scroll_region: None,
             generation: 0,
+            parsed_region: region_rows(None, size.lines),
         }
     }
 
@@ -304,19 +308,22 @@ impl<L: EventListener + Clone> Screen<L> {
     }
 
     fn advance_watching(&mut self, bytes: &[u8], feeds: Option<&mut (dyn LineFeeds<L> + '_)>) {
+        let mut followed = None;
         let fed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match feeds {
             Some(feeds) => {
-                let region = region_rows(self.scroll_region, self.term.screen_lines());
                 let mut watched = line_feeds::Watched {
                     term: &mut self.term,
                     feeds,
-                    region,
+                    region: self.parsed_region,
                 };
                 self.parser.advance(&mut watched, bytes);
+                followed = Some(watched.region);
             }
             None => self.parser.advance(&mut self.term, bytes),
         }));
+        self.settle_region(followed);
         if fed.is_err() {
+            self.parsed_region = region_rows(None, self.term.screen_lines());
             self.parser = Processor::new();
             let reset = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 self.parser.advance(&mut self.term, b"\x1bc");
@@ -338,17 +345,33 @@ impl<L: EventListener + Clone> Screen<L> {
             return;
         }
         self.changed();
-        match feeds {
+        let followed = match feeds {
             Some(feeds) => {
-                let region = region_rows(self.scroll_region, self.term.screen_lines());
                 let mut watched = line_feeds::Watched {
                     term: &mut self.term,
                     feeds,
-                    region,
+                    region: self.parsed_region,
                 };
                 self.parser.stop_sync(&mut watched);
+                Some(watched.region)
             }
-            None => self.parser.stop_sync(&mut self.term),
+            None => {
+                self.parser.stop_sync(&mut self.term);
+                None
+            }
+        };
+        self.settle_region(followed);
+    }
+
+    /// Keeps the region a watcher followed, or after output no watcher saw, takes the one
+    /// tracked from the bytes, once no synchronized update holds any back.
+    fn settle_region(&mut self, followed: Option<(i32, i32)>) {
+        match followed {
+            Some(region) => self.parsed_region = region,
+            None if self.sync_deadline().is_none() => {
+                self.parsed_region = region_rows(self.scroll_region, self.term.screen_lines());
+            }
+            None => {}
         }
     }
 
@@ -392,6 +415,7 @@ impl<L: EventListener + Clone> Screen<L> {
         }
         if size.columns != self.term.columns() || size.lines != self.term.screen_lines() {
             self.scroll_region = None;
+            self.parsed_region = region_rows(None, size.lines);
         }
         self.term.resize(size);
     }
