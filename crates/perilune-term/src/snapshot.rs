@@ -102,8 +102,8 @@ pub fn viewport<L>(term: &Term<L>, columns: usize, rows: usize) -> Vec<u8> {
         }
     }
     let point = grid.cursor.point;
-    let inside = usize::try_from(point.line.0).is_ok_and(|line| line < rows)
-        && point.column.0 < columns;
+    let inside =
+        usize::try_from(point.line.0).is_ok_and(|line| line < rows) && point.column.0 < columns;
     if inside && term.mode().contains(TermMode::SHOW_CURSOR) {
         place(&mut out, point.line.0, point.column.0, 0);
         out.push_str("\x1b[?25h");
@@ -112,7 +112,13 @@ pub fn viewport<L>(term: &Term<L>, columns: usize, rows: usize) -> Vec<u8> {
 }
 
 /// A row's cells up to `columns`, leaving out a wide character that would cross the edge.
-fn write_clipped_row(out: &mut String, grid: &Grid<Cell>, line: Line, pen: &mut Pen, columns: usize) {
+fn write_clipped_row(
+    out: &mut String,
+    grid: &Grid<Cell>,
+    line: Line,
+    pen: &mut Pen,
+    columns: usize,
+) {
     let row = &grid[line];
     let end = (0..grid.columns())
         .rev()
@@ -426,13 +432,20 @@ mod tests {
     #[test]
     fn a_smaller_terminal_sees_the_top_left_of_the_screen() {
         let mut owner = screen(8, 3);
-        owner.feed(b"abcdefgh\r\n\x1b[31mred\x1b[0m\r\n\xe4\xb8\xad\xe6\x96\x87x", |_, _, _| {});
+        owner.feed(
+            b"abcdefgh\r\n\x1b[31mred\x1b[0m\r\n\xe4\xb8\xad\xe6\x96\x87x",
+            |_, _, _| {},
+        );
         let mut viewer = screen(5, 2);
         viewer.feed(&viewport(owner.term(), 5, 2), |_, _, _| {});
         assert_eq!(lines(&viewer), ["abcde", "red"]);
         let mut narrow = screen(3, 3);
         narrow.feed(&viewport(owner.term(), 3, 3), |_, _, _| {});
-        assert_eq!(lines(&narrow), ["abc", "red", "中"], "a wide character never crosses the edge");
+        assert_eq!(
+            lines(&narrow),
+            ["abc", "red", "中"],
+            "a wide character never crosses the edge"
+        );
     }
 
     #[test]
@@ -443,7 +456,10 @@ mod tests {
         viewer.feed(b"stale\r\nstale\r\nstale\r\nstale", |_, _, _| {});
         viewer.feed(&viewport(owner.term(), 6, 4), |_, _, _| {});
         assert_eq!(lines(&viewer), ["ab", "cd", "", ""]);
-        assert_eq!(viewer.term().grid().cursor.point, owner.term().grid().cursor.point);
+        assert_eq!(
+            viewer.term().grid().cursor.point,
+            owner.term().grid().cursor.point
+        );
         assert!(viewer.term().mode().contains(TermMode::SHOW_CURSOR));
     }
 

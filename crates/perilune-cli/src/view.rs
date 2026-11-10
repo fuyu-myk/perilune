@@ -171,7 +171,9 @@ impl Watch {
         let owner_rows = self.screen.term().grid().screen_lines();
         if rows > owner_rows {
             let line = status_line(&self.label, self.control, columns);
-            out.extend_from_slice(format!("\x1b7\x1b[{rows};1H\x1b[7m{line}\x1b[0m\x1b8").as_bytes());
+            out.extend_from_slice(
+                format!("\x1b7\x1b[{rows};1H\x1b[7m{line}\x1b[0m\x1b8").as_bytes(),
+            );
         }
         let modes = input_modes(*self.screen.term().mode(), self.control);
         if modes != self.modes {
