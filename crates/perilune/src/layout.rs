@@ -23,8 +23,8 @@ pub struct PaneSeed {
     pub owner: Option<OwnerToken>,
     /// A remote pane's session name there.
     pub name: Option<SessionName>,
-    /// It watches `session` rather than owning it.
-    pub viewer: bool,
+    /// The session a viewer pane watches.
+    pub watches: Option<SessionId>,
 }
 
 /// Rebuilds a tab, asking `start` for a pane per leaf.
@@ -43,14 +43,14 @@ fn into_configuration(
             host,
             owner,
             name,
-            viewer,
+            watches,
         } => Configuration::Pane(start(PaneSeed {
             session,
             cwd,
             host,
             owner,
             name,
-            viewer,
+            watches,
         })),
         SavedNode::Split {
             vertical,
@@ -152,10 +152,8 @@ pub fn restore_groups(
 pub fn without_lost_viewers(node: SavedNode, live: &[SessionId]) -> Option<SavedNode> {
     match node {
         SavedNode::Pane {
-            session,
-            viewer: true,
-            ..
-        } if !session.is_some_and(|id| live.contains(&id)) => None,
+            watches: Some(id), ..
+        } if !live.contains(&id) => None,
         SavedNode::Split {
             vertical,
             ratio,
@@ -190,7 +188,7 @@ fn capture_node(
                 host,
                 owner,
                 name,
-                viewer,
+                watches,
             } = grid.get(*handle).map(|id| seed(*id)).unwrap_or_default();
             SavedNode::Pane {
                 session,
@@ -198,7 +196,7 @@ fn capture_node(
                 host,
                 owner,
                 name,
-                viewer,
+                watches,
             }
         }
         Node::Split {
@@ -239,7 +237,7 @@ mod tests {
             host: (id == 2).then(|| devbox.clone()),
             owner: None,
             name: None,
-            viewer: false,
+            watches: None,
         });
         let layout = SavedLayout {
             version: SavedLayout::VERSION,
@@ -282,7 +280,7 @@ mod tests {
                 host: None,
                 owner: None,
                 name: None,
-                viewer: false,
+                watches: None,
             }],
             active: 0,
             ..SavedWindow::default()
@@ -319,7 +317,7 @@ mod tests {
             host: None,
             owner: None,
             name: None,
-            viewer: false,
+            watches: None,
         }
     }
 
@@ -405,7 +403,7 @@ mod tests {
                     host: None,
                     owner: None,
                     name: None,
-                    viewer: false,
+                    watches: None,
                 };
                 2
             ],
@@ -449,8 +447,8 @@ mod tests {
             .unwrap();
         let watched: SessionId = "watchedx".parse().unwrap();
         let saved = capture(&window, &|id| PaneSeed {
-            session: Some(watched),
-            viewer: id == 2,
+            session: (id == 1).then_some(watched),
+            watches: (id == 2).then_some(watched),
             ..PaneSeed::default()
         });
         let node = saved.tabs[0].clone();
@@ -461,12 +459,12 @@ mod tests {
             seeds.len() as PaneId
         });
         assert_eq!(
-            seeds.iter().map(|seed| seed.viewer).collect::<Vec<_>>(),
-            [false, true]
+            seeds.iter().map(|seed| seed.watches).collect::<Vec<_>>(),
+            [None, Some(watched)]
         );
         let gone = without_lost_viewers(node, &[]).unwrap();
         assert!(
-            matches!(gone, SavedNode::Pane { viewer: false, .. }),
+            matches!(gone, SavedNode::Pane { watches: None, .. }),
             "the split closes around the viewer of a session that ended"
         );
     }

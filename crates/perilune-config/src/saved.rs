@@ -104,9 +104,11 @@ pub enum SavedNode {
         /// A remote pane's session name there, so one that ended starts again under it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<SessionName>,
-        /// The pane watches `session` rather than owning it.
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        viewer: bool,
+        /// The session a viewer pane watches. It is kept apart from `session`, which a
+        /// viewer pane leaves empty, so builds from before viewers start a fresh shell
+        /// there rather than take the session over.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        watches: Option<SessionId>,
     },
     Split {
         vertical: bool,
@@ -167,10 +169,9 @@ impl SavedNode {
             SavedNode::Pane {
                 session,
                 host: None,
-                viewer: false,
                 ..
             } => session.iter().copied().collect(),
-            SavedNode::Pane { .. } => Vec::new(),
+            SavedNode::Pane { host: Some(_), .. } => Vec::new(),
             SavedNode::Split { first, second, .. } => {
                 [first.sessions(), second.sessions()].concat()
             }
@@ -189,7 +190,7 @@ mod tests {
             host: None,
             owner: None,
             name: None,
-            viewer: false,
+            watches: None,
         }
     }
 
@@ -256,7 +257,7 @@ mod tests {
             host: Some("me@devbox".parse().unwrap()),
             owner: Some(OwnerToken::random().unwrap()),
             name: Some("api".parse().unwrap()),
-            viewer: false,
+            watches: None,
         };
         let json = serde_json::to_string(&remote).unwrap();
         assert!(json.contains(r#""host":"me@devbox""#), "{json}");
@@ -290,7 +291,7 @@ mod tests {
                         host: Some("devbox".parse().unwrap()),
                         owner: None,
                         name: None,
-                        viewer: false,
+                        watches: None,
                     },
                 ],
                 ..SavedWindow::default()
@@ -305,19 +306,50 @@ mod tests {
     #[test]
     fn viewer_panes_round_trip_and_own_no_session() {
         let watching = SavedNode::Pane {
-            session: Some("abcdefgh".parse().unwrap()),
-            cwd: None,
+            session: None,
+            cwd: Some("/tmp".into()),
             host: None,
             owner: None,
             name: None,
-            viewer: true,
+            watches: Some("abcdefgh".parse().unwrap()),
         };
         let json = serde_json::to_string(&watching).unwrap();
-        assert!(json.contains(r#""viewer":true"#), "{json}");
+        assert!(json.contains(r#""watches":"abcdefgh""#), "{json}");
         assert_eq!(serde_json::from_str::<SavedNode>(&json).unwrap(), watching);
         assert!(watching.sessions().is_empty());
         let owning = serde_json::to_string(&pane(Some("abcdefgh"))).unwrap();
-        assert!(!owning.contains("viewer"), "{owning}");
+        assert!(!owning.contains("watches"), "{owning}");
+    }
+
+    /// The node as builds from before viewers read it.
+    #[derive(Debug, PartialEq, Deserialize)]
+    #[serde(tag = "kind", rename_all = "lowercase")]
+    enum OldNode {
+        Pane {
+            session: Option<SessionId>,
+            cwd: Option<String>,
+        },
+    }
+
+    #[test]
+    fn builds_from_before_viewers_see_a_viewer_pane_as_a_fresh_shell() {
+        let watching = SavedNode::Pane {
+            session: None,
+            cwd: Some("/tmp".into()),
+            host: None,
+            owner: None,
+            name: None,
+            watches: Some("abcdefgh".parse().unwrap()),
+        };
+        let json = serde_json::to_string(&watching).unwrap();
+        assert_eq!(
+            serde_json::from_str::<OldNode>(&json).unwrap(),
+            OldNode::Pane {
+                session: None,
+                cwd: Some("/tmp".into())
+            },
+            "no session to take over, only a folder to start in"
+        );
     }
 
     #[test]

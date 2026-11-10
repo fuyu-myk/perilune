@@ -147,12 +147,9 @@ impl<F: Fn(SessionId) -> Option<SessionName>> Convert<'_, F> {
                 session,
                 cwd,
                 host: None,
-                viewer,
                 ..
             } => {
-                // A viewer pane's session is someone else's to bring back.
                 let name = session
-                    .filter(|_| !viewer)
                     .and_then(&self.name_of)
                     .filter(|name| !self.taken.contains(name));
                 if let Some(name) = &name {

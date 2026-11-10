@@ -129,8 +129,10 @@ impl App {
         if let Some(host) = seed.host.clone() {
             return self.remote_pane(window, host, seed);
         }
+        if let Some(watched) = seed.watches.filter(|id| attachable.contains(id)) {
+            return self.watch_pane(window, watched);
+        }
         match seed.session.filter(|id| attachable.contains(id)) {
-            Some(session) if seed.viewer => self.watch_pane(window, session),
             Some(session) => self.attach_pane(window, session),
             None => self.new_session_pane(window, seed.cwd),
         }
@@ -167,14 +169,14 @@ impl App {
     pub fn pane_seed(&self, id: PaneId) -> PaneSeed {
         let pane = self.panes.get(&id);
         PaneSeed {
-            session: pane.and_then(|pane| pane.saved_session().or_else(|| pane.watched_session())),
+            session: pane.and_then(Pane::saved_session),
             cwd: pane.and_then(|pane| pane.cwd.clone()),
             host: pane.and_then(|pane| pane.host().cloned()),
             owner: pane
                 .and_then(|pane| pane.machine.as_ref())
                 .and_then(|machine| machine.owner),
             name: pane.and_then(Pane::remote_name),
-            viewer: pane.is_some_and(|pane| pane.watching.is_some()),
+            watches: pane.and_then(Pane::watched_session),
         }
     }
 
