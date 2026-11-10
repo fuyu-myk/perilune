@@ -8,9 +8,10 @@ mod discovery;
 pub mod gemini;
 mod harness;
 pub mod layout;
+mod remote;
 mod spawn;
 
-use std::io;
+use std::io::{self, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -18,7 +19,7 @@ use std::time::Duration;
 use perilune_config::{PathError, Paths};
 use perilune_proto::{
     AttachRequest, ClientMessage, FrameError, HostMessage, MarkKey, PROTOCOL_VERSION,
-    REFRESHABLE_ENV, SessionId, SessionInfo, SessionName, WinSize, read_frame, write_frame,
+    REFRESHABLE_ENV, SessionId, SessionInfo, SessionName, WinSize, encode, read_frame, write_frame,
 };
 
 pub use agents::{
@@ -27,7 +28,8 @@ pub use agents::{
 };
 pub use discovery::{SessionEntry, list_sessions, live_sessions, prune_stale};
 pub use harness::{Harness, Homes, ResumeCommand};
-pub use spawn::{SpawnOptions, default_shell, sibling_binary, spawn_host};
+pub use remote::{RemoteError, SshSettings};
+pub use spawn::{SpawnOptions, default_shell, host_binary, sibling_binary, spawn_host};
 
 const QUERY_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -50,6 +52,8 @@ pub enum ClientError {
     #[error("the session host declined: {0}")]
     Refused(String),
     #[error(transparent)]
+    Remote(#[from] RemoteError),
+    #[error(transparent)]
     Frame(#[from] FrameError),
     #[error(transparent)]
     Io(#[from] io::Error),
@@ -59,28 +63,66 @@ pub type Result<T> = std::result::Result<T, ClientError>;
 
 /// A handshaken connection to one session host that is not yet attached.
 pub struct Connection {
-    stream: UnixStream,
+    link: Link,
     info: SessionInfo,
+}
+
+/// How a connection reaches its host: its socket on this machine, or ssh to another.
+enum Link {
+    Unix(UnixStream),
+    Ssh(Box<remote::SshLink>),
+}
+
+impl Read for Link {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Link::Unix(stream) => stream.read(buf),
+            Link::Ssh(ssh) => ssh.read(buf),
+        }
+    }
+}
+
+impl Write for Link {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        match self {
+            Link::Unix(stream) => stream.write(buf),
+            Link::Ssh(ssh) => ssh.write(buf),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self {
+            Link::Unix(stream) => stream.flush(),
+            Link::Ssh(ssh) => ssh.flush(),
+        }
+    }
+}
+
+/// Says hello to the host at the other end of `link` and returns what it says it runs.
+fn welcome(link: &mut Link) -> Result<SessionInfo> {
+    write_frame(link, &ClientMessage::hello())?;
+    match read_frame(link)? {
+        Some(HostMessage::Welcome { info, .. }) => Ok(info),
+        Some(HostMessage::Incompatible { version }) => {
+            Err(ClientError::Incompatible { host: version })
+        }
+        Some(_) => Err(ClientError::UnexpectedReply),
+        None => Err(ClientError::Closed),
+    }
 }
 
 impl Connection {
     pub fn open(paths: &Paths, id: SessionId) -> Result<Self> {
         let socket = paths.private_run_dir()?.join(format!("{id}.sock"));
-        let mut stream = match UnixStream::connect(&socket) {
+        let stream = match UnixStream::connect(&socket) {
             Ok(stream) => stream,
             Err(err) if is_gone(&err) => return Err(ClientError::NotRunning(id)),
             Err(err) => return Err(err.into()),
         };
         stream.set_read_timeout(Some(QUERY_TIMEOUT))?;
-        write_frame(&mut stream, &ClientMessage::hello())?;
-        match read_frame(&mut stream)? {
-            Some(HostMessage::Welcome { info, .. }) => Ok(Self { stream, info }),
-            Some(HostMessage::Incompatible { version }) => {
-                Err(ClientError::Incompatible { host: version })
-            }
-            Some(_) => Err(ClientError::UnexpectedReply),
-            None => Err(ClientError::Closed),
-        }
+        let mut link = Link::Unix(stream);
+        let info = welcome(&mut link)?;
+        Ok(Self { link, info })
     }
 
     pub fn info(&self) -> &SessionInfo {
@@ -141,38 +183,65 @@ impl Connection {
     }
 
     pub fn kill(mut self) -> Result<()> {
-        write_frame(&mut self.stream, &ClientMessage::Kill)?;
+        write_frame(&mut self.link, &ClientMessage::Kill)?;
+        if let Link::Ssh(ssh) = &mut self.link {
+            ssh.close();
+        }
         Ok(())
     }
 
     /// Takes over the session, returning the halves used to drive it.
     pub fn attach(mut self, request: AttachRequest) -> Result<(SessionSender, SessionReceiver)> {
-        write_frame(&mut self.stream, &ClientMessage::Attach(request))?;
-        self.stream.set_read_timeout(None)?;
-        let writer = self.stream.try_clone()?;
+        write_frame(&mut self.link, &ClientMessage::Attach(request))?;
+        let (sink, source) = match self.link {
+            Link::Unix(stream) => {
+                stream.set_read_timeout(None)?;
+                let writer = stream.try_clone()?;
+                (
+                    Sink::Unix(Arc::new(Mutex::new(writer))),
+                    Source::Unix(stream),
+                )
+            }
+            Link::Ssh(ssh) => {
+                let (outbox, reader) = ssh.split()?;
+                (Sink::Ssh(Arc::new(outbox)), Source::Ssh(reader))
+            }
+        };
         Ok((
-            SessionSender(Arc::new(Mutex::new(writer))),
+            SessionSender(sink),
             SessionReceiver {
-                stream: self.stream,
+                source,
                 info: self.info,
             },
         ))
     }
 
     fn request(&mut self, message: &ClientMessage) -> Result<HostMessage> {
-        write_frame(&mut self.stream, message)?;
-        read_frame(&mut self.stream)?.ok_or(ClientError::Closed)
+        write_frame(&mut self.link, message)?;
+        read_frame(&mut self.link)?.ok_or(ClientError::Closed)
     }
 }
 
 /// Cloneable sending half of an attached session.
 #[derive(Clone)]
-pub struct SessionSender(Arc<Mutex<UnixStream>>);
+pub struct SessionSender(Sink);
+
+#[derive(Clone)]
+enum Sink {
+    Unix(Arc<Mutex<UnixStream>>),
+    /// Queued, so a slow link never blocks the caller.
+    Ssh(Arc<remote::Outbox>),
+}
 
 impl SessionSender {
     pub fn send(&self, message: &ClientMessage) -> Result<()> {
-        let mut stream = self.0.lock().map_err(|_| ClientError::Closed)?;
-        write_frame(&mut *stream, message)?;
+        match &self.0 {
+            Sink::Unix(stream) => {
+                let mut stream = stream.lock().map_err(|_| ClientError::Closed)?;
+                write_frame(&mut *stream, message)?;
+            }
+            Sink::Ssh(outbox) => outbox.send(encode(message)?)?,
+        }
         Ok(())
     }
 
@@ -186,18 +255,41 @@ impl SessionSender {
 
     /// Detaches and closes the connection; the session keeps running.
     pub fn detach(&self) -> Result<()> {
-        self.send(&ClientMessage::Detach)?;
-        let stream = self.0.lock().map_err(|_| ClientError::Closed)?;
-        stream
-            .shutdown(std::net::Shutdown::Both)
-            .or_else(ignore_not_connected)?;
+        let sent = self.send(&ClientMessage::Detach);
+        match &self.0 {
+            Sink::Unix(stream) => {
+                sent?;
+                let stream = stream.lock().map_err(|_| ClientError::Closed)?;
+                stream
+                    .shutdown(std::net::Shutdown::Both)
+                    .or_else(ignore_not_connected)?;
+            }
+            Sink::Ssh(outbox) => {
+                outbox.finish();
+                sent?;
+            }
+        }
         Ok(())
     }
 }
 
 pub struct SessionReceiver {
-    stream: UnixStream,
+    source: Source,
     info: SessionInfo,
+}
+
+enum Source {
+    Unix(UnixStream),
+    Ssh(remote::SshReader),
+}
+
+impl Read for Source {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Source::Unix(stream) => stream.read(buf),
+            Source::Ssh(reader) => reader.read(buf),
+        }
+    }
 }
 
 impl SessionReceiver {
@@ -207,7 +299,7 @@ impl SessionReceiver {
 
     /// Blocks for the next message; `None` once the host closes the connection.
     pub fn recv(&mut self) -> Result<Option<HostMessage>> {
-        Ok(read_frame(&mut self.stream)?)
+        Ok(read_frame(&mut self.source)?)
     }
 }
 

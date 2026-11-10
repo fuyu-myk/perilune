@@ -150,7 +150,9 @@ pub fn default_shell() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("/bin/sh"))
 }
 
-fn host_binary() -> Option<PathBuf> {
+/// The perilune-host sessions start from: `$PERILUNE_HOST_BIN`, the one beside this
+/// program, or the first on PATH.
+pub fn host_binary() -> Option<PathBuf> {
     if let Some(explicit) = std::env::var_os("PERILUNE_HOST_BIN") {
         return Some(explicit.into());
     }

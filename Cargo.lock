@@ -3804,6 +3804,7 @@ dependencies = [
  "perilune-config",
  "perilune-proto",
  "perilune-pty",
+ "perilune-safety",
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
