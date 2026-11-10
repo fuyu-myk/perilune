@@ -3,9 +3,10 @@
 use perilune_term::alacritty_terminal::Term;
 use perilune_term::alacritty_terminal::event::EventListener;
 use perilune_term::alacritty_terminal::grid::{Dimensions, Scroll};
-use perilune_term::alacritty_terminal::index::{Column, Point, Side};
+use perilune_term::alacritty_terminal::index::{Boundary, Column, Direction, Point, Side};
 use perilune_term::alacritty_terminal::selection::{Selection, SelectionType};
 use perilune_term::alacritty_terminal::term::TermMode;
+use perilune_term::alacritty_terminal::term::search::RegexSearch;
 
 use super::keys::{Command, Page};
 
@@ -50,12 +51,25 @@ pub fn clamp<T>(term: &mut Term<T>) {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Outcome {
     Stay,
+    /// Open the search input.
+    Search(Direction),
     /// Copy the text, then leave copy mode.
     Copy(String),
     Leave,
 }
 
-pub fn apply<T: EventListener>(term: &mut Term<T>, command: Command) -> Outcome {
+/// What `n` and `N` repeat.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LastSearch {
+    pub query: String,
+    pub direction: Direction,
+}
+
+pub fn apply<T: EventListener>(
+    term: &mut Term<T>,
+    command: Command,
+    last: Option<&LastSearch>,
+) -> Outcome {
     match command {
         Command::Motion(motion) => term.vi_motion(motion),
         Command::Page(page) => turn_page(term, page),
@@ -63,11 +77,44 @@ pub fn apply<T: EventListener>(term: &mut Term<T>, command: Command) -> Outcome 
         Command::Bottom => term.vi_goto_point(Point::new(term.bottommost_line(), Column(0))),
         Command::Select(kind) => select(term, kind),
         Command::ClearSelection => term.selection = None,
+        Command::Search(direction) => return Outcome::Search(direction),
+        Command::SearchAgain { reverse } => {
+            if let Some(last) = last {
+                let direction = match (last.direction, reverse) {
+                    (direction, false) => direction,
+                    (Direction::Right, true) => Direction::Left,
+                    (Direction::Left, true) => Direction::Right,
+                };
+                jump(term, &last.query, direction);
+            }
+        }
         Command::Copy => return copied(term).map_or(Outcome::Leave, Outcome::Copy),
         Command::Leave => return Outcome::Leave,
         Command::G | Command::Nothing => {}
     }
     Outcome::Stay
+}
+
+/// Moves the cursor to the start of the next match of `query` past it, wrapping around
+/// the scrollback, with the query taken literally as the scrollback search takes it;
+/// false when nothing matches.
+pub fn jump<T: EventListener>(term: &mut Term<T>, query: &str, direction: Direction) -> bool {
+    if query.is_empty() {
+        return false;
+    }
+    let Ok(mut regex) = RegexSearch::new(&crate::search::literal(query)) else {
+        return false;
+    };
+    let cursor = term.vi_mode_cursor.point;
+    let origin = match direction {
+        Direction::Right => cursor.add(term, Boundary::None, 1),
+        Direction::Left => cursor.sub(term, Boundary::None, 1),
+    };
+    let Some(found) = term.search_next(&mut regex, origin, direction, Side::Left, None) else {
+        return false;
+    };
+    term.vi_goto_point(*found.start());
+    true
 }
 
 /// Whether a selection shows; a click leaves an empty one behind.
@@ -198,20 +245,23 @@ mod tests {
         let term = screen.term_mut();
         enter(term);
         let top = term.topmost_line();
-        assert_eq!(apply(term, Command::Motion(ViMotion::Up)), Outcome::Stay);
+        assert_eq!(
+            apply(term, Command::Motion(ViMotion::Up), None),
+            Outcome::Stay
+        );
         assert_eq!(cursor(&screen), (at(3, 2), 0));
         let term = screen.term_mut();
-        apply(term, Command::Top);
+        apply(term, Command::Top, None);
         assert_eq!(cursor(&screen), (Point::new(top, Column(0)), 16));
-        apply(screen.term_mut(), Command::Bottom);
+        apply(screen.term_mut(), Command::Bottom, None);
         assert_eq!(cursor(&screen), (at(4, 0), 0));
-        apply(screen.term_mut(), Command::Page(Page::HalfUp));
+        apply(screen.term_mut(), Command::Page(Page::HalfUp), None);
         assert_eq!(cursor(&screen), (at(2, 0), 2));
-        apply(screen.term_mut(), Command::Page(Page::Up));
+        apply(screen.term_mut(), Command::Page(Page::Up), None);
         assert_eq!(cursor(&screen), (at(-3, 0), 7));
-        apply(screen.term_mut(), Command::Page(Page::Down));
+        apply(screen.term_mut(), Command::Page(Page::Down), None);
         assert_eq!(cursor(&screen), (at(2, 0), 2));
-        apply(screen.term_mut(), Command::Page(Page::HalfDown));
+        apply(screen.term_mut(), Command::Page(Page::HalfDown), None);
         assert_eq!(cursor(&screen), (at(4, 0), 0));
     }
 
@@ -221,21 +271,21 @@ mod tests {
         let term = screen.term_mut();
         enter(term);
         term.vi_goto_point(at(0, 0));
-        apply(term, Command::Select(SelectionType::Simple));
-        apply(term, Command::Motion(ViMotion::SemanticRightEnd));
+        apply(term, Command::Select(SelectionType::Simple), None);
+        apply(term, Command::Motion(ViMotion::SemanticRightEnd), None);
         assert_eq!(copied(term).as_deref(), Some("hello"));
-        apply(term, Command::Select(SelectionType::Lines));
+        apply(term, Command::Select(SelectionType::Lines), None);
         assert_eq!(copied(term).as_deref(), Some("hello world\n"), "now lines");
-        apply(term, Command::Motion(ViMotion::Down));
+        apply(term, Command::Motion(ViMotion::Down), None);
         assert_eq!(copied(term).as_deref(), Some("hello world\nnext line\n"));
-        apply(term, Command::Select(SelectionType::Lines));
+        apply(term, Command::Select(SelectionType::Lines), None);
         assert!(term.selection.is_none(), "the same key again clears it");
         term.vi_goto_point(at(1, 1));
-        apply(term, Command::Select(SelectionType::Block));
-        apply(term, Command::Motion(ViMotion::Up));
-        apply(term, Command::Motion(ViMotion::Right));
+        apply(term, Command::Select(SelectionType::Block), None);
+        apply(term, Command::Motion(ViMotion::Up), None);
+        apply(term, Command::Motion(ViMotion::Right), None);
         assert_eq!(copied(term).as_deref(), Some("el\nex"));
-        assert_eq!(apply(term, Command::ClearSelection), Outcome::Stay);
+        assert_eq!(apply(term, Command::ClearSelection, None), Outcome::Stay);
         assert!(term.selection.is_none());
         assert!(is_on(term), "clearing the selection stays in copy mode");
     }
@@ -247,18 +297,69 @@ mod tests {
         enter(term);
         term.vi_goto_point(at(1, 1));
         assert_eq!(
-            apply(term, Command::Copy),
+            apply(term, Command::Copy, None),
             Outcome::Copy("abcdefghijKLM".to_owned()),
             "a wrapped line is one line"
         );
         term.vi_goto_point(at(2, 0));
-        assert_eq!(apply(term, Command::Copy), Outcome::Leave, "a blank line");
+        assert_eq!(
+            apply(term, Command::Copy, None),
+            Outcome::Leave,
+            "a blank line"
+        );
         term.vi_goto_point(at(3, 0));
-        apply(term, Command::Select(SelectionType::Simple));
-        apply(term, Command::Motion(ViMotion::Right));
-        assert_eq!(apply(term, Command::Copy), Outcome::Copy("la".to_owned()));
-        assert_eq!(apply(term, Command::Leave), Outcome::Leave);
-        assert_eq!(apply(term, Command::Nothing), Outcome::Stay);
+        apply(term, Command::Select(SelectionType::Simple), None);
+        apply(term, Command::Motion(ViMotion::Right), None);
+        assert_eq!(
+            apply(term, Command::Copy, None),
+            Outcome::Copy("la".to_owned())
+        );
+        assert_eq!(apply(term, Command::Leave, None), Outcome::Leave);
+        assert_eq!(apply(term, Command::Nothing, None), Outcome::Stay);
+    }
+
+    #[test]
+    fn searching_jumps_to_the_next_match_either_way_round_and_wraps() {
+        let mut screen = screen_with(20, 4, b"error one\r\nok\r\nerror two\r\n$ ");
+        let term = screen.term_mut();
+        enter(term);
+        assert!(jump(term, "error", Direction::Left));
+        assert_eq!(term.vi_mode_cursor.point, at(2, 0));
+        let last = LastSearch {
+            query: "error".to_owned(),
+            direction: Direction::Left,
+        };
+        let again = |reverse| Command::SearchAgain { reverse };
+        assert_eq!(apply(term, again(false), Some(&last)), Outcome::Stay);
+        assert_eq!(term.vi_mode_cursor.point, at(0, 0));
+        apply(term, again(true), Some(&last));
+        assert_eq!(term.vi_mode_cursor.point, at(2, 0));
+        apply(term, again(true), Some(&last));
+        assert_eq!(term.vi_mode_cursor.point, at(0, 0), "wraps around");
+        assert!(!jump(term, "missing", Direction::Right));
+        assert!(!jump(term, "", Direction::Right));
+        assert_eq!(term.vi_mode_cursor.point, at(0, 0), "stays put");
+        apply(term, again(false), None);
+        assert_eq!(term.vi_mode_cursor.point, at(0, 0), "nothing to repeat");
+        assert_eq!(
+            apply(term, Command::Search(Direction::Right), None),
+            Outcome::Search(Direction::Right)
+        );
+    }
+
+    #[test]
+    fn a_search_takes_the_selection_to_its_match() {
+        let mut screen = screen_with(20, 3, b"abc foo bar");
+        let term = screen.term_mut();
+        enter(term);
+        term.vi_goto_point(at(0, 0));
+        apply(term, Command::Select(SelectionType::Simple), None);
+        assert!(
+            !jump(term, "BAR", Direction::Right),
+            "capitals match exactly"
+        );
+        assert!(jump(term, "bar", Direction::Right));
+        assert_eq!(copied(term).as_deref(), Some("abc foo b"));
     }
 
     #[test]

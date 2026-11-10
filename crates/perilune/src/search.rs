@@ -1,4 +1,5 @@
 //! Scrollback search: a bar above the pane that walks matches from newest to oldest.
+//! Copy mode's `/` and `?` use the same bar to move its cursor to a match.
 
 use iced::widget::{button, container, row, text, text_input};
 use iced::{Element, Fill, Task, window};
@@ -24,6 +25,8 @@ pub struct SearchState {
     query: String,
     current: Option<Match>,
     missing: bool,
+    /// Copy mode opened the bar, to search this way from its cursor.
+    pub copy: Option<Direction>,
 }
 
 #[derive(Debug, Clone)]
@@ -31,6 +34,8 @@ pub enum SearchMessage {
     Query(String),
     Older,
     Newer,
+    /// Return in copy mode's bar: the cursor goes to the next match.
+    Jump,
 }
 
 impl SearchState {
@@ -40,6 +45,7 @@ impl SearchState {
             query: String::new(),
             current: None,
             missing: false,
+            copy: None,
         }
     }
 }
@@ -48,7 +54,7 @@ pub fn focus_input() -> Task<Message> {
     iced::widget::operation::focus(INPUT_ID)
 }
 
-fn literal(query: &str) -> String {
+pub(crate) fn literal(query: &str) -> String {
     query.chars().fold(String::new(), |mut escaped, c| {
         if REGEX_META.contains(c) {
             escaped.push('\\');
@@ -104,10 +110,27 @@ impl App {
         focus_input()
     }
 
+    pub fn open_copy_search(
+        &mut self,
+        window: window::Id,
+        pane: PaneId,
+        direction: Direction,
+    ) -> Task<Message> {
+        let state = SearchState {
+            copy: Some(direction),
+            ..SearchState::new(pane)
+        };
+        self.overlays.insert(window, Overlay::Search(state));
+        focus_input()
+    }
+
     pub fn on_search(&mut self, window: window::Id, message: SearchMessage) -> Task<Message> {
         let Some(Overlay::Search(state)) = self.overlays.get_mut(&window) else {
             return Task::none();
         };
+        if let Some(direction) = state.copy {
+            return self.on_copy_search(window, direction, message);
+        }
         let Some(pane) = self.panes.get(&state.pane) else {
             return Task::none();
         };
@@ -124,7 +147,9 @@ impl App {
                 }
                 find(term, &state.query, None, true)
             }
-            SearchMessage::Older => find(term, &state.query, state.current.as_ref(), true),
+            SearchMessage::Older | SearchMessage::Jump => {
+                find(term, &state.query, state.current.as_ref(), true)
+            }
             SearchMessage::Newer => find(term, &state.query, state.current.as_ref(), false),
         };
         state.missing = found.is_none() && state.current.is_none();
@@ -134,33 +159,78 @@ impl App {
         }
         Task::none()
     }
+
+    /// Typing only edits the query; Return moves the cursor to the next match and
+    /// closes the bar, or says there is none.
+    fn on_copy_search(
+        &mut self,
+        window: window::Id,
+        direction: Direction,
+        message: SearchMessage,
+    ) -> Task<Message> {
+        let Some(Overlay::Search(state)) = self.overlays.get_mut(&window) else {
+            return Task::none();
+        };
+        match message {
+            SearchMessage::Query(query) => {
+                state.query = query;
+                state.missing = false;
+            }
+            SearchMessage::Jump => {
+                let found = state.query.is_empty()
+                    || self.panes.get_mut(&state.pane).is_some_and(|pane| {
+                        crate::copy_mode::search(pane, &state.query, direction)
+                    });
+                if found {
+                    self.overlays.remove(&window);
+                } else {
+                    state.missing = true;
+                }
+            }
+            SearchMessage::Older | SearchMessage::Newer => {}
+        }
+        Task::none()
+    }
 }
 
 pub fn bar<'a>(app: &'a App, window: window::Id, state: &'a SearchState) -> Element<'a, Message> {
     let send =
         move |message: SearchMessage| Message::Overlay(window, OverlayMessage::Search(message));
-    let input = text_input("Search scrollback", &state.query)
+    let (placeholder, submit) = match state.copy {
+        Some(Direction::Right) => ("Search down", SearchMessage::Jump),
+        Some(Direction::Left) => ("Search up", SearchMessage::Jump),
+        None => ("Search scrollback", SearchMessage::Older),
+    };
+    let input = text_input(placeholder, &state.query)
         .id(INPUT_ID)
         .on_input(move |query| send(SearchMessage::Query(query)))
-        .on_submit(send(SearchMessage::Older))
+        .on_submit(send(submit))
         .size(13)
         .padding(6)
         .width(260);
     let status = if state.missing { "No matches" } else { "" };
-    let controls = row![
-        input,
-        button(text("Older").size(12))
-            .on_press(send(SearchMessage::Older))
-            .style(button::secondary),
-        button(text("Newer").size(12))
-            .on_press(send(SearchMessage::Newer))
-            .style(button::secondary),
-        text(status).size(12).style(text::secondary),
-        iced::widget::Space::new().width(Fill),
-        button(text("Done").size(12)).on_press(Message::Overlay(window, OverlayMessage::Cancel)),
-    ]
-    .spacing(8)
-    .align_y(iced::Center);
+    // Copy mode's bar finds one match; n and N walk on from there.
+    let walk = state.copy.is_none().then(|| {
+        row![
+            button(text("Older").size(12))
+                .on_press(send(SearchMessage::Older))
+                .style(button::secondary),
+            button(text("Newer").size(12))
+                .on_press(send(SearchMessage::Newer))
+                .style(button::secondary),
+        ]
+        .spacing(8)
+    });
+    let controls = row![input]
+        .push(walk)
+        .push(text(status).size(12).style(text::secondary))
+        .push(iced::widget::Space::new().width(Fill))
+        .push(
+            button(text("Done").size(12))
+                .on_press(Message::Overlay(window, OverlayMessage::Cancel)),
+        )
+        .spacing(8)
+        .align_y(iced::Center);
     container(container(controls).padding(8).style(card_style(app)))
         .padding([6, 10])
         .width(Fill)

@@ -6,19 +6,34 @@ pub mod keys;
 
 use iced::keyboard::{Key, Modifiers};
 use iced::{Task, window};
+use perilune_term::alacritty_terminal::index::Direction;
 
-use apply::Outcome;
 pub use apply::is_on;
+use apply::{LastSearch, Outcome};
 use keys::Command;
 
 use crate::app::{App, Message};
-use crate::pane::PaneId;
+use crate::overlay::Overlay;
+use crate::pane::{Pane, PaneId};
 
 /// What copy mode remembers between keys in a pane.
 #[derive(Debug, Default)]
 pub struct CopyState {
     /// The key before was a lone `g`.
     after_g: bool,
+    search: Option<LastSearch>,
+}
+
+/// Searches from the copy cursor of a pane in copy mode, and remembers the search for
+/// `n` and `N`; false when nothing matches.
+pub fn search(pane: &mut Pane, query: &str, direction: Direction) -> bool {
+    pane.copy.search = Some(LastSearch {
+        query: query.to_owned(),
+        direction,
+    });
+    let mut screen = pane.screen();
+    let term = screen.term_mut();
+    is_on(term) && apply::jump(term, query, direction)
 }
 
 impl App {
@@ -44,11 +59,15 @@ impl App {
         }
     }
 
-    pub fn leave_copy_mode(&mut self, pane: PaneId) {
-        if let Some(pane) = self.panes.get_mut(&pane) {
+    /// Leaves copy mode in `pane`, closing its search input if that is open.
+    pub fn leave_copy_mode(&mut self, id: PaneId) {
+        if let Some(pane) = self.panes.get_mut(&id) {
             pane.copy.after_g = false;
             apply::leave(pane.screen().term_mut());
         }
+        self.overlays.retain(|_, overlay| {
+            !matches!(overlay, Overlay::Search(search) if search.pane == id && search.copy.is_some())
+        });
     }
 
     /// Takes a key for the focused pane while it is in copy mode, so the key never
@@ -69,11 +88,12 @@ impl App {
             return None;
         }
         let command = keys::command(key, modifiers, after_g, apply::selecting(term));
-        let outcome = apply::apply(term, command);
+        let outcome = apply::apply(term, command, pane.copy.search.as_ref());
         drop(screen);
         pane.copy.after_g = command == Command::G;
         Some(match outcome {
             Outcome::Stay => Task::none(),
+            Outcome::Search(direction) => self.open_copy_search(window, id, direction),
             Outcome::Copy(text) => {
                 self.leave_copy_mode(id);
                 iced::clipboard::write(text)

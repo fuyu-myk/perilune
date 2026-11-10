@@ -144,7 +144,8 @@ impl App {
                     pane.clipboard = ClipboardPermission::Denied;
                 }
             }
-            Some(Overlay::Search(state)) => {
+            // Copy mode's selection outlives its search bar.
+            Some(Overlay::Search(state)) if state.copy.is_none() => {
                 if let Some(pane) = self.panes.get(&state.pane) {
                     pane.screen().term_mut().selection = None;
                 }

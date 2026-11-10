@@ -3,6 +3,7 @@
 
 use iced::keyboard::key::Named;
 use iced::keyboard::{Key, Modifiers};
+use perilune_term::alacritty_terminal::index::Direction;
 use perilune_term::alacritty_terminal::selection::SelectionType;
 use perilune_term::alacritty_terminal::vi_mode::ViMotion;
 
@@ -29,6 +30,12 @@ pub enum Command {
     /// when it already is.
     Select(SelectionType),
     ClearSelection,
+    /// Opens the search input, to look forwards (right) or backwards (left).
+    Search(Direction),
+    /// Repeats the last search, the other way round when reversed.
+    SearchAgain {
+        reverse: bool,
+    },
     Copy,
     Leave,
     /// A key copy mode has no use for, which goes nowhere.
@@ -99,6 +106,10 @@ fn character_command(text: &str, after_g: bool) -> Command {
         "G" => return Command::Bottom,
         "v" => return Command::Select(SelectionType::Simple),
         "V" => return Command::Select(SelectionType::Lines),
+        "/" => return Command::Search(Direction::Right),
+        "?" => return Command::Search(Direction::Left),
+        "n" => return Command::SearchAgain { reverse: false },
+        "N" => return Command::SearchAgain { reverse: true },
         "y" => return Command::Copy,
         "q" => return Command::Leave,
         _ => return Command::Nothing,
@@ -190,6 +201,14 @@ mod tests {
         assert_eq!(plain(key("V")), Command::Select(SelectionType::Lines));
         assert_eq!(ctrl("v"), Command::Select(SelectionType::Block));
         assert_eq!(plain(key("y")), Command::Copy);
+    }
+
+    #[test]
+    fn slash_and_question_mark_search_and_n_repeats() {
+        assert_eq!(plain(key("/")), Command::Search(Direction::Right));
+        assert_eq!(plain(key("?")), Command::Search(Direction::Left));
+        assert_eq!(plain(key("n")), Command::SearchAgain { reverse: false });
+        assert_eq!(plain(key("N")), Command::SearchAgain { reverse: true });
     }
 
     #[test]
