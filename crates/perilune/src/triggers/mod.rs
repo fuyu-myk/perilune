@@ -13,6 +13,7 @@ pub mod watch;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
+use std::time::{Duration, Instant};
 
 use perilune_config::{ColorRef, TriggerConfig};
 use regex::{Regex, RegexSet, RegexSetBuilder};
@@ -133,6 +134,16 @@ impl Rules {
         !self.reporting.members.is_empty()
     }
 
+    /// How many rules colour text.
+    pub fn painting_rules(&self) -> usize {
+        self.painting.members.len()
+    }
+
+    /// How many rules notify or mark the tab.
+    pub fn reporting_rules(&self) -> usize {
+        self.reporting.members.len()
+    }
+
     /// Rules that colour text and match `text`, in the order they are listed.
     pub fn painting(&self, text: &str) -> Vec<&Rule> {
         self.painting.matching(&self.rules, text)
@@ -141,6 +152,46 @@ impl Rules {
     /// Rules that notify or mark the tab and match `text`, in the order they are listed.
     pub fn reporting(&self, text: &str) -> Vec<&Rule> {
         self.reporting.matching(&self.rules, text)
+    }
+}
+
+/// Work matched between looks at the clock: characters times the regexes run over them.
+/// Reading the clock costs more than matching a short line.
+const CLOCK_WORK: usize = 1 << 14;
+
+/// The time matching may take, so a trigger slow on some text is cut short rather than
+/// slowing the terminal. A regex runs whole once begun, so the last may run over.
+#[derive(Debug, Clone, Copy)]
+pub struct Allowance {
+    started: Instant,
+    limit: Duration,
+    work: usize,
+    spent: bool,
+}
+
+impl Allowance {
+    pub fn new(limit: Duration) -> Self {
+        Self {
+            started: Instant::now(),
+            limit,
+            work: 0,
+            spent: false,
+        }
+    }
+
+    pub fn left(&self) -> bool {
+        !self.spent
+    }
+
+    /// Counts `chars` characters matched against `regexes` regexes.
+    pub fn spend(&mut self, chars: usize, regexes: usize) {
+        self.work = self
+            .work
+            .saturating_add(chars.saturating_mul(regexes.max(1)));
+        if self.work >= CLOCK_WORK || self.limit.is_zero() {
+            self.work = 0;
+            self.spent = self.limit.is_zero() || self.started.elapsed() > self.limit;
+        }
     }
 }
 
@@ -274,6 +325,17 @@ pub(crate) mod tests {
         assert!(!add_hits(&mut waiting, vec![hit("a2"), hit("b1")]));
         let lines: Vec<&str> = waiting.iter().map(|hit| hit.line.as_str()).collect();
         assert_eq!(lines, ["a1", "b1"]);
+    }
+
+    #[test]
+    fn an_allowance_looks_at_the_clock_only_after_enough_work() {
+        let mut none = Allowance::new(Duration::ZERO);
+        assert!(none.left());
+        none.spend(10, 1);
+        assert!(!none.left(), "nothing more once a zero allowance is spent");
+        let mut plenty = Allowance::new(Duration::from_secs(3600));
+        plenty.spend(4 * CLOCK_WORK, 64);
+        assert!(plenty.left());
     }
 
     #[test]

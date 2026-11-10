@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use perilune_term::Screen;
 use perilune_term::alacritty_terminal::Term;
@@ -12,7 +13,7 @@ use perilune_term::alacritty_terminal::index::Line;
 use perilune_term::alacritty_terminal::term::TermMode;
 
 use super::line::{self, LineText};
-use super::{Paint, Rules};
+use super::{Allowance, Paint, Rules};
 use crate::blocks::Shown;
 use crate::folds::Row;
 
@@ -58,21 +59,34 @@ impl Highlights {
     }
 }
 
+/// The time finding may take for one frame, a quarter of a 60 Hz frame. What is found
+/// by then is drawn, and kept until the screen changes.
+const FIND_TIME: Duration = Duration::from_millis(4);
+/// Matches one trigger colours in one piece of a line. Some regexes take longer for each
+/// match the more there are, and past this many more colour adds little.
+pub const MAX_MATCHES: usize = 256;
+
 /// The spans on the rows `shown` draws.
 pub fn find<T>(term: &Term<T>, shown: &Shown, rules: &Rules) -> Highlights {
+    find_within(term, shown, rules, FIND_TIME)
+}
+
+/// The spans found on the rows `shown` draws within `limit`.
+pub fn find_within<T>(term: &Term<T>, shown: &Shown, rules: &Rules, limit: Duration) -> Highlights {
     if !rules.paints() || term.mode().contains(TermMode::ALT_SCREEN) {
         return Highlights::default();
     }
+    let mut allowance = Allowance::new(limit);
     let line_of = |row: i64| Line(i32::try_from(row - shown.history).unwrap_or(i32::MAX));
     let mut spans = BTreeMap::new();
     for (first, last) in runs(shown.view.rows()) {
         let last = line_of(last);
         // Back to where the top row's line starts, so a match begun above it still counts.
         let mut at = line::start_of(term, line_of(first));
-        while at <= last {
+        while at <= last && allowance.left() {
             let text = line::read(term, at);
             if is_output(shown, shown.history + i64::from(at.0)) {
-                paint(&text, rules, &mut spans);
+                paint(&text, rules, &mut spans, &mut allowance);
             }
             at = text.last + 1;
         }
@@ -112,12 +126,19 @@ fn is_output(shown: &Shown, row: i64) -> bool {
 }
 
 /// Adds the spans of each match in `text`, trigger by trigger in the order listed.
-fn paint(text: &LineText, rules: &Rules, spans: &mut BTreeMap<Line, Vec<Span>>) {
-    for rule in rules.painting(&text.text) {
+fn paint(
+    text: &LineText,
+    rules: &Rules,
+    spans: &mut BTreeMap<Line, Vec<Span>>,
+    allowance: &mut Allowance,
+) {
+    let matching = rules.painting(&text.text);
+    allowance.spend(text.text.len(), rules.painting_rules() + matching.len());
+    for rule in matching {
         let Some(paint) = rule.paint else {
             continue;
         };
-        for found in rule.regex.find_iter(&text.text) {
+        for found in rule.regex.find_iter(&text.text).take(MAX_MATCHES) {
             let first = text
                 .cells
                 .partition_point(|(byte, _)| *byte < found.start());
@@ -192,6 +213,8 @@ impl HighlightCache {
 #[cfg(test)]
 mod tests {
     use perilune_term::Screen;
+    use std::time::Duration;
+
     use perilune_term::alacritty_terminal::grid::Scroll;
 
     use super::*;
@@ -293,6 +316,23 @@ mod tests {
         let green = Highlights::paint_at(spans, 5).and_then(|paint| paint.foreground);
         assert_eq!(green, Some("green".parse().unwrap()));
         assert_eq!(Highlights::paint_at(spans, 9), None);
+    }
+
+    #[test]
+    fn a_frame_stops_finding_once_its_time_is_spent() {
+        let screen = screen(20, 3, b"error one\r\nerror two");
+        let shown = Shown::of(screen.term(), &PromptMarks::default());
+        let rules = Rules::compile(&[trigger("error")]);
+        let found = find_within(screen.term(), &shown, &rules, Duration::ZERO);
+        assert_eq!(found.on(Line(0)), [span(0, 4)]);
+        assert!(found.on(Line(1)).is_empty(), "{found:?}");
+    }
+
+    #[test]
+    fn each_trigger_colours_only_so_many_matches_in_a_line() {
+        let screen = screen(400, 2, "x".repeat(300).as_bytes());
+        let highlights = found(&screen, &PromptMarks::default(), "x");
+        assert_eq!(highlights.on(Line(0)).len(), MAX_MATCHES);
     }
 
     #[test]

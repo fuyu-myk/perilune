@@ -11,6 +11,7 @@ use std::cell::Cell;
 use std::collections::VecDeque;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
+use std::time::Duration;
 
 use perilune_term::alacritty_terminal::Term;
 use perilune_term::alacritty_terminal::grid::Dimensions;
@@ -18,7 +19,7 @@ use perilune_term::alacritty_terminal::term::TermMode;
 use perilune_term::{LineFeeds, Marker};
 
 use super::line::{self, MAX_LINE_CHARS};
-use super::{Hit, Rules};
+use super::{Allowance, Hit, Rules};
 
 /// Cells a chunk may read per byte it brings. A line costs a cell per character and one
 /// for its row, and printing it takes a byte per character and its line feed, so only
@@ -26,6 +27,10 @@ use super::{Hit, Rules};
 const BUDGET_PER_BYTE: usize = 4;
 /// What unspent budget builds up to, for a synchronized update that lands all at once.
 const MAX_BUDGET: usize = 1 << 20;
+/// The time a chunk may spend matching. Drawing waits while output is read in, and a
+/// 64 KiB chunk takes about half a millisecond to parse, so this leaves a 60 Hz frame
+/// free even when chunks arrive back to back, with room for dozens of plain triggers.
+const WATCH_TIME: Duration = Duration::from_millis(2);
 
 /// Where the lines being finished come from: a program, or the shell drawing its prompt
 /// and echoing the command line.
@@ -75,6 +80,10 @@ pub struct WatchState {
     budget: usize,
     /// The line being read, kept to reuse its memory.
     text: String,
+    /// The time this chunk has left to match.
+    allowance: Option<Allowance>,
+    /// The time each chunk may take, when not [`WATCH_TIME`].
+    limit: Option<Duration>,
     /// The version of the rules last watched for.
     rules: u64,
     hits: Vec<Hit>,
@@ -95,6 +104,11 @@ impl WatchState {
             .saturating_mul(BUDGET_PER_BYTE)
             .saturating_add(MAX_LINE_CHARS);
         self.budget = self.budget.saturating_add(earned).min(MAX_BUDGET);
+        self.allowance = Some(Allowance::new(self.limit.unwrap_or(WATCH_TIME)));
+    }
+
+    fn out_of_time(&self) -> bool {
+        self.allowance.is_some_and(|allowance| !allowance.left())
     }
 
     /// The row the cursor is on, as a place in `rows`, after a resize clears them.
@@ -172,7 +186,8 @@ impl<L> LineFeeds<L> for Watch<'_> {
         if full_screen(term) {
             return;
         }
-        if self.source.get() == Source::Shell {
+        // Lines skipped for want of time are not remembered, so they count when redrawn.
+        if self.source.get() == Source::Shell || self.state.out_of_time() {
             self.state.forget_row(term);
             return;
         }
@@ -184,6 +199,9 @@ impl<L> LineFeeds<L> for Watch<'_> {
             if !state.hits.iter().any(|hit| hit.trigger == rule.index) {
                 state.hits.push(Hit::of(rule, &state.text));
             }
+        }
+        if let Some(allowance) = state.allowance.as_mut() {
+            allowance.spend(state.text.len(), self.rules.reporting_rules());
         }
     }
 
@@ -399,6 +417,19 @@ mod tests {
             let bytes: String = lines.collect();
             assert_eq!(watched.feed(bytes.as_bytes()), ["FAIL x"], "chunk {chunk}");
         }
+    }
+
+    #[test]
+    fn a_chunk_stops_matching_once_its_time_is_spent() {
+        let triggers = [reporting("a$"), reporting("b$")];
+        let mut watched = Watched::new(20, 5, 100, &triggers);
+        watched.state.limit = Some(std::time::Duration::ZERO);
+        assert_eq!(watched.feed(b"error a\r\nerror b\r\n"), ["error a"]);
+        assert_eq!(
+            watched.feed(b"error b\r\n"),
+            ["error b"],
+            "each chunk has its own"
+        );
     }
 
     #[test]

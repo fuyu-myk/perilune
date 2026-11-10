@@ -370,7 +370,7 @@ foreground = "yellow"
 enabled = false
 ```
 
-A regex is matched within one line, with the rows the terminal wrapped joined back up, and runs in time proportional to the line. Only what programs print counts: nothing while a full-screen program such as vim has the screen, and once the shell integration marks prompts, nothing on the prompt or the command line. Colours follow the text into history, under the selection, search matches and hint labels.
+A regex is matched within one line, with the rows the terminal wrapped joined back up. Triggers that are slow on some text are cut short rather than slowing the terminal, leaving the rest of that output or screen unchecked. Only what programs print counts: nothing while a full-screen program such as vim has the screen, and once the shell integration marks prompts, nothing on the prompt or the command line. Colours follow the text into history, under the selection, search matches and hint labels.
 
 A line notifies and marks the tab once, when it ends, so a question left waiting on its line, such as `[y/N]`, is coloured but does not notify. Each trigger notifies about a pane at most every ten seconds, and `enabled = false` under `[app.notifications]` turns these off with the others. Triggers run in the app, for panes open in a window: what a session prints while detached, and what a reattach replays, are not checked.
 
