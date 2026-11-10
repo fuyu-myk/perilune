@@ -19,7 +19,14 @@ use crate::tab_edit::TabMessage;
 use crate::workspace::{Tab, WindowState};
 
 pub const TAB_WIDTH: f32 = 190.0;
+/// Tabs narrow to fit the window down to this, and are cut off past it.
+const MIN_TAB_WIDTH: f32 = 72.0;
+/// What a tab holds besides its title: its padding, the gap and the close button.
+const TAB_CHROME: f32 = 42.0;
 const TAB_SPACING: f32 = 2.0;
+/// The "+" button after the tabs, and the gap before it.
+const ADD_WIDTH: f32 = 30.0;
+const ROW_SPACING: f32 = 4.0;
 /// The bar's padding: above and below, and at the sides.
 const BAR_PADDING: (f32, f32) = (3.0, 6.0);
 /// The group's colour around and between its tabs.
@@ -111,8 +118,43 @@ pub fn measure(content: &str) -> f32 {
     .min_width()
 }
 
+/// How wide each tab is drawn: full width, or narrower so every tab fits the window.
+pub fn tab_width(state: &WindowState, measure: &impl Fn(&str) -> f32) -> f32 {
+    let runs = runs(state);
+    let mut tabs = 0;
+    let mut fixed = TAB_SPACING * runs.len().saturating_sub(1) as f32;
+    for run in &runs {
+        match run {
+            Run::Tab(_) => tabs += 1,
+            Run::Group(group, range) => {
+                let chip = chip_width(chip_text(group, range.len()).as_deref(), measure);
+                fixed += chip + 2.0 * OUTLINE;
+                if !group.collapsed {
+                    tabs += range.len();
+                    fixed += OUTLINE * range.len() as f32;
+                }
+            }
+        }
+    }
+    if tabs == 0 {
+        return TAB_WIDTH;
+    }
+    let room = state.size.width - 2.0 * BAR_PADDING.1 - ROW_SPACING - ADD_WIDTH - fixed;
+    (room / tabs as f32).floor().clamp(MIN_TAB_WIDTH, TAB_WIDTH)
+}
+
+/// How many characters of a title a tab this wide shows.
+fn label_chars(width: f32) -> usize {
+    if width >= TAB_WIDTH {
+        return LABEL_CHARS;
+    }
+    let fits = ((width - TAB_CHROME) / 7.0).floor().max(1.0) as usize;
+    fits.min(LABEL_CHARS)
+}
+
 /// Where each chip and each tab in sight sits, as `view` draws them.
 pub fn placements(state: &WindowState, measure: &impl Fn(&str) -> f32) -> Vec<Placed> {
+    let tab = tab_width(state, measure);
     let mut placed = Vec::new();
     let mut x = BAR_PADDING.1;
     for run in runs(state) {
@@ -121,9 +163,9 @@ pub fn placements(state: &WindowState, measure: &impl Fn(&str) -> f32) -> Vec<Pl
                 placed.push(Placed {
                     item: Item::Tab(index),
                     x,
-                    width: TAB_WIDTH,
+                    width: tab,
                 });
-                x += TAB_WIDTH + TAB_SPACING;
+                x += tab + TAB_SPACING;
             }
             Run::Group(group, range) => {
                 let width = chip_width(chip_text(group, range.len()).as_deref(), measure);
@@ -139,9 +181,9 @@ pub fn placements(state: &WindowState, measure: &impl Fn(&str) -> f32) -> Vec<Pl
                     placed.push(Placed {
                         item: Item::Tab(index),
                         x: inner,
-                        width: TAB_WIDTH,
+                        width: tab,
                     });
-                    inner += TAB_WIDTH;
+                    inner += tab;
                 }
                 x = inner + OUTLINE + TAB_SPACING;
             }
@@ -151,16 +193,22 @@ pub fn placements(state: &WindowState, measure: &impl Fn(&str) -> f32) -> Vec<Pl
 }
 
 /// Where a tab let go at `x` lands, as the gap before that tab in the list, and where
-/// on the bar to mark it.
+/// on the bar to mark it. The gap after an open group's last tab is marked inside its
+/// frame, since a tab dropped there joins the group.
 pub fn drop_slot(state: &WindowState, placed: &[Placed], x: f32) -> (usize, f32) {
+    let grouped = |item: &Placed| match item.item {
+        Item::Tab(index) => state.tabs.get(index).is_some_and(|tab| tab.group.is_some()),
+        Item::Chip(_) => false,
+    };
     let mut before: Option<(usize, f32)> = None;
+    let mut previous: Option<&Placed> = None;
     for item in placed {
         let (slot, mark) = match item.item {
-            Item::Tab(index) => {
-                let in_group = state.tabs.get(index).and_then(|tab| tab.group).is_some();
-                let gap = if in_group { OUTLINE } else { TAB_SPACING };
-                (index, item.x - gap / 2.0)
-            }
+            Item::Tab(index) if grouped(item) => (index, item.x - OUTLINE / 2.0),
+            Item::Tab(index) => match previous.filter(|previous| grouped(previous)) {
+                Some(last) => (index, last.x + last.width + OUTLINE / 2.0),
+                None => (index, item.x - TAB_SPACING / 2.0),
+            },
             Item::Chip(id) => {
                 let start = state.run(id).map_or(0, |run| run.start);
                 (start, item.x - OUTLINE - TAB_SPACING / 2.0)
@@ -174,13 +222,16 @@ pub fn drop_slot(state: &WindowState, placed: &[Placed], x: f32) -> (usize, f32)
             return (slot, mark);
         }
         before = Some((slot, mark));
+        previous = Some(item);
     }
     let end = placed.last().map_or(BAR_PADDING.1, |last| {
-        let grouped = match last.item {
-            Item::Chip(_) => true,
-            Item::Tab(index) => state.tabs.get(index).is_some_and(|tab| tab.group.is_some()),
+        let past = match last.item {
+            Item::Tab(_) if grouped(last) => OUTLINE / 2.0,
+            Item::Tab(_) => TAB_SPACING / 2.0,
+            // A folded group's frame, which a drop after does not join.
+            Item::Chip(_) => OUTLINE + TAB_SPACING / 2.0,
         };
-        last.x + last.width + if grouped { OUTLINE } else { 0.0 } + TAB_SPACING / 2.0
+        last.x + last.width + past
     });
     (state.tabs.len(), end)
 }
@@ -294,15 +345,19 @@ impl Colors {
 
 pub fn view<'a>(app: &'a App, window: window::Id, state: &WindowState) -> Element<'a, Message> {
     let colors = Colors::of(app);
+    let width = tab_width(state, &measure);
     let mut tabs = Row::new().spacing(TAB_SPACING).height(Length::Fill);
     for run in runs(state) {
         tabs = tabs.push(match run {
-            Run::Tab(index) => tab_pill(app, window, state, index, colors),
-            Run::Group(group, range) => group_run(app, window, state, group, range, colors),
+            Run::Tab(index) => tab_pill(app, window, state, index, width, colors),
+            Run::Group(group, range) => {
+                group_run(app, window, state, (group, range), width, colors)
+            }
         });
     }
-    let add = button(text("+").size(14))
-        .padding([4, 10])
+    let add = button(text("+").size(14).width(Fill).center())
+        .width(ADD_WIDTH)
+        .padding([4, 0])
         .on_press(Message::Action(window, AppAction::NewTab))
         .style(move |_, status| button::Style {
             background: None,
@@ -313,7 +368,7 @@ pub fn view<'a>(app: &'a App, window: window::Id, state: &WindowState) -> Elemen
             },
             ..button::Style::default()
         });
-    container(row![tabs, add].spacing(4).align_y(iced::Center))
+    container(row![tabs, add].spacing(ROW_SPACING).align_y(iced::Center))
         .height(TAB_BAR_HEIGHT)
         .padding([BAR_PADDING.0, BAR_PADDING.1])
         .width(Fill)
@@ -325,6 +380,7 @@ fn tab_pill<'a>(
     window: window::Id,
     state: &WindowState,
     index: usize,
+    width: f32,
     colors: Colors,
 ) -> Element<'a, Message> {
     let Some(tab) = state.tabs.get(index) else {
@@ -346,7 +402,7 @@ fn tab_pill<'a>(
             ..button::Style::default()
         });
     let content = row![
-        text(truncate(&label, LABEL_CHARS)).size(12),
+        text(truncate(&label, label_chars(width))).size(12),
         Space::new().width(Fill),
         close
     ]
@@ -359,7 +415,7 @@ fn tab_pill<'a>(
         (false, false) => (6.0, 0.0),
     };
     let pill = container(content)
-        .width(Length::Fixed(TAB_WIDTH))
+        .width(Length::Fixed(width))
         .height(Fill)
         .padding([0, 10])
         .align_y(Vertical::Center)
@@ -394,15 +450,15 @@ fn group_run<'a>(
     app: &'a App,
     window: window::Id,
     state: &WindowState,
-    group: &Group,
-    range: Range<usize>,
+    (group, range): (&Group, Range<usize>),
+    width: f32,
     colors: Colors,
 ) -> Element<'a, Message> {
     let fill = group_fill(group.color, app.palette.variant);
     let ink = to_iced(ink_on(fill));
     let fill = to_iced(fill);
     let words = chip_text(group, range.len());
-    let width = chip_width(words.as_deref(), &measure);
+    let chip_width = chip_width(words.as_deref(), &measure);
     let label: Element<'a, Message> = match words {
         Some(words) => text(words)
             .size(CHIP_TEXT)
@@ -415,7 +471,7 @@ fn group_run<'a>(
     };
     let chip = mouse_area(
         container(label)
-            .width(Length::Fixed(width))
+            .width(Length::Fixed(chip_width))
             .height(Fill)
             .align_x(iced::Center)
             .align_y(Vertical::Center),
@@ -426,7 +482,7 @@ fn group_run<'a>(
     let mut inner = Row::new().spacing(OUTLINE).height(Fill).push(chip);
     if !group.collapsed {
         for index in range {
-            inner = inner.push(tab_pill(app, window, state, index, colors));
+            inner = inner.push(tab_pill(app, window, state, index, width, colors));
         }
     }
     container(inner)
@@ -454,6 +510,7 @@ mod tests {
     fn window(count: crate::pane::PaneId) -> WindowState {
         let mut state = WindowState::new();
         state.tabs = (1..=count).map(Tab::new).collect();
+        state.size.width = 2000.0;
         state
     }
 
@@ -539,11 +596,41 @@ mod tests {
         let (slot, mark) = drop_slot(&state, &placed, center(2) + 1.0);
         assert_eq!(slot, 2, "inside the group");
         assert!(placed[2].x + TAB_WIDTH < mark && mark < placed[3].x);
-        assert_eq!(drop_slot(&state, &placed, center(3) + 1.0).0, 3);
+        let (slot, mark) = drop_slot(&state, &placed, center(3) + 1.0);
+        assert_eq!(slot, 3, "the end of the group");
+        assert_eq!(
+            mark,
+            placed[3].x + TAB_WIDTH + OUTLINE / 2.0,
+            "inside its frame"
+        );
         let (slot, mark) = drop_slot(&state, &placed, 5000.0);
         assert_eq!(slot, 4);
         assert!(mark > placed[4].x + TAB_WIDTH);
         assert!(state.group(group).is_some());
+    }
+
+    #[test]
+    fn tabs_narrow_to_fit_the_window_and_the_drawing_follows() {
+        let mut state = window(4);
+        state.size.width = 600.0;
+        let room = 600.0 - 2.0 * BAR_PADDING.1 - ROW_SPACING - ADD_WIDTH - 3.0 * TAB_SPACING;
+        let width = (room / 4.0).floor();
+        assert_eq!(tab_width(&state, &fake_measure), width);
+        let placed = placements(&state, &fake_measure);
+        assert!(placed.iter().all(|placed| placed.width == width));
+        assert_eq!(placed[3].x, BAR_PADDING.1 + 3.0 * (width + TAB_SPACING));
+        assert!(placed[3].x + width <= 600.0 - BAR_PADDING.1 - ROW_SPACING - ADD_WIDTH);
+        state.size.width = 2000.0;
+        assert_eq!(tab_width(&state, &fake_measure), TAB_WIDTH, "never wider");
+        state.size.width = 100.0;
+        assert_eq!(
+            tab_width(&state, &fake_measure),
+            MIN_TAB_WIDTH,
+            "never narrower"
+        );
+        assert_eq!(label_chars(TAB_WIDTH), LABEL_CHARS);
+        assert!(label_chars(MIN_TAB_WIDTH) < LABEL_CHARS);
+        assert!(label_chars(MIN_TAB_WIDTH) >= 1);
     }
 
     #[test]

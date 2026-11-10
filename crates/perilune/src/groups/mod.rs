@@ -260,11 +260,15 @@ impl WindowState {
     /// Moves tab `from` into the gap before tab `slot` (or after the last tab), where it
     /// joins a group it lands inside, or at the end of with nothing grouped after it.
     /// Landing at either end of its own group keeps it there; anywhere else it leaves.
+    /// Let go where it was, it stays as it was.
     pub fn drop_tab(&mut self, from: usize, slot: usize) -> bool {
         if from >= self.tabs.len() || slot > self.tabs.len() {
             return false;
         }
         let to = if slot > from { slot - 1 } else { slot };
+        if to == from {
+            return true;
+        }
         let own = self.tabs[from].group;
         self.move_tab(from, to);
         let left = to.checked_sub(1).and_then(|index| self.tabs[index].group);

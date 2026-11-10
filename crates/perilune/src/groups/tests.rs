@@ -373,6 +373,17 @@ fn a_drop_where_the_drag_began_keeps_the_group() {
 }
 
 #[test]
+fn a_lone_tab_let_go_where_it_sits_after_a_group_stays_out_of_it() {
+    let mut state = window(3);
+    group_of(&mut state, &[1, 2]);
+    for slot in [2, 3] {
+        assert!(state.drop_tab(2, slot));
+        assert_eq!(order(&state), [1, 2, 3]);
+        assert_eq!(state.tabs[2].group, None, "to {slot}");
+    }
+}
+
+#[test]
 fn a_folded_group_is_not_joined_by_dropping_after_it() {
     let mut state = window(3);
     let group = group_of(&mut state, &[1, 2]);
