@@ -311,87 +311,80 @@ fn a_group_moved_out_takes_its_tabs_and_leaves_a_valid_selection() {
 }
 
 #[test]
-fn dropping_between_two_tabs_of_a_group_joins_it() {
+fn a_tab_dropped_between_two_tabs_of_a_group_always_joins_it() {
     let mut state = window(5);
     let group = group_of(&mut state, &[2, 3, 4]);
-    assert!(state.drop_tab(4, 2));
+    assert!(state.drop_tab(4, 2, None));
     assert_eq!(order(&state), [1, 2, 5, 3, 4]);
-    assert_eq!(state.tabs[2].group, Some(group));
+    assert_eq!(state.tabs[2].group, Some(group), "it would split the group");
     assert_contiguous(&state);
 }
 
 #[test]
-fn dropping_at_the_end_of_a_group_joins_it_unless_another_group_follows() {
-    let mut state = window(4);
-    let group = group_of(&mut state, &[1, 2]);
-    assert!(state.drop_tab(3, 2));
-    assert_eq!(order(&state), [1, 2, 4, 3]);
-    assert_eq!(state.tabs[2].group, Some(group), "nothing grouped after");
+fn a_drop_joins_the_group_it_was_aimed_at_when_it_lands_beside_it() {
+    let mut state = window(3);
+    let group = group_of(&mut state, &[1]);
+    assert!(state.drop_tab(1, 1, Some(group)), "where it was");
+    assert_eq!(order(&state), [1, 2, 3]);
+    assert_eq!(state.tabs[1].group, Some(group));
+    assert!(state.drop_tab(2, 0, Some(group)), "first in the group");
+    assert_eq!(order(&state), [3, 1, 2]);
+    assert_eq!(membership(&state), [Some(group); 3]);
 
     let mut state = window(4);
     let first = group_of(&mut state, &[1, 2]);
     let second = group_of(&mut state, &[3]);
-    assert!(state.drop_tab(3, 2));
+    assert!(state.drop_tab(3, 2, None));
     assert_eq!(order(&state), [1, 2, 4, 3]);
     assert_eq!(
         membership(&state),
         [Some(first), Some(first), None, Some(second)]
     );
+    assert!(state.drop_tab(2, 2, Some(second)));
+    assert_eq!(state.tabs[2].group, Some(second));
     assert_contiguous(&state);
 }
 
 #[test]
-fn dropping_a_tab_elsewhere_takes_it_out_of_its_group() {
+fn a_drop_aimed_at_a_group_it_does_not_land_beside_is_refused() {
+    let mut state = window(4);
+    let group = group_of(&mut state, &[1]);
+    assert!(state.drop_tab(3, 3, Some(group)));
+    assert_eq!(state.tabs[3].group, None);
+    assert!(state.drop_tab(1, 2, Some(GroupId(u32::MAX))));
+    assert_eq!(state.tabs[1].group, None, "no such group");
+    assert_contiguous(&state);
+}
+
+#[test]
+fn a_drop_aimed_at_no_group_takes_the_tab_out_of_its_own() {
     let mut state = window(4);
     let group = group_of(&mut state, &[1, 2, 3]);
-    assert!(state.drop_tab(1, 4));
+    assert!(state.drop_tab(1, 4, None));
     assert_eq!(order(&state), [1, 3, 4, 2]);
     assert_eq!(state.tabs[3].group, None);
     assert_eq!(state.tabs[1].group, Some(group));
+    assert!(
+        state.drop_tab(1, 2, None),
+        "the end of its group, aimed outside"
+    );
+    assert_eq!(order(&state), [1, 3, 4, 2]);
+    assert_eq!(state.tabs[1].group, None);
     let last = state.new_group(3).unwrap();
-    assert!(state.drop_tab(3, 0));
+    assert!(state.drop_tab(3, 0, None));
     assert!(state.group(last).is_none(), "its only tab left it");
+    assert!(!state.drop_tab(9, 0, None));
+    assert!(!state.drop_tab(0, 9, None));
     assert_contiguous(&state);
 }
 
 #[test]
-fn a_drop_where_the_drag_began_keeps_the_group() {
-    let mut state = window(4);
-    let group = group_of(&mut state, &[2, 3]);
-    let second = group_of(&mut state, &[4]);
-    for (from, slot) in [(1, 1), (1, 2), (2, 2), (2, 3)] {
-        assert!(state.drop_tab(from, slot));
-        assert_eq!(order(&state), [1, 2, 3, 4]);
-        assert_eq!(
-            membership(&state),
-            [None, Some(group), Some(group), Some(second)],
-            "from {from} to {slot}"
-        );
-    }
-    assert!(!state.drop_tab(9, 0));
-    assert!(!state.drop_tab(0, 9));
-}
-
-#[test]
-fn a_lone_tab_let_go_where_it_sits_after_a_group_stays_out_of_it() {
+fn the_only_tab_of_a_group_keeps_it_wherever_it_goes() {
     let mut state = window(3);
-    group_of(&mut state, &[1, 2]);
-    for slot in [2, 3] {
-        assert!(state.drop_tab(2, slot));
-        assert_eq!(order(&state), [1, 2, 3]);
-        assert_eq!(state.tabs[2].group, None, "to {slot}");
-    }
-}
-
-#[test]
-fn a_folded_group_is_not_joined_by_dropping_after_it() {
-    let mut state = window(3);
-    let group = group_of(&mut state, &[1, 2]);
-    state.select(2);
-    state.toggle_collapsed(group);
-    assert!(state.drop_tab(2, 2));
-    assert_eq!(order(&state), [1, 2, 3]);
-    assert_eq!(state.tabs[2].group, None);
+    let group = group_of(&mut state, &[2]);
+    assert!(state.drop_tab(1, 3, Some(group)));
+    assert_eq!(order(&state), [1, 3, 2]);
+    assert_eq!(state.tabs[2].group, Some(group));
 }
 
 #[test]
@@ -403,9 +396,9 @@ fn groups_stay_together_through_adds_removals_and_drags() {
     assert_contiguous(&state);
     state.add_to_group(index_of(&state, 2), b);
     assert_contiguous(&state);
-    state.drop_tab(index_of(&state, 1), 7);
+    state.drop_tab(index_of(&state, 1), 7, None);
     assert_contiguous(&state);
-    state.drop_tab(index_of(&state, 8), 0);
+    state.drop_tab(index_of(&state, 8), 0, Some(a));
     assert_contiguous(&state);
     state.remove_from_group(index_of(&state, 5));
     assert_contiguous(&state);
@@ -413,8 +406,13 @@ fn groups_stay_together_through_adds_removals_and_drags() {
     assert_contiguous(&state);
     for from in 0..8 {
         for slot in 0..=8 {
-            state.drop_tab(from, slot);
-            assert_contiguous(&state);
+            let groups: Vec<Option<GroupId>> = std::iter::once(None)
+                .chain(state.groups.iter().map(|group| Some(group.id)))
+                .collect();
+            for group in groups {
+                state.drop_tab(from, slot, group);
+                assert_contiguous(&state);
+            }
         }
     }
     assert_eq!(state.tabs.len(), 8);

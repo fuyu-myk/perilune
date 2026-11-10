@@ -257,30 +257,31 @@ impl WindowState {
         Some((group, tabs))
     }
 
-    /// Moves tab `from` into the gap before tab `slot` (or after the last tab), where it
-    /// joins a group it lands inside, or at the end of with nothing grouped after it.
-    /// Landing at either end of its own group keeps it there; anywhere else it leaves.
-    /// Let go where it was, it stays as it was.
-    pub fn drop_tab(&mut self, from: usize, slot: usize) -> bool {
+    /// Moves tab `from` into the gap before tab `slot` (or after the last tab) and into
+    /// `group`, the group the drop was aimed at, if it lands beside that group's tabs.
+    /// Landing between two tabs of a group, it joins that group whatever the aim.
+    pub fn drop_tab(&mut self, from: usize, slot: usize, group: Option<GroupId>) -> bool {
         if from >= self.tabs.len() || slot > self.tabs.len() {
             return false;
         }
         let to = if slot > from { slot - 1 } else { slot };
-        if to == from {
-            return true;
-        }
-        let own = self.tabs[from].group;
         self.move_tab(from, to);
         let left = to.checked_sub(1).and_then(|index| self.tabs[index].group);
         let right = self.tabs.get(to + 1).and_then(|tab| tab.group);
-        let open = |id: GroupId| self.group(id).is_some_and(|group| !group.collapsed);
-        let group = match (left, right) {
-            (Some(left), Some(right)) if left == right => Some(left),
-            _ if own.is_some() && (own == left || own == right) => own,
-            (Some(left), None) if open(left) => Some(left),
-            _ => None,
+        let alone = |id: GroupId| {
+            !self
+                .tabs
+                .iter()
+                .enumerate()
+                .any(|(index, tab)| index != to && tab.group == Some(id))
         };
-        self.tabs[to].group = group;
+        let beside = |id: &GroupId| {
+            self.group(*id).is_some() && (left == Some(*id) || right == Some(*id) || alone(*id))
+        };
+        self.tabs[to].group = match (left, right) {
+            (Some(left), Some(right)) if left == right => Some(left),
+            _ => group.filter(beside),
+        };
         self.prune_groups();
         self.settle_active();
         true

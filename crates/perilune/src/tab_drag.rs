@@ -16,6 +16,7 @@ use iced::{
 use crate::app::{App, Message};
 use crate::colors::{mix, to_iced};
 use crate::pane::PaneId;
+use crate::tab_bar::Drop;
 use crate::workspace::{Edge, WindowState};
 
 /// How far the pointer moves before a press on a tab becomes a drag.
@@ -52,6 +53,40 @@ impl TabClick {
     }
 }
 
+impl TabDrag {
+    fn pressed(window: window::Id, pane: PaneId) -> Self {
+        Self {
+            window,
+            pane,
+            start: None,
+            cursor: None,
+            dragging: false,
+        }
+    }
+
+    /// The pointer moved; far enough from where it started, the press becomes a drag.
+    fn moved(&mut self, position: Point) {
+        let start = *self.start.get_or_insert(position);
+        self.cursor = Some(position);
+        self.dragging |= start.distance(position) > DRAG_THRESHOLD;
+    }
+
+    /// Where on the tab bar this drag would land, while the pointer is over the bar,
+    /// which `band` is.
+    fn on_bar(
+        &self,
+        state: &WindowState,
+        band: Option<Rectangle>,
+        measure: &impl Fn(&str) -> f32,
+    ) -> Option<Drop> {
+        let cursor = self.cursor.filter(|_| self.dragging)?;
+        band.filter(|band| band.contains(cursor))?;
+        let dragged = state.locate(self.pane)?;
+        let placed = crate::tab_bar::placements(state, measure);
+        crate::tab_bar::drop_at(state, &placed, cursor.x, dragged)
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub enum TabPointer {
     Moved(Point),
@@ -71,13 +106,7 @@ impl App {
             .get(&window)
             .and_then(|state| state.tabs.get(tab))
             .and_then(|tab| tab.focused_pane());
-        self.tab_drag = pane.map(|pane| TabDrag {
-            window,
-            pane,
-            start: None,
-            cursor: None,
-            dragging: false,
-        });
+        self.tab_drag = pane.map(|pane| TabDrag::pressed(window, pane));
         Task::none()
     }
 
@@ -98,11 +127,7 @@ impl App {
             return Task::none();
         };
         match pointer {
-            TabPointer::Moved(position) => {
-                let start = *drag.start.get_or_insert(position);
-                drag.cursor = Some(position);
-                drag.dragging |= start.distance(position) > DRAG_THRESHOLD;
-            }
+            TabPointer::Moved(position) => drag.moved(position),
             TabPointer::Released => {
                 let drag = *drag;
                 self.tab_drag = None;
@@ -116,7 +141,8 @@ impl App {
     /// over the tab bar moves the tab there, and over a pane splits that pane.
     fn finish_tab_drag(&mut self, drag: TabDrag) -> Task<Message> {
         let target = self.drop_target(&drag);
-        let slot = self.bar_drop(&drag).map(|(slot, _)| slot);
+        let over_bar = self.over_bar(&drag);
+        let landed = self.bar_drop(&drag);
         let Some(tab) = self
             .windows
             .get(&drag.window)
@@ -130,8 +156,10 @@ impl App {
         let Some(state) = self.windows.get_mut(&drag.window) else {
             return Task::none();
         };
-        let moved = match (slot, target) {
-            (Some(slot), _) => state.drop_tab(tab, slot),
+        let moved = match (landed, target) {
+            (Some(drop), _) => state.drop_tab(tab, drop.slot, drop.group),
+            // Let go over itself, it stays as it was.
+            (None, _) if over_bar => false,
             (None, Some(target)) => state.move_tab_pane(tab, target.pane, target.edge),
             (None, None) => false,
         };
@@ -158,14 +186,17 @@ impl App {
     }
 
     /// The gap in the tab bar a drag in progress would land in, and where it is drawn.
-    fn bar_drop(&self, drag: &TabDrag) -> Option<(usize, f32)> {
-        let cursor = drag.cursor.filter(|_| drag.dragging)?;
+    fn bar_drop(&self, drag: &TabDrag) -> Option<Drop> {
         let state = self.windows.get(&drag.window)?;
-        let band = crate::tab_bar::band(self, state)?;
-        band.contains(cursor).then(|| {
-            let placed = crate::tab_bar::placements(state, &crate::tab_bar::measure);
-            crate::tab_bar::drop_slot(state, &placed, cursor.x)
-        })
+        let band = crate::tab_bar::band(self, state);
+        drag.on_bar(state, band, &crate::tab_bar::measure)
+    }
+
+    fn over_bar(&self, drag: &TabDrag) -> bool {
+        let state = self.windows.get(&drag.window);
+        let band = state.and_then(|state| crate::tab_bar::band(self, state));
+        band.zip(drag.cursor)
+            .is_some_and(|(band, cursor)| band.contains(cursor))
     }
 
     /// The pane and side a drag in progress would drop onto, if any.
@@ -366,7 +397,7 @@ pub fn overlay<'a>(app: &App, window: window::Id) -> Option<Element<'a, Message>
         left: cursor.x + 12.0,
         ..Padding::ZERO
     });
-    let gap = app.bar_drop(&drag).and_then(|(_, x)| {
+    let gap = app.bar_drop(&drag).and_then(|Drop { mark: x, .. }| {
         let band = crate::tab_bar::band(app, state)?;
         Some(Rectangle {
             x: x - 1.0,
@@ -468,6 +499,89 @@ mod tests {
         );
         assert_eq!(narrowed.y, plain.y + crate::search::BAR_HEIGHT);
         assert_eq!(narrowed.height, plain.height - crate::search::BAR_HEIGHT);
+    }
+
+    fn fake_measure(text: &str) -> f32 {
+        text.chars().count() as f32 * 7.0
+    }
+
+    /// Tabs showing panes 1 to `count` in a wide window, the bar under a title bar.
+    fn wide(count: PaneId) -> (WindowState, Rectangle) {
+        let mut state = WindowState::new();
+        state.tabs = (1..=count).map(crate::workspace::Tab::new).collect();
+        state.size = Size::new(2000.0, 600.0);
+        state.titlebar = 28.0;
+        let band = Rectangle::new(
+            Point::new(0.0, state.titlebar),
+            Size::new(state.size.width, crate::chrome::TAB_BAR_HEIGHT),
+        );
+        (state, band)
+    }
+
+    /// What the app does with a press on the tab showing `pane`, the pointer moving to
+    /// `to` across the bar, and a release there: the same steps as its messages take.
+    fn drag_along_bar(state: &mut WindowState, band: Rectangle, pane: PaneId, to: f32) {
+        let placed = crate::tab_bar::placements(state, &fake_measure);
+        let from = state.locate(pane).unwrap();
+        let start = placed
+            .iter()
+            .find(|placed| placed.item == crate::tab_bar::Item::Tab(from))
+            .unwrap();
+        let y = band.y + band.height / 2.0;
+        let mut drag = TabDrag::pressed(window::Id::unique(), pane);
+        let begin = start.x + start.width / 2.0;
+        for step in 0..=10 {
+            drag.moved(Point::new(begin + (to - begin) * step as f32 / 10.0, y));
+        }
+        assert!(drag.dragging);
+        if let Some(drop) = drag.on_bar(state, Some(band), &fake_measure) {
+            state.drop_tab(from, drop.slot, drop.group);
+        }
+    }
+
+    fn placed_of(state: &WindowState, item: crate::tab_bar::Item) -> crate::tab_bar::Placed {
+        crate::tab_bar::placements(state, &fake_measure)
+            .into_iter()
+            .find(|placed| placed.item == item)
+            .unwrap()
+    }
+
+    #[test]
+    fn a_tab_dragged_onto_the_end_of_the_group_beside_it_joins_the_group() {
+        let (mut state, band) = wide(3);
+        let group = state.new_group(0).unwrap();
+        let last = placed_of(&state, crate::tab_bar::Item::Tab(0));
+        drag_along_bar(&mut state, band, 2, last.x + last.width * 0.75);
+        assert_eq!(
+            state.tabs[1].group,
+            Some(group),
+            "{:?}",
+            state.tabs[1].group
+        );
+    }
+
+    #[test]
+    fn a_tab_dragged_between_two_tabs_of_a_group_joins_it() {
+        let (mut state, band) = wide(4);
+        let group = state.new_group(0).unwrap();
+        state.add_to_group(1, group);
+        let first = placed_of(&state, crate::tab_bar::Item::Tab(0));
+        drag_along_bar(&mut state, band, 4, first.x + first.width * 0.75);
+        assert_eq!(state.locate(4), Some(1));
+        assert_eq!(state.tabs[1].group, Some(group));
+    }
+
+    #[test]
+    fn a_tab_let_go_over_itself_stays_out_of_the_group_before_it() {
+        let (mut state, band) = wide(3);
+        state.new_group(0).unwrap();
+        let own = placed_of(&state, crate::tab_bar::Item::Tab(1));
+        drag_along_bar(&mut state, band, 2, own.x + own.width * 0.3);
+        assert_eq!(state.tabs[1].group, None);
+        let next = placed_of(&state, crate::tab_bar::Item::Tab(2));
+        drag_along_bar(&mut state, band, 2, next.x + next.width * 0.25);
+        assert_eq!(state.locate(2), Some(1));
+        assert_eq!(state.tabs[1].group, None, "after itself, outside the group");
     }
 
     #[test]

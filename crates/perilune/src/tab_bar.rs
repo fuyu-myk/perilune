@@ -236,6 +236,57 @@ pub fn drop_slot(state: &WindowState, placed: &[Placed], x: f32) -> (usize, f32)
     (state.tabs.len(), end)
 }
 
+/// Where a dragged tab let go goes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Drop {
+    /// The gap before this tab in the list, or after the last.
+    pub slot: usize,
+    /// The group it joins.
+    pub group: Option<GroupId>,
+    /// Where on the bar to mark the gap.
+    pub mark: f32,
+}
+
+/// Where tab `dragged`, let go at `x`, goes: nowhere over itself, and otherwise into the
+/// gap nearest the pointer and the open group the pointer is over, past its chip's middle.
+pub fn drop_at(state: &WindowState, placed: &[Placed], x: f32, dragged: usize) -> Option<Drop> {
+    let over_itself = placed
+        .iter()
+        .any(|item| item.item == Item::Tab(dragged) && item.x <= x && x < item.x + item.width);
+    if over_itself {
+        return None;
+    }
+    let (slot, mark) = drop_slot(state, placed, x);
+    Some(Drop {
+        slot,
+        group: group_under(state, placed, x),
+        mark,
+    })
+}
+
+/// The open group whose chip and tabs are under `x`, from the middle of its chip on.
+fn group_under(state: &WindowState, placed: &[Placed], x: f32) -> Option<GroupId> {
+    placed.iter().enumerate().find_map(|(at, chip)| {
+        let Item::Chip(id) = chip.item else {
+            return None;
+        };
+        let group = state.group(id).filter(|group| !group.collapsed)?;
+        let member = |item: &&Placed| match item.item {
+            Item::Tab(index) => state
+                .tabs
+                .get(index)
+                .is_some_and(|tab| tab.group == Some(id)),
+            Item::Chip(_) => false,
+        };
+        let end = placed[at + 1..]
+            .iter()
+            .take_while(member)
+            .last()
+            .map_or(chip.x + chip.width, |last| last.x + last.width);
+        (chip.x + chip.width / 2.0 <= x && x < end).then_some(group.id)
+    })
+}
+
 /// The left edge of an item, for a popover under it.
 pub fn left_of(placed: &[Placed], item: Item) -> Option<f32> {
     placed
@@ -631,6 +682,32 @@ mod tests {
         assert_eq!(label_chars(TAB_WIDTH), LABEL_CHARS);
         assert!(label_chars(MIN_TAB_WIDTH) < LABEL_CHARS);
         assert!(label_chars(MIN_TAB_WIDTH) >= 1);
+    }
+
+    #[test]
+    fn a_drop_joins_the_open_group_under_the_pointer_past_its_chip() {
+        let (mut state, group) = grouped();
+        let placed = placements(&state, &fake_measure);
+        let at = |item: usize, part: f32| placed[item].x + placed[item].width * part;
+        let drop = |x: f32, dragged: usize| drop_at(&state, &placed, x, dragged);
+        assert_eq!(drop(at(0, 0.5), 3).unwrap().group, None, "a lone tab");
+        assert_eq!(
+            drop(at(1, 0.25), 3).unwrap().group,
+            None,
+            "its chip's first half"
+        );
+        let first = drop(at(1, 0.75), 3).unwrap();
+        assert_eq!((first.slot, first.group), (1, Some(group)));
+        let end = drop(at(3, 0.75), 0).unwrap();
+        assert_eq!((end.slot, end.group), (3, Some(group)));
+        assert_eq!(drop(at(4, 0.25), 0).unwrap().group, None, "past it");
+        assert_eq!(drop(at(4, 0.5), 3), None, "over itself");
+        state.toggle_collapsed(group);
+        let placed = placements(&state, &fake_measure);
+        for item in &placed {
+            let drop = drop_at(&state, &placed, item.x + item.width * 0.75, 0);
+            assert!(drop.is_none_or(|drop| drop.group.is_none()), "folded");
+        }
     }
 
     #[test]
