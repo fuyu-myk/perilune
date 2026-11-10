@@ -54,6 +54,11 @@ pub enum AppEvent {
         pane: PaneId,
         session: SessionId,
     },
+    /// `peri layout` in a pane laid out running sessions as tabs.
+    OpenLayout {
+        pane: PaneId,
+        tabs: Vec<perilune_term::TabTree>,
+    },
     /// `peri agents` opened in a pane.
     AgentsPanel(PaneId),
     /// `peri log` opened in a pane.
@@ -88,6 +93,7 @@ impl fmt::Debug for AppEvent {
             Self::AttachedElsewhere(pane) => write!(f, "AttachedElsewhere({pane})"),
             Self::Disconnected(pane) => write!(f, "Disconnected({pane})"),
             Self::OpenSession { pane, session } => write!(f, "OpenSession({pane}, {session})"),
+            Self::OpenLayout { pane, tabs } => write!(f, "OpenLayout({pane}, {})", tabs.len()),
             Self::AgentsPanel(pane) => write!(f, "AgentsPanel({pane})"),
             Self::LogPanel(pane) => write!(f, "LogPanel({pane})"),
             Self::PanelClosed(pane) => write!(f, "PanelClosed({pane})"),

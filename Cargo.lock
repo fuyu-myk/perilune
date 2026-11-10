@@ -3813,6 +3813,7 @@ name = "perilune-config"
 version = "0.1.1"
 dependencies = [
  "notify",
+ "perilune-proto",
  "rustix 1.1.6",
  "schemars",
  "serde",

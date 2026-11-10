@@ -567,7 +567,11 @@ impl App {
     }
 
     pub fn new_session_pane(&mut self, window: window::Id, cwd: Option<String>) -> PaneId {
-        let mut options = self.spawn_options(cwd);
+        let options = self.spawn_options(cwd);
+        self.spawn_pane(window, options)
+    }
+
+    pub fn spawn_pane(&mut self, window: window::Id, mut options: SpawnOptions) -> PaneId {
         // The shell starts at the pane's size, so what it runs first sees the right width.
         if let Some(size) = self.estimated_grid(window) {
             options.size = size;

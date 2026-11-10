@@ -67,6 +67,7 @@ pub struct HostConfig {
     pub foreground: [u8; 3],
     pub background: [u8; 3],
     pub command: Vec<OsString>,
+    pub typed_command: Option<String>,
     pub paths: Paths,
     pub notifications: (bool, u64),
     pub detached_timeout: Option<std::time::Duration>,
@@ -108,6 +109,9 @@ fn start(args: Args) -> Result<()> {
         foreground: args.foreground.unwrap_or([0xd8, 0xd8, 0xd8]),
         background: args.background.unwrap_or([0x14, 0x14, 0x1c]),
         command: args.command,
+        typed_command: std::env::var(shell_env::TYPED_COMMAND_ENV)
+            .ok()
+            .filter(|command| !command.is_empty()),
         notifications: notification_settings(&paths),
         detached_timeout: detached_timeout(&paths),
         agents: perilune_config::Config::load(&paths)

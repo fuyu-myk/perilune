@@ -101,6 +101,11 @@ impl Paths {
         self.config_dir.join("themes")
     }
 
+    /// Named layouts, one TOML file each.
+    pub fn layouts_dir(&self) -> PathBuf {
+        self.config_dir.join("layouts")
+    }
+
     pub fn plugins_dir(&self) -> PathBuf {
         self.data_dir.join("plugins")
     }

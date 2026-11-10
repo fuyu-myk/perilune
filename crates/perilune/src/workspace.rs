@@ -247,9 +247,15 @@ impl WindowState {
     }
 
     pub fn add_tab(&mut self, pane: PaneId) {
+        self.insert_tab(Tab::new(pane));
+    }
+
+    /// Puts `tab` after the active tab and selects it; returns where it went.
+    pub fn insert_tab(&mut self, tab: Tab) -> usize {
         let at = (self.active + 1).min(self.tabs.len());
-        self.tabs.insert(at, Tab::new(pane));
+        self.tabs.insert(at, tab);
         self.active = at;
+        at
     }
 
     pub fn close_tab(&mut self, index: usize) -> Option<Tab> {

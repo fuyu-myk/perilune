@@ -26,6 +26,7 @@ mod lifecycle;
 mod marks;
 mod menu;
 mod mouse;
+mod named_layout;
 mod notify;
 mod overlay;
 mod palette;

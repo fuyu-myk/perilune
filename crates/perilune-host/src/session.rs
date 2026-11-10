@@ -26,8 +26,10 @@ use crate::shell_env::shell_command;
 use crate::socket;
 
 mod agents;
+mod typed;
 
 use agents::AgentWatch;
+use typed::TypedCommand;
 
 const SNAPSHOT_CHUNK: usize = 256 * 1024;
 const SLOW_CLIENT_GRACE: Duration = Duration::from_secs(2);
@@ -54,6 +56,8 @@ pub enum Event {
     DetachedCheck,
     FlushSync,
     AgentTick,
+    /// No prompt came in time, so the startup command is typed anyway.
+    TypeCommand,
 }
 
 /// How long an ephemeral session waits for its first client.
@@ -90,8 +94,10 @@ pub async fn run(config: HostConfig) -> Result<()> {
     crate::report_startup("ready");
     silence_stdio()?;
 
+    let wait = typed::prompt_wait(crate::shell_env::marks_prompts(&config.command));
     let mut session = Session::new(config, spawned.pty, pty_input, shell_pid, events);
     session.became_detached();
+    session.schedule_typed_command(wait);
     while let Some(event) = inbox.recv().await {
         if let Flow::Exit = session.handle(event).await {
             break;
@@ -212,6 +218,7 @@ struct Session {
     events: mpsc::Sender<Event>,
     agents: AgentWatch,
     ephemeral: bool,
+    typed: TypedCommand,
 }
 
 impl Session {
@@ -236,6 +243,7 @@ impl Session {
         );
         Self {
             agents,
+            typed: TypedCommand::new(config.typed_command),
             ephemeral: config.ephemeral,
             env_path: config.paths.env_path(config.id.as_str()),
             id: config.id,
@@ -305,6 +313,11 @@ impl Session {
                 self.schedule_sync_flush();
             }
             Event::AgentTick => self.agents_tick(),
+            Event::TypeCommand => {
+                if let Some(keys) = self.typed.on_timeout() {
+                    self.write_pty(keys);
+                }
+            }
             Event::DetachedCheck => {
                 let expired =
                     self.detached_at
@@ -327,16 +340,21 @@ impl Session {
         let mut finished = None;
         let mut notes = Vec::new();
         let mut agent_ended = None;
+        let mut keys = None;
         let Self {
             screen,
             running,
             cwd,
             last_output,
+            typed,
             ..
         } = self;
         screen.feed(&bytes, |_, segment, marker| {
             if let Some(command) = running.as_mut() {
                 command.capture.feed(segment);
+            }
+            if let Some(typed) = typed.on_marker(marker) {
+                keys = Some(typed);
             }
             match marker {
                 Some(Marker::CommandStart { command }) => {
@@ -369,6 +387,9 @@ impl Session {
                 _ => {}
             }
         });
+        if let Some(keys) = keys {
+            self.write_pty(keys);
+        }
         self.screen.flush_expired_sync();
         self.schedule_sync_flush();
         self.handle_term_events();
@@ -607,6 +628,18 @@ impl Session {
             self.clients.remove(&conn);
             self.became_detached();
         }
+    }
+
+    /// Types the startup command after a while, should the shell never mark a prompt.
+    fn schedule_typed_command(&self, wait: Duration) {
+        if !self.typed.is_pending() {
+            return;
+        }
+        let events = self.events.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(wait).await;
+            events.send(Event::TypeCommand).await.ok();
+        });
     }
 
     /// A synchronized update that never ends would hide output until more arrives, so

@@ -12,6 +12,7 @@ repository.workspace = true
 watch = ["dep:notify"]
 
 [dependencies]
+perilune-proto.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 rustix.workspace = true
