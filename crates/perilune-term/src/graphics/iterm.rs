@@ -1,7 +1,7 @@
 //! iTerm2's inline images. Transfers that are not inline would be file downloads in
 //! iTerm2; they are ignored here.
 
-use super::{Graphics, Outcome, Placement, Room, Size, decode};
+use super::{After, Graphics, Outcome, Placement, Room, Size, decode};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Extent {
@@ -77,7 +77,7 @@ impl Graphics {
                 image: id,
                 columns,
                 rows,
-                keep_cursor: false,
+                cursor: After::Image,
             }),
         }
     }

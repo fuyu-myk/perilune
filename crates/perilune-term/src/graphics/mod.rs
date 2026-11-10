@@ -1,5 +1,5 @@
-//! Images from the Kitty graphics protocol and iTerm2's inline images. Every placed
-//! image becomes placeholder cells in the grid; the pixels live here.
+//! Images from the Kitty graphics protocol, iTerm2's inline images and Sixel. Every
+//! placed image becomes placeholder cells in the grid; the pixels live here.
 
 mod decode;
 mod diacritics;
@@ -7,6 +7,7 @@ mod extract;
 mod iterm;
 mod kitty;
 pub mod placeholder;
+mod sixel;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
@@ -232,7 +233,18 @@ pub struct Placement {
     pub image: u32,
     pub columns: u16,
     pub rows: u16,
-    pub keep_cursor: bool,
+    pub cursor: After,
+}
+
+/// Where the cursor goes once an image is placed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum After {
+    /// Just past the image's last cell, as text would leave it.
+    Image,
+    /// On the image's last row, in the column it starts in, as Sixel leaves it.
+    LastRow,
+    /// Where it was before.
+    Stay,
 }
 
 /// Requested box size, in cells or pixels, before it is fitted to the screen.

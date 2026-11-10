@@ -1,7 +1,7 @@
 //! The Kitty graphics protocol, for images sent directly in the escape sequence.
 //! Reading files or shared memory named by a program is refused.
 
-use super::{Graphics, Outcome, Placement, Room, Size, decode};
+use super::{After, Graphics, Outcome, Placement, Room, Size, decode};
 
 /// Base64 one chunked transfer may add up to before it is dropped.
 const MAX_TRANSFER: usize = 96 * 1024 * 1024;
@@ -67,6 +67,14 @@ impl Control {
             }
         }
         control
+    }
+
+    fn after(&self) -> After {
+        if self.keep_cursor {
+            After::Stay
+        } else {
+            After::Image
+        }
     }
 
     fn size(&self) -> Size {
@@ -162,7 +170,7 @@ impl Graphics {
                 image: id,
                 columns,
                 rows,
-                keep_cursor: control.keep_cursor,
+                cursor: control.after(),
             });
         }
         outcome
@@ -201,7 +209,7 @@ impl Graphics {
             image: placement,
             columns,
             rows,
-            keep_cursor: control.keep_cursor,
+            cursor: control.after(),
         });
         outcome
     }

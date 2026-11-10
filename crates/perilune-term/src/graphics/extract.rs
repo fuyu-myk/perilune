@@ -9,11 +9,11 @@ const ESC: u8 = 0x1b;
 const BEL: u8 = 0x07;
 const KITTY: &[u8] = b"\x1b_G";
 const ITERM_FILE: &[u8] = b"\x1b]1337;File=";
-/// Asks for the cell size in pixels, which image programs use to size their output.
-const CELL_SIZE_QUERY: &[u8] = b"\x1b[16t";
+/// A device control string, which is a Sixel image when its parameters end in `q`.
+const DCS: &[u8] = b"\x1bP";
 const RESET: &[u8] = b"\x1bc";
-/// Longer scroll region sequences are left to the parser.
-const MAX_REGION: usize = 24;
+/// Longer control sequences and Sixel introducers are left to the parser.
+const MAX_INTRODUCER: usize = 24;
 /// One escape may carry a whole image; longer ones are dropped.
 const MAX_SEQUENCE: usize = 48 * 1024 * 1024;
 
@@ -24,6 +24,10 @@ pub enum Piece {
     Kitty(Vec<u8>),
     /// Everything after `ESC ] 1337;File=`, up to the terminator.
     Iterm(Vec<u8>),
+    /// Everything after `ESC P`, up to the terminator: the parameters, `q`, then the data.
+    Sixel(Vec<u8>),
+    /// `CSI 16 t`, which asks for the cell size in pixels that image programs use to size
+    /// their output.
     CellSizeQuery,
     /// Follows the text holding `CSI top ; bottom r`, read as the parser reads it: a
     /// missing or zero top is 1, and a missing or zero bottom is the last line.
@@ -35,58 +39,123 @@ pub enum Piece {
     Reset,
 }
 
-enum Region {
-    Complete {
-        len: usize,
-        top: u16,
-        bottom: Option<u16>,
-    },
+/// What an escape at the start of some bytes is, as far as the extractor cares.
+enum Found {
+    /// The start of a sequence whose body runs to its terminator, after this many bytes.
+    Open(Kind, usize),
+    /// A sequence this long, taken out of the text.
+    Lifted(Piece, usize),
+    /// A sequence this long, left in the text and reported after it.
+    Kept(Piece, usize),
+    /// The bytes end partway through what may be one of these.
     Partial,
+    Other,
 }
 
-/// Matches `ESC [ params r`, where the params are digits, `;` and `:`.
-fn scroll_region(rest: &[u8]) -> Option<Region> {
-    let params = rest.strip_prefix(b"\x1b[")?;
-    for (index, byte) in params.iter().enumerate() {
-        match byte {
-            b'0'..=b'9' | b';' | b':' if index + 3 < MAX_REGION => {}
-            b'r' => {
-                let (top, bottom) = region_params(&params[..index]);
-                return Some(Region::Complete {
-                    len: index + 3,
-                    top,
-                    bottom,
-                });
-            }
-            _ => return None,
-        }
+/// Looks only at the byte after `ESC` to decide what to check, so the escapes that fill
+/// ordinary output cost little.
+fn recognize(rest: &[u8]) -> Found {
+    match rest.get(1) {
+        None => Found::Partial,
+        Some(b'_') => introduced_by(rest, KITTY, Kind::Kitty),
+        Some(b']') => introduced_by(rest, ITERM_FILE, Kind::Iterm),
+        Some(b'P') => sixel(rest),
+        Some(b'[') => control_sequence(rest),
+        // These stay in the text, so the parser keeps them in order, even inside a
+        // synchronized update; the piece after them only reports them.
+        Some(b'c') => Found::Kept(Piece::Reset, RESET.len()),
+        Some(_) => Found::Other,
     }
-    (params.len() + 3 < MAX_REGION).then_some(Region::Partial)
+}
+
+fn introduced_by(rest: &[u8], introducer: &[u8], kind: Kind) -> Found {
+    if rest.starts_with(introducer) {
+        Found::Open(kind, introducer.len())
+    } else if introducer.starts_with(rest) {
+        Found::Partial
+    } else {
+        Found::Other
+    }
+}
+
+/// Matches `ESC P`, then digits and `;` up to `q`. The parameters stay in the body.
+fn sixel(rest: &[u8]) -> Found {
+    let window = &rest[..rest.len().min(MAX_INTRODUCER)];
+    let end = window[DCS.len()..]
+        .iter()
+        .find(|byte| !matches!(byte, b'0'..=b'9' | b';'));
+    match end {
+        Some(b'q') => Found::Open(Kind::Sixel, DCS.len()),
+        Some(_) => Found::Other,
+        None if rest.len() < MAX_INTRODUCER => Found::Partial,
+        None => Found::Other,
+    }
+}
+
+/// Matches `ESC [`, then digits, `;` and `:` up to the final byte.
+fn control_sequence(rest: &[u8]) -> Found {
+    let window = &rest[..rest.len().min(MAX_INTRODUCER)];
+    let start = 2;
+    let Some(offset) = window[start..]
+        .iter()
+        .position(|byte| !matches!(byte, b'0'..=b'9' | b';' | b':'))
+    else {
+        return if rest.len() < MAX_INTRODUCER {
+            Found::Partial
+        } else {
+            Found::Other
+        };
+    };
+    let end = start + offset;
+    let params = &rest[start..end];
+    let len = end + 1;
+    match rest[end] {
+        b'r' => {
+            let (top, bottom) = region_params(params);
+            Found::Kept(Piece::ScrollRegion { top, bottom }, len)
+        }
+        b't' if params == b"16" => Found::Lifted(Piece::CellSizeQuery, len),
+        _ => Found::Other,
+    }
 }
 
 /// The first value of each of the first two parameters, saturating like the parser.
 fn region_params(params: &[u8]) -> (u16, Option<u16>) {
-    let mut values = params.split(|byte| *byte == b';').map(|param| {
-        param
-            .split(|byte| *byte == b':')
-            .next()
-            .unwrap_or_default()
-            .iter()
-            .fold(0u16, |value, digit| {
-                value
-                    .saturating_mul(10)
-                    .saturating_add(u16::from(digit - b'0'))
-            })
-    });
+    let mut values = params.split(|byte| *byte == b';').map(first_value);
     let top = values.next().filter(|top| *top != 0).unwrap_or(1);
     let bottom = values.next().filter(|bottom| *bottom != 0);
     (top, bottom)
+}
+
+/// A parameter's value before any `:` sub-parameters, saturating like the parser.
+fn first_value(param: &[u8]) -> u16 {
+    param
+        .split(|byte| *byte == b':')
+        .next()
+        .unwrap_or_default()
+        .iter()
+        .fold(0u16, |value, digit| {
+            value
+                .saturating_mul(10)
+                .saturating_add(u16::from(digit - b'0'))
+        })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Kitty,
     Iterm,
+    Sixel,
+}
+
+impl Kind {
+    fn introducer(self) -> &'static [u8] {
+        match self {
+            Kind::Kitty => KITTY,
+            Kind::Iterm => ITERM_FILE,
+            Kind::Sixel => DCS,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -131,10 +200,7 @@ impl Extractor {
     pub fn pending(&self) -> Vec<u8> {
         let mut out = self.carry.clone();
         if let Some(open) = self.open.as_ref().filter(|open| !open.oversized) {
-            out.extend_from_slice(match open.kind {
-                Kind::Kitty => KITTY,
-                Kind::Iterm => ITERM_FILE,
-            });
+            out.extend_from_slice(open.kind.introducer());
             out.extend_from_slice(&open.body);
             if open.after_escape {
                 out.push(ESC);
@@ -162,68 +228,45 @@ impl Extractor {
         let mut text_start = index;
         while let Some(found) = memchr::memchr(ESC, &bytes[index..]) {
             let at = index + found;
-            let rest = &bytes[at..];
-            let (kind, introducer) = if rest.starts_with(KITTY) {
-                (Kind::Kitty, KITTY.len())
-            } else if rest.starts_with(ITERM_FILE) {
-                (Kind::Iterm, ITERM_FILE.len())
-            } else if rest.starts_with(CELL_SIZE_QUERY) {
-                push_text(&mut pieces, text_start..at);
-                pieces.push(Piece::CellSizeQuery);
-                index = at + CELL_SIZE_QUERY.len();
-                text_start = index;
-                continue;
-            } else if rest.starts_with(RESET) {
-                // These stay in the text, so the parser keeps them in order, even inside a
-                // synchronized update; the piece after them only reports them.
-                index = at + RESET.len();
-                push_text(&mut pieces, text_start..index);
-                pieces.push(Piece::Reset);
-                text_start = index;
-                continue;
-            } else if let Some(region) = scroll_region(rest) {
-                match region {
-                    Region::Complete { len, top, bottom } => {
-                        index = at + len;
-                        push_text(&mut pieces, text_start..index);
-                        pieces.push(Piece::ScrollRegion { top, bottom });
-                        text_start = index;
-                        continue;
-                    }
-                    Region::Partial => {
-                        push_text(&mut pieces, text_start..at);
-                        self.carry = rest.to_vec();
-                        return pieces;
-                    }
+            match recognize(&bytes[at..]) {
+                Found::Other => index = at + 1,
+                Found::Partial => {
+                    push_text(&mut pieces, text_start..at);
+                    self.carry = bytes[at..].to_vec();
+                    return pieces;
                 }
-            } else if [KITTY, ITERM_FILE, CELL_SIZE_QUERY]
-                .iter()
-                .any(|pattern| pattern.starts_with(rest))
-            {
-                push_text(&mut pieces, text_start..at);
-                self.carry = rest.to_vec();
-                return pieces;
-            } else {
-                index = at + 1;
-                continue;
-            };
-            push_text(&mut pieces, text_start..at);
-            let mut open = Open {
-                kind,
-                body: Vec::new(),
-                oversized: false,
-                after_escape: false,
-            };
-            let body_start = at + introducer;
-            match continue_sequence(&mut open, &bytes[body_start..]) {
-                Some(consumed) => {
-                    pieces.extend(finish(open));
-                    index = body_start + consumed;
+                Found::Lifted(piece, len) => {
+                    push_text(&mut pieces, text_start..at);
+                    pieces.push(piece);
+                    index = at + len;
                     text_start = index;
                 }
-                None => {
-                    self.open = Some(open);
-                    return pieces;
+                Found::Kept(piece, len) => {
+                    index = at + len;
+                    push_text(&mut pieces, text_start..index);
+                    pieces.push(piece);
+                    text_start = index;
+                }
+                Found::Open(kind, introducer) => {
+                    push_text(&mut pieces, text_start..at);
+                    let mut open = Open {
+                        kind,
+                        body: Vec::new(),
+                        oversized: false,
+                        after_escape: false,
+                    };
+                    let body_start = at + introducer;
+                    match continue_sequence(&mut open, &bytes[body_start..]) {
+                        Some(consumed) => {
+                            pieces.extend(finish(open));
+                            index = body_start + consumed;
+                            text_start = index;
+                        }
+                        None => {
+                            self.open = Some(open);
+                            return pieces;
+                        }
+                    }
                 }
             }
         }
@@ -248,9 +291,10 @@ fn continue_sequence(open: &mut Open, bytes: &[u8]) -> Option<usize> {
         open.after_escape = false;
         return Some(1);
     }
-    let end = bytes
-        .iter()
-        .position(|byte| *byte == ESC || (open.kind == Kind::Iterm && *byte == BEL));
+    let end = match open.kind {
+        Kind::Iterm => memchr::memchr2(ESC, BEL, bytes),
+        Kind::Kitty | Kind::Sixel => memchr::memchr(ESC, bytes),
+    };
     let Some(end) = end else {
         append(open, bytes);
         return None;
@@ -286,6 +330,7 @@ fn finish(open: Open) -> Option<Piece> {
     Some(match open.kind {
         Kind::Kitty => Piece::Kitty(open.body),
         Kind::Iterm => Piece::Iterm(open.body),
+        Kind::Sixel => Piece::Sixel(open.body),
     })
 }
 
@@ -339,6 +384,7 @@ mod tests {
                     Piece::Text(range) => format!("text:{}", String::from_utf8_lossy(&data[range])),
                     Piece::Kitty(body) => format!("kitty:{}", String::from_utf8_lossy(&body)),
                     Piece::Iterm(body) => format!("iterm:{}", String::from_utf8_lossy(&body)),
+                    Piece::Sixel(body) => format!("sixel:{}", String::from_utf8_lossy(&body)),
                     Piece::CellSizeQuery => "cell-size?".to_owned(),
                     Piece::ScrollRegion { top, bottom } => format!("region:{top}:{bottom:?}"),
                     Piece::Reset => "reset".to_owned(),
@@ -391,6 +437,48 @@ mod tests {
         second.split(&first.pending());
         let (_, pieces) = second.split(b"D\x1b\\");
         assert_eq!(pieces, [Piece::Kitty(b"a=T;QUJD".to_vec())]);
+    }
+
+    #[test]
+    fn sixel_images_are_lifted_out_with_their_parameters() {
+        assert_eq!(
+            run(&[b"a\x1bP0;1;0q\"1;1;2;6#0~~\x1b\\b\x1bPq-\x1b\\"]),
+            ["text:a", "sixel:0;1;0q\"1;1;2;6#0~~", "text:b", "sixel:q-"]
+        );
+    }
+
+    #[test]
+    fn other_device_control_strings_stay_in_the_text() {
+        let text = b"\x1bP$qm\x1b\\\x1bP+q544e\x1b\\\x1bP=1s\x1b\\\x1bP1;2|x\x1b\\";
+        assert_eq!(
+            run(&[text]),
+            [format!("text:{}", String::from_utf8_lossy(text))]
+        );
+    }
+
+    /// Joins neighbouring text, which splitting a read can divide.
+    fn joined(pieces: Vec<String>) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for piece in pieces {
+            match (out.last_mut(), piece.strip_prefix("text:")) {
+                (Some(last), Some(text)) if last.starts_with("text:") => last.push_str(text),
+                _ => out.push(piece),
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn sequences_split_at_any_byte_come_out_the_same() {
+        let input: &[u8] = b"a\x1b[31mb\x1bP0;1;0q#1;2;100;0;0!3~-@\x1b\\c\x1b_Gi=1;AA\x1b\\d";
+        let whole = joined(run(&[input]));
+        assert_eq!(whole.len(), 5, "{whole:?}");
+        for at in 0..=input.len() {
+            let (first, second) = input.split_at(at);
+            assert_eq!(joined(run(&[first, second])), whole, "split at {at}");
+        }
+        let bytes: Vec<&[u8]> = input.chunks(1).collect();
+        assert_eq!(joined(run(&bytes)), whole, "a byte at a time");
     }
 
     #[test]

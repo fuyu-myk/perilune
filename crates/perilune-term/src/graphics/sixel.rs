@@ -1,0 +1,546 @@
+//! Sixel images: bands six pixels high, painted from colour registers. Decoding takes
+//! time linear in the data, and the image never grows past the limits in `decode.rs`
+//! whatever the data declares.
+//!
+//! As in xterm, pixels are square whatever the aspect ratio in the parameters or the
+//! raster attributes. As in foot and WezTerm, a register redefined partway through an
+//! image paints only what follows.
+
+use super::{After, Graphics, Outcome, Placement, Room, Size, decode};
+
+/// Colour registers an image has, as many as xterm's maximum.
+const REGISTERS: usize = 1024;
+const MAX_SIDE: usize = decode::MAX_SIDE as usize;
+const MAX_PIXELS: usize = decode::MAX_PIXEL_BYTES / 4;
+/// Pixels painted, counting each time one is painted over, before painting stops. An
+/// image paints each pixel about once, so this only cuts short data that keeps going
+/// back over the same band.
+const MAX_PAINTED: usize = 4 * MAX_PIXELS;
+/// xterm draws in register 3 until the data picks one.
+const FIRST_REGISTER: usize = 3;
+
+type Rgba = [u8; 4];
+
+/// Painted pixels are always opaque, so a clear one has not been painted.
+const UNSET: Rgba = [0; 4];
+
+/// The VT340's registers at power-up, in percent, as xterm sets them.
+const VT340: [[usize; 3]; 16] = [
+    [0, 0, 0],
+    [20, 20, 80],
+    [80, 13, 13],
+    [20, 80, 20],
+    [80, 20, 80],
+    [20, 80, 80],
+    [80, 80, 20],
+    [53, 53, 53],
+    [26, 26, 26],
+    [33, 33, 60],
+    [60, 26, 26],
+    [33, 60, 33],
+    [60, 33, 60],
+    [33, 60, 60],
+    [60, 60, 33],
+    [80, 80, 80],
+];
+
+/// A decoded image: RGBA rows, `width` by `height`.
+#[derive(Debug)]
+pub(super) struct Image {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+/// Decodes everything after `ESC P`: the parameters, `q`, then the data.
+pub(super) fn decode(body: &[u8]) -> Option<Image> {
+    decode_within(body, MAX_PAINTED)
+}
+
+fn decode_within(body: &[u8], budget: usize) -> Option<Image> {
+    let start = body.iter().position(|byte| *byte == b'q')?;
+    let (parameters, _) = read_numbers::<3>(body, 0);
+    let transparent = parameters.count > 1 && parameters.values[1] == 1;
+    let mut canvas = Canvas::new(budget);
+    canvas.draw(&body[start + 1..]);
+    canvas.finish(transparent)
+}
+
+/// Up to `N` numbers separated by `;`, with how many were given.
+#[derive(Debug, Clone, Copy)]
+struct Numbers<const N: usize> {
+    values: [usize; N],
+    count: usize,
+}
+
+/// Reads numbers from `at` up to the first byte that is neither a digit nor `;`, and
+/// returns where that byte is. Numbers past the `N`th are read but dropped.
+fn read_numbers<const N: usize>(data: &[u8], mut at: usize) -> (Numbers<N>, usize) {
+    let mut numbers = Numbers {
+        values: [0; N],
+        count: 0,
+    };
+    let mut value = 0usize;
+    let mut started = false;
+    while let Some(&byte) = data.get(at) {
+        match byte {
+            b'0'..=b'9' => {
+                value = value
+                    .saturating_mul(10)
+                    .saturating_add(usize::from(byte - b'0'));
+            }
+            b';' => {
+                numbers.push(value);
+                value = 0;
+            }
+            _ => break,
+        }
+        started = true;
+        at += 1;
+    }
+    if started {
+        numbers.push(value);
+    }
+    (numbers, at)
+}
+
+impl<const N: usize> Numbers<N> {
+    fn push(&mut self, value: usize) {
+        if let Some(slot) = self.values.get_mut(self.count) {
+            *slot = value;
+        }
+        self.count = self.count.saturating_add(1);
+    }
+}
+
+/// The image as it is painted. Each band keeps its columns of six pixels, so a band
+/// grows by whole columns as data reaches further right.
+struct Canvas {
+    palette: Vec<Rgba>,
+    register: usize,
+    band: usize,
+    column: usize,
+    bands: Vec<Vec<[Rgba; 6]>>,
+    width: usize,
+    height: usize,
+    declared: Option<(usize, usize)>,
+    painted: usize,
+    budget: usize,
+    /// Whether any sixel came, painted or not; raster attributes alone draw nothing.
+    drawn: bool,
+}
+
+impl Canvas {
+    fn new(budget: usize) -> Self {
+        let mut palette = vec![[0, 0, 0, 255]; REGISTERS];
+        for (register, [r, g, b]) in palette.iter_mut().zip(VT340) {
+            *register = [percent(r), percent(g), percent(b), 255];
+        }
+        Self {
+            palette,
+            register: FIRST_REGISTER,
+            band: 0,
+            column: 0,
+            bands: Vec::new(),
+            width: 0,
+            height: 0,
+            declared: None,
+            painted: 0,
+            budget,
+            drawn: false,
+        }
+    }
+
+    fn draw(&mut self, data: &[u8]) {
+        let mut at = 0;
+        while let Some(&byte) = data.get(at) {
+            at += 1;
+            match byte {
+                b'?'..=b'~' => self.sixel(byte - b'?', 1),
+                b'!' => {
+                    let (count, next) = read_numbers::<1>(data, at);
+                    at = next;
+                    if let Some(&byte @ b'?'..=b'~') = data.get(at) {
+                        at += 1;
+                        // A run wider than the widest image paints no more of it.
+                        self.sixel(byte - b'?', count.values[0].clamp(1, MAX_SIDE));
+                    }
+                }
+                b'#' => {
+                    let (numbers, next) = read_numbers::<5>(data, at);
+                    at = next;
+                    self.colour(numbers);
+                }
+                b'"' => {
+                    let (numbers, next) = read_numbers::<4>(data, at);
+                    at = next;
+                    self.raster(numbers);
+                }
+                b'$' => self.column = 0,
+                b'-' => {
+                    self.column = 0;
+                    self.band = self.band.saturating_add(1);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// `#Pc` picks a register; `#Pc;Pu;Px;Py;Pz` also sets it, in HLS (1) or RGB (2).
+    fn colour(&mut self, numbers: Numbers<5>) {
+        if numbers.count == 0 {
+            return;
+        }
+        let [register, space, x, y, z] = numbers.values;
+        // DEC's terminals wrap register numbers.
+        self.register = register % REGISTERS;
+        if numbers.count < 5 {
+            return;
+        }
+        let [r, g, b] = match space {
+            1 => hls(x, y, z),
+            2 => [percent(x), percent(y), percent(z)],
+            _ => return,
+        };
+        self.palette[self.register] = [r, g, b, 255];
+    }
+
+    /// `"Pan;Pad;Ph;Pv` gives the width and height; the aspect ratio is ignored.
+    fn raster(&mut self, numbers: Numbers<4>) {
+        let [_, _, width, height] = numbers.values;
+        if numbers.count >= 4 && width > 0 && height > 0 {
+            self.declared = Some((width, height));
+        }
+    }
+
+    /// Paints `bits`, a column of six pixels, `count` times from the current column.
+    /// Pixels past the limits are dropped.
+    fn sixel(&mut self, bits: u8, count: usize) {
+        self.drawn = true;
+        let start = self.column;
+        self.column = start.saturating_add(count);
+        let top = self.band.saturating_mul(6);
+        let rows = MAX_SIDE.saturating_sub(top).min(6);
+        let bits = bits & ((1u8 << rows) - 1);
+        if bits == 0 {
+            return;
+        }
+        let height = self.height.max(top + 8 - bits.leading_zeros() as usize);
+        let widest = (MAX_PIXELS / height).min(MAX_SIDE);
+        let end = self.column.min(widest);
+        if self.width > widest || end <= start {
+            return;
+        }
+        let cost = (end - start) * bits.count_ones() as usize;
+        if cost > self.budget - self.painted {
+            return;
+        }
+        self.painted += cost;
+        self.width = self.width.max(end);
+        self.height = height;
+        if self.bands.len() <= self.band {
+            self.bands.resize_with(self.band + 1, Vec::new);
+        }
+        let columns = &mut self.bands[self.band];
+        if columns.len() < end {
+            // Bands are usually as wide as the image, and never wider than it may grow.
+            let wanted = end.max(self.width).max(columns.capacity() * 2).min(widest);
+            columns.reserve_exact(wanted - columns.len());
+            columns.resize(end, [UNSET; 6]);
+        }
+        let colour = self.palette[self.register];
+        for column in &mut columns[start..end] {
+            for (row, pixel) in column.iter_mut().enumerate() {
+                if bits & (1 << row) != 0 {
+                    *pixel = colour;
+                }
+            }
+        }
+    }
+
+    /// The declared size where it holds what was painted and fits the limits, otherwise
+    /// what was painted.
+    fn size(&self) -> (usize, usize) {
+        let painted = (self.width, self.height);
+        let Some((width, height)) = self.declared else {
+            return painted;
+        };
+        let (width, height) = (width.max(self.width), height.max(self.height));
+        if width <= MAX_SIDE && height <= MAX_SIDE && width * height <= MAX_PIXELS {
+            (width, height)
+        } else {
+            painted
+        }
+    }
+
+    fn finish(self, transparent: bool) -> Option<Image> {
+        let (width, height) = self.size();
+        if !self.drawn || width == 0 || height == 0 {
+            return None;
+        }
+        // As in xterm and foot, the background is register 0.
+        let background = if transparent { UNSET } else { self.palette[0] };
+        let mut rgba = Vec::with_capacity(width * height * 4);
+        let mut bands = self.bands.into_iter();
+        for top in (0..height).step_by(6) {
+            let columns = bands.next().unwrap_or_default();
+            for row in 0..(height - top).min(6) {
+                for x in 0..width {
+                    let pixel = columns.get(x).map_or(UNSET, |column| column[row]);
+                    let pixel = if pixel == UNSET { background } else { pixel };
+                    rgba.extend_from_slice(&pixel);
+                }
+            }
+        }
+        Some(Image {
+            width: u32::try_from(width).ok()?,
+            height: u32::try_from(height).ok()?,
+            rgba,
+        })
+    }
+}
+
+/// A percentage of full intensity, rounded.
+fn percent(value: usize) -> u8 {
+    // At most 255, so it fits.
+    ((value.min(100) * 255 + 50) / 100) as u8
+}
+
+/// HLS as DEC terminals read it, where blue is at 0 degrees, red at 120 and green at 240.
+fn hls(hue: usize, lightness: usize, saturation: usize) -> [u8; 3] {
+    let hue = (hue.min(360) + 240) % 360;
+    let lightness = lightness.min(100) as f32 / 100.0;
+    let saturation = saturation.min(100) as f32 / 100.0;
+    let chroma = (1.0 - (2.0 * lightness - 1.0).abs()) * saturation;
+    let x = chroma * (1.0 - ((hue as f32 / 60.0) % 2.0 - 1.0).abs());
+    let (r, g, b) = match hue / 60 {
+        0 => (chroma, x, 0.0),
+        1 => (x, chroma, 0.0),
+        2 => (0.0, chroma, x),
+        3 => (0.0, x, chroma),
+        4 => (x, 0.0, chroma),
+        _ => (chroma, 0.0, x),
+    };
+    let base = lightness - chroma / 2.0;
+    let channel = |value: f32| ((value + base) * 255.0).round().clamp(0.0, 255.0) as u8;
+    [channel(r), channel(g), channel(b)]
+}
+
+impl Graphics {
+    /// Places a Sixel image at the cursor, at its size in pixels. An image with no
+    /// pixels places nothing.
+    pub fn sixel(&mut self, body: &[u8], room: Room) -> Outcome {
+        let Some(image) = decode(body) else {
+            return Outcome::default();
+        };
+        let (columns, rows) = self.fit(image.width, image.height, Size::default(), Some(room));
+        let received = decode::Received {
+            width: image.width,
+            height: image.height,
+            encoded: decode::Encoded::Rgba(image.rgba.into()),
+        };
+        let id = self.own_id();
+        self.store(id, received, columns, rows, false);
+        Outcome {
+            reply: None,
+            place: Some(Placement {
+                image: id,
+                columns,
+                rows,
+                cursor: After::LastRow,
+            }),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::graphics::decode::{MAX_PIXEL_BYTES, MAX_SIDE};
+
+    const RED: [u8; 4] = [255, 0, 0, 255];
+    const GREEN: [u8; 4] = [0, 255, 0, 255];
+    const BLUE: [u8; 4] = [0, 0, 255, 255];
+    const CLEAR: [u8; 4] = [0; 4];
+
+    fn image(body: &str) -> Image {
+        decode(body.as_bytes()).expect("an image")
+    }
+
+    fn pixel(image: &Image, x: u32, y: u32) -> [u8; 4] {
+        let at = ((y * image.width + x) * 4) as usize;
+        image.rgba[at..at + 4].try_into().unwrap()
+    }
+
+    fn column(image: &Image, x: u32) -> Vec<[u8; 4]> {
+        (0..image.height).map(|y| pixel(image, x, y)).collect()
+    }
+
+    #[test]
+    fn rgb_colours_are_given_in_percent() {
+        let image = image("q#1;2;100;0;0#2;2;0;50;100#1~#2~");
+        assert_eq!((image.width, image.height), (2, 6));
+        assert_eq!(column(&image, 0), [RED; 6]);
+        assert_eq!(pixel(&image, 1, 0), [0, 128, 255, 255]);
+    }
+
+    #[test]
+    fn hls_hues_start_from_blue_as_on_dec_terminals() {
+        let image = image("q#1;1;0;50;100#2;1;120;50;100#3;1;240;50;100#4;1;0;50;0#1~#2~#3~#4~");
+        let tops: Vec<_> = (0..4).map(|x| pixel(&image, x, 0)).collect();
+        assert_eq!(tops, [BLUE, RED, GREEN, [128, 128, 128, 255]]);
+    }
+
+    #[test]
+    fn out_of_range_colours_are_clamped() {
+        let image = image("q#1;2;900;0;0#2;1;9999;100;100#1~#2~");
+        assert_eq!(pixel(&image, 0, 0), RED);
+        assert_eq!(pixel(&image, 1, 0), [255, 255, 255, 255]);
+    }
+
+    #[test]
+    fn registers_start_from_the_vt340_palette() {
+        let image = image("q#1~#2~#15~");
+        let tops: Vec<_> = (0..3).map(|x| pixel(&image, x, 0)).collect();
+        assert_eq!(
+            tops,
+            [[51, 51, 204, 255], [204, 33, 33, 255], [204, 204, 204, 255]]
+        );
+    }
+
+    #[test]
+    fn register_numbers_wrap_and_a_definition_selects_its_register() {
+        let image = image("q#1025;2;100;0;0~#1~");
+        assert_eq!(pixel(&image, 0, 0), RED);
+        assert_eq!(pixel(&image, 1, 0), RED, "register 1025 is register 1");
+    }
+
+    #[test]
+    fn a_register_redefined_later_paints_only_what_follows() {
+        let image = image("q#1;2;100;0;0~#1;2;0;0;100~");
+        assert_eq!(pixel(&image, 0, 0), RED);
+        assert_eq!(pixel(&image, 1, 0), BLUE);
+    }
+
+    #[test]
+    fn repeats_paint_a_run_and_a_zero_count_paints_one() {
+        let image = image("q#1;2;100;0;0!5~!0~");
+        assert_eq!((image.width, image.height), (6, 6));
+        assert!((0..6).all(|x| pixel(&image, x, 5) == RED));
+    }
+
+    #[test]
+    fn each_band_is_six_rows_below_the_last() {
+        let image = image("0;1q#1;2;100;0;0@-#2;2;0;0;100_");
+        assert_eq!((image.width, image.height), (1, 12));
+        assert_eq!(pixel(&image, 0, 0), RED);
+        assert_eq!(pixel(&image, 0, 11), BLUE);
+        assert_eq!(pixel(&image, 0, 6), CLEAR);
+    }
+
+    #[test]
+    fn a_carriage_return_paints_over_the_same_band() {
+        let image = image("0;1q#1;2;100;0;0~~$#2;2;0;0;100?A");
+        assert_eq!(column(&image, 0), [RED; 6]);
+        let second = column(&image, 1);
+        assert_eq!(second[1], BLUE);
+        assert_eq!(second[0], RED);
+    }
+
+    #[test]
+    fn unset_pixels_are_transparent_only_when_asked() {
+        let clear = image("0;1;0q#1;2;100;0;0A");
+        assert_eq!(column(&clear, 0), [CLEAR, RED]);
+        let filled = image("0;0;0q#0;2;0;100;0#1;2;100;0;0A");
+        assert_eq!(column(&filled, 0), [GREEN, RED]);
+        let default = image("q#1;2;100;0;0A");
+        assert_eq!(pixel(&default, 0, 0), [0, 0, 0, 255], "register 0 is black");
+    }
+
+    #[test]
+    fn raster_attributes_give_the_size_and_ignore_the_aspect_ratio() {
+        let image = image("0;1q\"2;1;4;3#1;2;100;0;0@");
+        assert_eq!((image.width, image.height), (4, 3));
+        assert_eq!(pixel(&image, 0, 0), RED);
+        assert_eq!(pixel(&image, 3, 2), CLEAR);
+        let painted_past = super::decode(b"q\"1;1;1;1~~").unwrap();
+        assert_eq!((painted_past.width, painted_past.height), (2, 6));
+    }
+
+    #[test]
+    fn declared_sizes_past_the_limits_are_ignored() {
+        let huge = image("q\"1;1;99999999999999999999;99999999999999999999#1@");
+        assert_eq!((huge.width, huge.height), (1, 1));
+        let side = MAX_SIDE as usize;
+        let too_many = format!("q\"1;1;{side};{side}#1@");
+        assert_eq!(image(&too_many).height, 1);
+    }
+
+    #[test]
+    fn images_stop_growing_at_the_limits() {
+        let wide = image("q#1!99999999999999999999~~");
+        assert_eq!(wide.width, MAX_SIDE);
+        let pixels = MAX_PIXEL_BYTES / 4;
+        let tallest = pixels / MAX_SIDE as usize;
+        let bands = "-".repeat(tallest / 6 + 1);
+        let tall = image(&format!("q#1!{MAX_SIDE}~{bands}~"));
+        assert_eq!((tall.width, tall.height), (MAX_SIDE, 6));
+        let deep = image(&format!("q#1@{}~", "-".repeat(4000)));
+        assert_eq!(deep.height, 1);
+    }
+
+    #[test]
+    fn painting_over_and_over_stops_once_the_budget_is_spent() {
+        let body = b"q#1;2;100;0;0!10~$!10~$#2;2;0;0;100~";
+        let spent = decode_within(body, 120).unwrap();
+        assert_eq!(pixel(&spent, 0, 0), RED);
+        let enough = decode_within(body, 126).unwrap();
+        assert_eq!(pixel(&enough, 0, 0), BLUE);
+    }
+
+    #[test]
+    fn nothing_drawn_is_no_image() {
+        for body in [
+            "",
+            "0;1;0",
+            "q",
+            "q\"1;1;10;10",
+            "q#1;2;100;0;0-$-",
+            "q!",
+            "q#",
+        ] {
+            assert!(super::decode(body.as_bytes()).is_none(), "{body:?}");
+        }
+    }
+
+    const ROOM: Room = Room {
+        column: 0,
+        columns: 80,
+        lines: 24,
+    };
+
+    #[test]
+    fn images_are_placed_at_their_pixel_size_leaving_the_cursor_on_the_last_row() {
+        let mut graphics = Graphics::default();
+        graphics.set_cell_size(10, 20);
+        let place = graphics.sixel(b"0;1;0q\"1;1;30;40#1~", ROOM).place.unwrap();
+        assert_eq!((place.columns, place.rows), (3, 2));
+        assert_eq!(place.cursor, After::LastRow);
+        let stored = graphics.store.get(place.image).unwrap();
+        assert_eq!((stored.data.width, stored.data.height), (30, 40));
+        assert!(stored.data.is_unpacked());
+    }
+
+    #[test]
+    fn an_image_with_no_pixels_places_nothing() {
+        let mut graphics = Graphics::default();
+        assert_eq!(graphics.sixel(b"q\"1;1;30;40", ROOM), Outcome::default());
+        assert!(graphics.store.is_empty());
+    }
+
+    #[test]
+    fn malformed_data_is_skipped() {
+        let image = image("q#;;;~\x00 \r\n#1;2;100\"x!x~#9;7;1;2;3~");
+        assert_eq!((image.width, image.height), (5, 6));
+    }
+}

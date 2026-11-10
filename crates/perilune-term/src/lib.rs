@@ -162,6 +162,11 @@ impl<L: EventListener + Clone> Screen<L> {
                     let outcome = self.graphics.iterm(&body, self.room());
                     self.apply_watching(outcome, feeds.as_deref_mut());
                 }
+                graphics::Piece::Sixel(body) => {
+                    self.stop_sync(feeds.as_deref_mut());
+                    let outcome = self.graphics.sixel(&body, self.room());
+                    self.apply_watching(outcome, feeds.as_deref_mut());
+                }
                 graphics::Piece::CellSizeQuery => {
                     if let Some((width, height)) = self.graphics.known_cell_size() {
                         let reply = format!("\x1b[6;{height};{width}t");
@@ -249,7 +254,8 @@ impl<L: EventListener + Clone> Screen<L> {
         if self.term.grid().cursor.input_needs_wrap {
             self.advance(b"\r\n");
         }
-        let saved = place.keep_cursor.then(|| self.term.grid().cursor.clone());
+        let saved =
+            (place.cursor == graphics::After::Stay).then(|| self.term.grid().cursor.clone());
         let foreground = sgr_foreground(self.term.grid().cursor.template.fg);
         let start = self.term.grid().cursor.point.column.0;
         let cells =
@@ -257,6 +263,9 @@ impl<L: EventListener + Clone> Screen<L> {
         self.advance(cells.as_bytes());
         if let Some(cursor) = saved {
             self.term.grid_mut().cursor = cursor;
+        }
+        if place.cursor == graphics::After::LastRow {
+            self.advance(format!("\x1b[{}G", start + 1).as_bytes());
         }
     }
 

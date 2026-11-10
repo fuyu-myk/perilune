@@ -4,6 +4,8 @@ use alacritty_terminal::term::cell::Flags;
 
 use super::*;
 
+mod sixel;
+
 /// Collects what the screen would write back to the program.
 #[derive(Clone, Default)]
 struct VoidListener(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
