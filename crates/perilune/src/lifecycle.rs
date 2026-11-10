@@ -10,7 +10,9 @@ use perilune_proto::SessionId;
 use crate::app::{App, Message};
 use crate::events::AppEvent;
 use crate::groups::Group;
-use crate::layout::{PaneSeed, SavedLayout, SavedWindow, capture, into_tab, restore_groups};
+use crate::layout::{
+    PaneSeed, SavedLayout, SavedWindow, capture, into_tab, restore_groups, restored_active,
+};
 use crate::overlay::Overlay;
 use crate::pane::{ClipboardPermission, PaneId, PaneState};
 use crate::workspace::{Tab, WindowState};
@@ -95,7 +97,7 @@ impl App {
         if let Some(state) = self.windows.get_mut(&window) {
             state.tabs = tabs;
             state.groups = Vec::new();
-            state.active = active.min(state.tabs.len() - 1);
+            state.active = restored_active(&kept, active);
             restore_groups(state, &kept, &names, &groups);
         }
     }

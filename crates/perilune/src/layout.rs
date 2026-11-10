@@ -91,6 +91,14 @@ fn capture_groups(window: &WindowState) -> Vec<SavedGroup> {
         .collect()
 }
 
+/// Where the tab saved in front at `active` is among the tabs that came back, given the
+/// saved place of each in `kept`: the next one that did, or the last, if it did not.
+pub fn restored_active(kept: &[usize], active: usize) -> usize {
+    kept.iter()
+        .position(|index| *index >= active)
+        .unwrap_or(kept.len().saturating_sub(1))
+}
+
 /// Gives restored tabs their names and groups back. `kept` holds the saved place of each
 /// tab that came back, since a tab that could not be rebuilt is left out.
 pub fn restore_groups(
@@ -250,7 +258,7 @@ mod tests {
             window.tabs.push(tab.unwrap());
             kept.push(index);
         }
-        window.active = saved.active.min(window.tabs.len() - 1);
+        window.active = restored_active(&kept, saved.active);
         restore_groups(&mut window, &kept, &saved.tab_names, &saved.groups);
         window
     }
@@ -330,6 +338,19 @@ mod tests {
         assert!(back.shown(back.active));
         assert_eq!(back.active, 1, "the nearest tab outside it");
         assert!(back.group(id).unwrap().collapsed);
+    }
+
+    #[test]
+    fn the_tab_in_front_comes_back_in_front_when_tabs_before_it_do_not() {
+        assert_eq!(restored_active(&[0, 1, 2], 2), 2);
+        assert_eq!(restored_active(&[0, 2, 3], 2), 1);
+        assert_eq!(
+            restored_active(&[0, 3], 2),
+            1,
+            "lost: the next that came back"
+        );
+        assert_eq!(restored_active(&[0, 1], 5), 1, "lost at the end: the last");
+        assert_eq!(restored_active(&[], 3), 0);
     }
 
     fn tempfile_dir() -> std::path::PathBuf {
