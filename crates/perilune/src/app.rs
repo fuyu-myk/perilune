@@ -61,6 +61,7 @@ pub enum Message {
     Tabs(window::Id, crate::tab_edit::TabMessage),
     LastOutput(window::Id, Result<Option<String>, String>),
     Reconnect(PaneId, crate::remote_view::ReconnectAction),
+    Redraw,
     Blink,
     DismissNotice,
     AgentsTick,
@@ -300,6 +301,7 @@ impl App {
         ];
         subscriptions.push(event::listen_with(crate::tab_drag::releases));
         subscriptions.push(self.agent_subscriptions());
+        subscriptions.push(crate::remote_view::ticks(self));
         if self.tab_drag.is_some() {
             subscriptions.push(event::listen_with(crate::tab_drag::moves));
         }
@@ -483,6 +485,7 @@ impl App {
                 Task::none()
             }
             Message::Reconnect(pane, action) => self.on_reconnect(pane, action),
+            Message::Redraw => Task::none(),
             Message::Blink => {
                 self.blink_on = !self.blink_on;
                 Task::none()

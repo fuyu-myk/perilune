@@ -13,7 +13,7 @@ use perilune_proto::{
 };
 
 use crate::app::{App, Message};
-use crate::pane::{Arrival, Origin, Pane, PaneId, PaneState, RemoteOrigin};
+use crate::pane::{Arrival, MAX_HELD, Origin, Pane, PaneId, PaneState, RemoteOrigin};
 use crate::workspace::{WindowState, input_targets};
 
 /// Pastes into a pane on another machine are at most this long. A longer one could fill the
@@ -80,6 +80,8 @@ impl App {
         next: Instant,
         reason: String,
     ) {
+        // A question the old link never answered never will be.
+        self.remote.forget(pane);
         if let Some(pane) = self.panes.get_mut(&pane) {
             pane.sender = None;
             pane.state = PaneState::Reconnecting {
@@ -88,6 +90,34 @@ impl App {
                 reason,
             };
         }
+    }
+
+    /// Sends what was typed while a pane reconnected, if it came back to `asked`, the
+    /// session it had; typing meant for that session never goes to a new one.
+    pub fn send_held(&mut self, pane: PaneId, asked: Option<SessionId>) {
+        let Some(state) = self.panes.get(&pane) else {
+            return;
+        };
+        let (held, dropped) = state.take_held();
+        let same = state
+            .info
+            .as_ref()
+            .is_some_and(|info| Some(info.id) == asked);
+        let notice = if dropped {
+            format!(
+                "More than {} KiB was typed while reconnecting, so none of it was sent.",
+                MAX_HELD / 1024
+            )
+        } else if held.is_empty() {
+            return;
+        } else if same {
+            state.send(&held);
+            return;
+        } else {
+            "The pane came back to a new session, so what was typed meanwhile was not sent."
+                .to_owned()
+        };
+        self.notice = Some(notice.into());
     }
 
     /// What a remote session runs, which ending it asks about without waiting on the link.

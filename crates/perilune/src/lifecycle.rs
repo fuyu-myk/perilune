@@ -230,17 +230,14 @@ impl App {
                 if sender.resize(state.size).is_err() {
                     eprintln!("perilune: could not size the new session");
                 }
+                let asked = state.saved_session();
                 state.cwd = state.cwd.take().or_else(|| info.cwd.clone());
                 state.info = Some(*info);
                 state.sender = Some(sender);
                 state.state = PaneState::Running;
                 state.link = link;
-                // What was typed while a remote pane reconnected goes now it is back.
-                let held = state.take_held();
-                if !held.is_empty() {
-                    state.send(&held);
-                }
                 self.save_layout();
+                self.send_held(pane, asked);
                 if let Some(arrival) = arrival {
                     self.remote_arrived(pane, arrival);
                 }
@@ -315,6 +312,7 @@ impl App {
             AppEvent::Info { pane, info } => self.remote_info(pane, &info),
             AppEvent::Disconnected { pane, reason } => {
                 self.remote.forget(pane);
+                self.abandoned.remove(&pane);
                 if let Some(pane) = self.panes.get_mut(&pane)
                     && matches!(
                         pane.state,
@@ -594,8 +592,13 @@ impl App {
             return;
         };
         self.remote.forget(pane.id);
-        if pane.state == PaneState::Connecting {
-            let unseen = if pane.new_session {
+        // A remote pane reconnecting may be mid-try, as one connecting is.
+        let trying = matches!(
+            pane.state,
+            PaneState::Connecting | PaneState::Reconnecting { .. }
+        );
+        if trying {
+            let unseen = if pane.new_session && pane.info.is_none() {
                 Closing::End
             } else {
                 closing
@@ -608,9 +611,13 @@ impl App {
             self.abandoned.insert(pane.id, abandoned);
         }
         if closing == Closing::End {
-            match pane.session_id() {
-                Some(id) => self.end_session(id),
-                None => pane.end_remote(),
+            match (pane.session_id(), pane.host()) {
+                (Some(id), _) => self.end_session(id),
+                (None, Some(host)) if pane.sender.is_none() && pane.info.is_some() => {
+                    let left = format!("{host} is out of reach, so its session may still run.");
+                    self.notice = Some(left.into());
+                }
+                (None, _) => pane.end_remote(),
             }
         }
         pane.detach();

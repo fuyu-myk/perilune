@@ -84,10 +84,10 @@ impl SshSettings {
 /// PATH's, then the one their login shell's profile puts on PATH, and only then the shared
 /// folders. The login shell writes to a file, so a job its profile leaves running cannot
 /// hold the script, and its answer is tagged, so nothing else the profile prints is taken
-/// for it; `timeout` bounds it where the host has one. csh and tcsh have no `command -v`,
-/// so that lookup finds nothing there. The
-/// remote's login shell reads this, so it is one line with no `'`, `\` or `!`, which
-/// bash, zsh, fish and tcsh all leave alone inside single quotes.
+/// for it; `timeout` bounds it where the host has one that works. csh and tcsh have no
+/// `command -v`, so that lookup finds nothing there. The remote's login shell reads all
+/// this, so it is one line with no `'`, `\` or `!`, which bash, zsh, fish and tcsh all
+/// leave alone inside single quotes.
 fn remote_command(peri: Option<&PeriPath>) -> String {
     let first = peri.map_or_else(String::new, |path| match path.as_str().strip_prefix("~/") {
         Some(rest) => format!("\"$HOME/{rest}\" "),
@@ -96,9 +96,9 @@ fn remote_command(peri: Option<&PeriPath>) -> String {
     let run = "if [ -f \"$p\" ] && [ -x \"$p\" ]; then exec \"$p\" proxy; fi";
     format!(
         "sh -c 'for p in {first}{OWN}; do {run}; done; \
-         t=\"$(mktemp)\"; w=; if command -v timeout >/dev/null 2>&1; then w=\"timeout 10\"; fi; \
+         p=; if t=\"$(mktemp)\"; then w=; if timeout 1 true >/dev/null 2>&1; then w=\"timeout 10\"; fi; \
          $w \"${{SHELL:-sh}}\" -lc \"printf perilune-path:; command -v peri\" </dev/null >\"$t\" 2>/dev/null; \
-         p=\"$(sed -n s/^perilune-path://p \"$t\" | tail -n1)\"; rm -f \"$t\"; \
+         p=\"$(sed -n \"s/.*perilune-path://p\" \"$t\" | tail -n1)\"; rm -f \"$t\"; fi; \
          {run}; for p in {SHARED}; do {run}; done; \
          echo \"perilune-missing $(uname -s) $(uname -m)\" >&2; exit 127'"
     )
@@ -196,11 +196,12 @@ mod tests {
             ),
         );
         script(&root.join("nologin"), "echo welcome; printf perilune-path:");
-        // A profile that prints a path of its own, and more after the answer.
+        // A profile that prints a path of its own, a line with no end before the answer,
+        // and more after it.
         script(
             &root.join("chatty"),
             &format!(
-                "echo /bin/sh; printf perilune-path:; echo {}; echo bye",
+                "echo /bin/sh; printf Welcome; printf perilune-path:; echo {}; echo bye",
                 peri.display()
             ),
         );
@@ -217,6 +218,7 @@ mod tests {
             "/bin/sh",
             "/bin/bash",
             "/bin/zsh",
+            "/bin/tcsh",
             "/opt/homebrew/bin/fish",
             "/usr/bin/fish",
         ];

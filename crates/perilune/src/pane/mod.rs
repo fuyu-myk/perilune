@@ -25,6 +25,7 @@ use crate::marks::PromptMarks;
 use crate::triggers::highlight::{HighlightCache, Highlights};
 use crate::triggers::{Hit, SharedRules};
 use reader::Reader;
+pub use reconnect::MAX_HELD;
 use reconnect::{Held, Nudge};
 pub use remote::{Arrival, Machine, RemoteOrigin};
 
@@ -325,8 +326,9 @@ impl Pane {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// What was typed while reconnecting, to send now the pane is back.
-    pub fn take_held(&self) -> Vec<u8> {
+    /// What was typed while reconnecting, to send now the pane is back, and whether more
+    /// was typed than is held, so none of it is to be sent.
+    pub fn take_held(&self) -> (Vec<u8>, bool) {
         self.held().take()
     }
 

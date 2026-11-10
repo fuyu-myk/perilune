@@ -4,6 +4,7 @@
 //! it, so until then its group id cannot pass to another process.
 
 use std::process::Child;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -124,7 +125,10 @@ fn exit_of(leader: Pid) -> Option<Option<i32>> {
         // No such child: it was reaped already, which only drop does, so it has ended.
         Err(rustix::io::Errno::CHILD) => Some(None),
         Err(err) => {
-            eprintln!("perilune: could not tell whether ssh is still running: {err}");
+            static SAID: AtomicBool = AtomicBool::new(false);
+            if !SAID.swap(true, Ordering::Relaxed) {
+                eprintln!("perilune: could not tell whether ssh is still running: {err}");
+            }
             None
         }
     }

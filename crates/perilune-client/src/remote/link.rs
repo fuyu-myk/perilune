@@ -333,14 +333,32 @@ pub(crate) struct SshReader {
 impl SshReader {
     /// The next message. The link ending is always an error, saying why it ended.
     pub(crate) fn recv(&mut self) -> Result<Option<HostMessage>> {
-        match read_frame(&mut self.reader) {
-            Ok(Some(message)) => {
-                self.state.heard_now();
-                Ok(Some(message))
-            }
+        let mut heard = Heard {
+            reader: &mut self.reader,
+            state: &self.state,
+        };
+        match read_frame(&mut heard) {
+            Ok(Some(message)) => Ok(Some(message)),
             Ok(None) => Err(self.state.explain(ClientError::Closed)),
             Err(err) => Err(self.state.explain(err.into())),
         }
+    }
+}
+
+/// Notes each read that brings anything, as the host is heard from while a long frame
+/// arrives over a slow link, not only once it is whole.
+struct Heard<'a> {
+    reader: &'a mut BufReader<ChildStdout>,
+    state: &'a LinkState,
+}
+
+impl Read for Heard<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let read = self.reader.read(buf)?;
+        if read > 0 {
+            self.state.heard_now();
+        }
+        Ok(read)
     }
 }
 

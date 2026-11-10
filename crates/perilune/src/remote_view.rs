@@ -5,12 +5,12 @@
 use std::time::{Duration, Instant};
 
 use iced::widget::{button, column, container, row, text};
-use iced::{Background, Color, Element, Fill, Task};
+use iced::{Background, Color, Element, Fill, Subscription, Task, time};
 
 use crate::app::{App, Message};
 use crate::chrome::{card_style, sentence};
 use crate::lifecycle::Closing;
-use crate::pane::{Pane, PaneId, PaneState};
+use crate::pane::{MAX_HELD, Pane, PaneId, PaneState};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReconnectAction {
@@ -46,7 +46,10 @@ pub fn reconnecting<'a>(app: &App, pane: &Pane) -> Option<Element<'a, Message>> 
     ]
     .spacing(4);
     if pane.dropped_typing() {
-        let dropped = "Some typing was dropped: only 64 KiB is kept until the pane is back.";
+        let dropped = format!(
+            "More than {} KiB was typed, so none of it will be sent.",
+            MAX_HELD / 1024
+        );
         lines = lines.push(text(dropped).size(12));
     }
     let id = pane.id;
@@ -71,6 +74,19 @@ pub fn reconnecting<'a>(app: &App, pane: &Pane) -> Option<Element<'a, Message>> 
             ..container::Style::default()
         });
     Some(dimmed.into())
+}
+
+/// A redraw each second while a pane reconnects, so its countdown moves.
+pub fn ticks(app: &App) -> Subscription<Message> {
+    let waiting = app
+        .panes
+        .values()
+        .any(|pane| matches!(pane.state, PaneState::Reconnecting { .. }));
+    if waiting {
+        time::every(Duration::from_secs(1)).map(|_| Message::Redraw)
+    } else {
+        Subscription::none()
+    }
 }
 
 impl App {

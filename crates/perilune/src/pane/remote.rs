@@ -1,5 +1,7 @@
 //! Panes whose session runs on another machine, reached over ssh.
 
+use std::sync::atomic::Ordering;
+
 use perilune_client::{ClientError, Connection, SshSettings};
 use perilune_proto::{AttachRequest, ClientMessage, HostAlias, ProxyRequest};
 
@@ -47,6 +49,11 @@ impl Reader {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .trust(key);
+        // A pane closed meanwhile takes nothing over: attaching would take the session from
+        // whoever has it, and the proxy ends a session it started that nobody attached.
+        if self.released.load(Ordering::Acquire) {
+            return Err(ClientError::Closed);
+        }
         // The remote's variables stand in for this machine's, which stay here.
         let (sender, receiver) = connection.attach(AttachRequest {
             size: self.current_size(),
