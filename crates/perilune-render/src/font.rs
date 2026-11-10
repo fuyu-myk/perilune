@@ -1,6 +1,6 @@
 //! Font metrics and glyph rasterization on iced's shared font system.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
 use iced::advanced::graphics::text::cosmic_text::{
@@ -168,6 +168,9 @@ pub struct Rasterizer {
     /// The configured family as the font database names it, if it is installed.
     family: Option<String>,
     metrics: Option<CellMetrics>,
+    /// The metrics at each scale measured since the font last changed. Panes drawn at
+    /// different zooms switch scale every frame, and measuring takes the font system.
+    measured: HashMap<u32, CellMetrics>,
     /// Faces of the grid's own family. Glyphs from any other face are fallbacks.
     primary: HashSet<fontdb::ID>,
     /// The Nerd Font that private-use characters fall back to.
@@ -182,6 +185,7 @@ impl Default for Rasterizer {
             spec: None,
             family: None,
             metrics: None,
+            measured: HashMap::new(),
             primary: HashSet::new(),
             icons: None,
             words: shaping::Words::default(),
@@ -204,6 +208,13 @@ impl Rasterizer {
         {
             return false;
         }
+        if !font_changed && let Some(metrics) = self.measured.get(&scale.to_bits()) {
+            self.metrics = Some(*metrics);
+            if let Some((_, current)) = self.spec.as_mut() {
+                *current = scale;
+            }
+            return false;
+        }
         let mut system = font_system()
             .write()
             .expect("the font system lock is never poisoned");
@@ -215,8 +226,11 @@ impl Rasterizer {
             self.primary = primary_faces(system, spec, scale, self.family.as_deref());
             self.icons = icon_font::family(system.db());
             self.words.clear();
+            self.measured.clear();
         }
-        self.metrics = Some(measure(system, spec, scale));
+        let metrics = measure(system, spec, scale);
+        self.measured.insert(scale.to_bits(), metrics);
+        self.metrics = Some(metrics);
         self.spec = Some((spec.clone(), scale));
         font_changed
     }
@@ -574,6 +588,42 @@ mod tests {
         let mut rasterizer = Rasterizer::default();
         rasterizer.configure(&menlo(), 2.0);
         rasterizer
+    }
+
+    #[test]
+    fn switching_scales_reuses_each_scales_measurements() {
+        let mut rasterizer = configured();
+        let retina = rasterizer.metrics();
+        assert!(!rasterizer.configure(&menlo(), 1.0));
+        let plain = rasterizer.metrics();
+        assert_ne!(plain, retina);
+        assert_eq!(rasterizer.measured.len(), 2);
+        // Measured again, these would come out the same; kept, nothing is measured.
+        rasterizer.measured.insert(
+            2.0f32.to_bits(),
+            CellMetrics {
+                width: 99.0,
+                ..RETINA
+            },
+        );
+        assert!(!rasterizer.configure(&menlo(), 2.0));
+        assert_eq!(
+            rasterizer.metrics().map(|metrics| metrics.width),
+            Some(99.0)
+        );
+        let bigger = FontSpec {
+            size: 20.0,
+            ..menlo()
+        };
+        assert!(
+            rasterizer.configure(&bigger, 2.0),
+            "a new font measures afresh"
+        );
+        assert_eq!(rasterizer.measured.len(), 1);
+        assert_ne!(
+            rasterizer.metrics().map(|metrics| metrics.width),
+            Some(99.0)
+        );
     }
 
     #[test]
