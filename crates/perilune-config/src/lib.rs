@@ -268,6 +268,14 @@ mod tests {
     }
 
     #[test]
+    fn new_tabs_start_at_home_unless_told_to_follow_the_pane() {
+        assert_eq!(Config::default().session.start_in, StartIn::Home);
+        let config = parse("[session]\nstart_in = \"current\"\n").expect("parses");
+        assert_eq!(config.session.start_in, StartIn::Current);
+        assert!(parse("[session]\nstart_in = \"desktop\"\n").is_err());
+    }
+
+    #[test]
     fn sections_override_defaults() {
         let config = parse(
             r#"

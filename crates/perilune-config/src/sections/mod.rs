@@ -251,6 +251,18 @@ pub struct SessionConfig {
     pub detach_key: String,
     /// End detached sessions after this long; 0ms never does.
     pub detached_timeout: Millis,
+    /// Where new tabs and splits start.
+    pub start_in: StartIn,
+}
+
+/// Where a new tab or split starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum StartIn {
+    /// The home folder.
+    Home,
+    /// The folder of the pane that was focused.
+    Current,
 }
 
 impl Default for SessionConfig {
@@ -263,6 +275,7 @@ impl Default for SessionConfig {
             replay_scrollback: true,
             detach_key: "ctrl-\\".into(),
             detached_timeout: Millis(0),
+            start_in: StartIn::Home,
         }
     }
 }

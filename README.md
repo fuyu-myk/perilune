@@ -65,7 +65,7 @@ Sessions run from a copy of `perilune-host` and `peri` in Perilune's data folder
 
 | Shortcut | Action |
 | --- | --- |
-| Cmd-T, Cmd-N | New tab, new window |
+| Cmd-T, Cmd-N | New tab, new window, starting in your home folder; `start_in = "current"` under `[session]` follows the pane you are in |
 | Cmd-D, Cmd-Shift-D | Split right, split down |
 | Cmd-W, Cmd-Shift-W | Close pane, close tab (both detach) |
 | Cmd-Option-Arrows | Move between panes |

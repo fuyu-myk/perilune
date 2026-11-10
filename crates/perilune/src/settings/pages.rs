@@ -99,6 +99,7 @@ pub fn shell<'a>(controls: &Controls<'a>) -> Vec<Element<'a, Message>> {
             "Sessions",
             vec![
                 controls.choice("Closing a pane", Field::Close, &["detach", "end"]),
+                controls.choice("New tabs start in", Field::StartIn, &["home", "current"]),
                 controls.switch("Notify when long commands finish", Field::Notifications),
             ],
         ),

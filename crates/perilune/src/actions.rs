@@ -3,7 +3,7 @@
 use iced::widget::pane_grid::Direction;
 use iced::{Task, window};
 use perilune_client::Connection;
-use perilune_config::{AppAction, Config};
+use perilune_config::{AppAction, Config, StartIn};
 use perilune_term::alacritty_terminal::grid::Scroll;
 
 use crate::app::{App, Message};
@@ -54,7 +54,7 @@ impl App {
         }
         match action {
             NewTab => {
-                let cwd = self.focused_cwd(window);
+                let cwd = start_dir(self.config.session.start_in, || self.focused_cwd(window));
                 let pane = self.new_session_pane(window, cwd);
                 if let Some(state) = self.windows.get_mut(&window) {
                     state.add_tab(pane);
@@ -68,7 +68,7 @@ impl App {
                 } else {
                     axis_for_split_down()
                 };
-                let cwd = self.focused_cwd(window);
+                let cwd = start_dir(self.config.session.start_in, || self.focused_cwd(window));
                 let pane = self.new_session_pane(window, cwd);
                 if let Some(tab) = self
                     .windows
@@ -307,9 +307,33 @@ impl App {
     }
 }
 
+/// The folder a new tab or split starts in: none, which means home, unless the settings
+/// say to follow the focused pane.
+fn start_dir(start_in: StartIn, focused: impl FnOnce() -> Option<String>) -> Option<String> {
+    match start_in {
+        StartIn::Home => None,
+        StartIn::Current => focused(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn new_tabs_start_at_home_unless_set_to_follow_the_pane() {
+        let focused = || Some("/work/perilune".to_owned());
+        assert_eq!(
+            start_dir(StartIn::Home, focused),
+            None,
+            "home is the fallback"
+        );
+        assert_eq!(
+            start_dir(StartIn::Current, focused).as_deref(),
+            Some("/work/perilune")
+        );
+        assert_eq!(start_dir(StartIn::Current, || None), None);
+    }
 
     #[test]
     fn actions_on_a_pane_behind_the_floating_list_only_close_it() {
