@@ -18,7 +18,7 @@ use rustix::io::Errno;
 use rustix::process::{Pid, Signal, kill_process_group};
 
 /// How long after launch the login shell, and the passwd entry if needed, have to answer.
-const RESOLVE_TIMEOUT: Duration = Duration::from_secs(5);
+const RESOLVE_TIMEOUT: Duration = Duration::from_secs(10);
 /// The longest the passwd entry may take, when `$SHELL` names no shell.
 const PASSWD_TIMEOUT: Duration = Duration::from_secs(2);
 /// How long past that sessions keep waiting, for an answer that lands right at it.
@@ -205,12 +205,14 @@ fn nonce() -> Result<String, getrandom::Error> {
     Ok(raw.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
-/// Prints PATH alone between the markers, the same way in zsh, bash and fish. The markers are
-/// joined only as they print, so a shell that echoes its command does not show them.
+/// Prints PATH alone between the markers, the same way in zsh, bash and fish. `command` skips
+/// aliases and functions and finds the tools on the PATH the rc files set, wherever they live.
+/// The markers are joined only as they print, so a shell that echoes its command does not
+/// show them.
 fn script(nonce: &str) -> String {
     format!(
-        "/usr/bin/printf '%s_%s' {START} {nonce}; /usr/bin/printenv PATH; \
-         /usr/bin/printf '%s_%s' {END} {nonce}"
+        "command printf '%s_%s' {START} {nonce}; command printenv PATH; \
+         command printf '%s_%s' {END} {nonce}"
     )
 }
 
