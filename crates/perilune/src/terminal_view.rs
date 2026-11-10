@@ -143,14 +143,13 @@ impl TerminalView<'_> {
     }
 
     fn input_method<'s>(&self, bounds: Rectangle, state: &'s ViewState) -> InputMethod<&'s str> {
-        let (row, column) = self
-            .pane
-            .screen()
-            .term()
-            .grid()
-            .cursor
-            .point
-            .into_cursor_cell();
+        let screen = self.pane.screen();
+        // Copy mode reads plain keys, so no input method composes them.
+        if crate::copy_mode::is_on(screen.term()) {
+            return InputMethod::Disabled;
+        }
+        let (row, column) = screen.term().grid().cursor.point.into_cursor_cell();
+        drop(screen);
         InputMethod::Enabled {
             cursor: Rectangle::new(
                 Point::new(
