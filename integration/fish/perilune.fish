@@ -5,6 +5,12 @@ set -q PERILUNE_SESSION; or return
 set -q __perilune_loaded; and return
 set -g __perilune_loaded 1
 
+# The key the plugin marks commands with stays in this shell; nothing it starts sees it.
+if set -q PERILUNE_MARK_KEY
+    set -g __perilune_mark_key $PERILUNE_MARK_KEY
+    set -e PERILUNE_MARK_KEY
+end
+
 if set -q PERILUNE_XDG_DATA_DIRS
     if test -n "$PERILUNE_XDG_DATA_DIRS"
         set -gx XDG_DATA_DIRS $PERILUNE_XDG_DATA_DIRS
@@ -297,6 +303,13 @@ function __perilune_hook_preexec --on-event fish_preexec
     __perilune_wants_hook preexec; or return
     printf '%s' $argv[1] | command $__perilune_peri hook preexec --cwd $PWD &>/dev/null &
     disown 2>/dev/null
+end
+
+# fish reports each command itself; repeated with the key, Perilune can trust it enough to
+# copy it or run it again.
+function __perilune_mark_command --on-event fish_preexec
+    set -q __perilune_mark_key; or return
+    printf '\e]133;C;cmdline_url=%s;perilune_key=%s\a' (string escape --style=url -- $argv[1]) $__perilune_mark_key
 end
 
 function __perilune_hook_postexec --on-event fish_postexec

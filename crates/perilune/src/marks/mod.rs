@@ -200,6 +200,16 @@ impl PromptMarks {
     }
 
     fn command_started<T>(&mut self, term: &Term<T>, command: Option<&str>) {
+        // fish reports each command itself, then Perilune's plugin repeats it with the key,
+        // naming the block fish's report opened.
+        if let Some(last) = self
+            .marks
+            .back_mut()
+            .filter(|mark| mark.output.is_some() && mark.command.is_none() && !mark.ended)
+        {
+            last.command = command.map(Arc::from);
+            return;
+        }
         let Some(last) = self.marks.back_mut().filter(|mark| mark.output.is_none()) else {
             return;
         };

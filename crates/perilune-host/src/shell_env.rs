@@ -69,6 +69,7 @@ pub fn shell_command(config: &HostConfig) -> Result<ShellCommand> {
     }
     if is_shell(program, "fish") {
         command = with_fish_integration(command, &config.paths)?;
+        command = with_mark_key(command, config.mark_key.as_ref());
     } else if is_shell(program, "zsh") {
         command = with_zsh_integration(command, &config.paths)?;
         command = with_mark_key(command, config.mark_key.as_ref());

@@ -359,3 +359,24 @@ fn write_tab_setting(file: &Path, on: bool, at: u64) {
         .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(at))
         .unwrap();
 }
+
+#[test]
+fn the_plugin_marks_commands_with_the_session_key_and_hides_it() {
+    let (root, paths) = sandbox();
+    let Some(id) = start_fish(&paths, root.path()) else {
+        return;
+    };
+    let mut terminal = VirtualTerminal::attach(&paths, id);
+    terminal.wait_for("❯");
+    terminal.type_line("echo marked");
+    terminal.wait_for("marked\n");
+    terminal.settle(Duration::from_millis(300));
+
+    // fish 4 also reports each command itself, without a key.
+    let key = support::mark_key(&paths, id);
+    let keys = terminal.command_keys();
+    assert!(keys.contains(&Some(key.clone())), "{keys:?}");
+    assert!(keys.iter().flatten().all(|seen| *seen == key), "{keys:?}");
+    terminal.assert_mark_key_hidden();
+    terminal.type_line("exit");
+}

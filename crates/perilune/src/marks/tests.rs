@@ -454,3 +454,27 @@ fn a_command_without_the_sessions_key_keeps_its_output_but_not_its_command() {
         assert!(block.foldable());
     }
 }
+
+#[test]
+fn a_keyed_command_just_after_the_shells_own_names_the_block_it_opened() {
+    // fish reports each command itself; Perilune's fish plugin repeats it with the key.
+    let key = format!(";perilune_key={KEY}");
+    let reported = |first: &str, second: &str, between: &str| {
+        format!(
+            "{PROMPT}ls\r\n\x1b]133;C;cmdline_url=ls{first}\x07{between}\x1b]133;C;cmdline_url=ls{second}\x07a\r\n\x1b]133;D;0\x07{PROMPT}"
+        )
+    };
+    let ended = "\x1b]133;D;0\x07";
+    for (bytes, kept) in [
+        (reported("", &key, ""), true),
+        (reported(&key, "", ""), true),
+        (reported("", "", ""), false),
+        (reported("", &key, ended), false),
+    ] {
+        let (mut screen, mut marks) = (screen(20, 10, 100), keyed());
+        feed(&mut screen, &mut marks, &bytes);
+        let block = &blocks(&screen, &marks)[0];
+        assert_eq!(block.command.is_some(), kept, "{bytes:?}");
+        assert_eq!(block.output_lines(), Some((1, 1)), "{bytes:?}");
+    }
+}
