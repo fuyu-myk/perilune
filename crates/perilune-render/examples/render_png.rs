@@ -210,6 +210,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         id: 1,
         frame: Arc::new(sample()),
         font,
+        zoom: 1.0,
     };
     let viewport = Viewport::with_physical_size(Size::new(WIDTH, HEIGHT), SCALE);
     let bounds = Rectangle::new(

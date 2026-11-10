@@ -14,6 +14,9 @@ pub struct TerminalPrimitive {
     pub id: u64,
     pub frame: Arc<GridFrame>,
     pub font: FontSpec,
+    /// How much smaller than `font` the grid is drawn, as when a pane fits a larger
+    /// screen; 1 for its own size. Glyphs are rasterized at that size, so stay crisp.
+    pub zoom: f32,
 }
 
 impl shader::Primitive for TerminalPrimitive {

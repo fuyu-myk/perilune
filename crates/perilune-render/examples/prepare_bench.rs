@@ -107,6 +107,7 @@ impl Bench {
                 id: 1,
                 frame,
                 font: font.clone(),
+                zoom: 1.0,
             };
             primitive.prepare(
                 &mut self.pipeline,

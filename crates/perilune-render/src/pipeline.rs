@@ -233,8 +233,10 @@ impl GridPipeline {
         viewport: &Viewport,
     ) {
         let scale = viewport.scale_factor();
-        self.scale = scale;
-        if self.rasterizer.configure(&primitive.font, scale) {
+        // Glyphs and cells take the zoom; the target and padding stay in the pane's pixels.
+        let glyph_scale = scale * primitive.zoom.clamp(0.1, 1.0);
+        self.scale = glyph_scale;
+        if self.rasterizer.configure(&primitive.font, glyph_scale) {
             self.clear_glyphs();
         }
         let Some(metrics) = self.rasterizer.metrics() else {
