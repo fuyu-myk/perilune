@@ -389,7 +389,7 @@ mod tests {
         let window = |tabs| SavedWindow {
             tabs,
             active: 0,
-            files_sidebar: false,
+            ..SavedWindow::default()
         };
         let saved = SavedLayout {
             version: SavedLayout::VERSION,

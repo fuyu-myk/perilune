@@ -1,5 +1,6 @@
 //! The arrangement of windows, tabs and splits the app saves and reattaches on launch.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
@@ -17,12 +18,74 @@ pub struct SavedLayout {
     pub quick: Option<SavedWindow>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct SavedWindow {
     pub tabs: Vec<SavedNode>,
     pub active: usize,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub files_sidebar: bool,
+    /// Names given to tabs, by their place in `tabs`. Other tabs show their pane's title.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub tab_names: BTreeMap<usize, String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<SavedGroup>,
+}
+
+/// A group of tabs, shown as a coloured chip before them.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SavedGroup {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    pub color: GroupColor,
+    /// Folded away behind its chip.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub collapsed: bool,
+    /// Its tabs, by their place in `tabs`.
+    pub tabs: Vec<usize>,
+}
+
+/// The colours a tab group can have.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GroupColor {
+    Grey,
+    Blue,
+    Red,
+    Yellow,
+    Green,
+    Pink,
+    Purple,
+    Cyan,
+    Orange,
+}
+
+impl GroupColor {
+    /// In the order new groups take them.
+    pub const ALL: [GroupColor; 9] = [
+        GroupColor::Grey,
+        GroupColor::Blue,
+        GroupColor::Red,
+        GroupColor::Yellow,
+        GroupColor::Green,
+        GroupColor::Pink,
+        GroupColor::Purple,
+        GroupColor::Cyan,
+        GroupColor::Orange,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            GroupColor::Grey => "Grey",
+            GroupColor::Blue => "Blue",
+            GroupColor::Red => "Red",
+            GroupColor::Yellow => "Yellow",
+            GroupColor::Green => "Green",
+            GroupColor::Pink => "Pink",
+            GroupColor::Purple => "Purple",
+            GroupColor::Cyan => "Cyan",
+            GroupColor::Orange => "Orange",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -91,5 +154,84 @@ impl SavedNode {
                 [first.sessions(), second.sessions()].concat()
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pane(session: Option<&str>) -> SavedNode {
+        SavedNode::Pane {
+            session: session.map(|id| id.parse().unwrap()),
+            cwd: Some("/tmp".into()),
+        }
+    }
+
+    #[test]
+    fn a_layout_saved_before_tab_names_and_groups_still_loads() {
+        let old = r#"{
+            "version": 1,
+            "windows": [{
+                "tabs": [{"kind": "pane", "session": null, "cwd": "/tmp"}],
+                "active": 0
+            }]
+        }"#;
+        let layout: SavedLayout = serde_json::from_str(old).unwrap();
+        let window = &layout.windows[0];
+        assert!(window.tab_names.is_empty());
+        assert!(window.groups.is_empty());
+        assert_eq!(window.tabs, [pane(None)]);
+    }
+
+    #[test]
+    fn tab_names_and_groups_round_trip_and_are_left_out_when_unused() {
+        let window = SavedWindow {
+            tabs: vec![pane(None), pane(Some("abcdefgh")), pane(None)],
+            active: 1,
+            files_sidebar: false,
+            tab_names: [(1, "build".to_owned())].into(),
+            groups: vec![SavedGroup {
+                name: "Reading".into(),
+                color: GroupColor::Blue,
+                collapsed: true,
+                tabs: vec![1, 2],
+            }],
+        };
+        let json = serde_json::to_string(&window).unwrap();
+        assert!(json.contains(r#""color":"blue""#), "{json}");
+        assert_eq!(serde_json::from_str::<SavedWindow>(&json).unwrap(), window);
+
+        let plain = SavedWindow {
+            tab_names: BTreeMap::new(),
+            groups: vec![SavedGroup {
+                name: String::new(),
+                collapsed: false,
+                ..window.groups[0].clone()
+            }],
+            ..window
+        };
+        let json = serde_json::to_string(&plain).unwrap();
+        assert!(!json.contains("tab_names"), "{json}");
+        assert!(!json.contains("collapsed"), "{json}");
+        assert!(!json.contains("name"), "{json}");
+        let bare = SavedWindow {
+            groups: Vec::new(),
+            ..plain
+        };
+        let json = serde_json::to_string(&bare).unwrap();
+        assert!(!json.contains("groups"), "{json}");
+    }
+
+    #[test]
+    fn group_colors_have_names_and_a_fixed_order() {
+        assert_eq!(GroupColor::ALL.len(), 9);
+        assert_eq!(GroupColor::ALL[0], GroupColor::Grey);
+        assert_eq!(GroupColor::Purple.name(), "Purple");
+        let json = serde_json::to_string(&GroupColor::ALL).unwrap();
+        assert_eq!(
+            json,
+            r#"["grey","blue","red","yellow","green","pink","purple","cyan","orange"]"#
+        );
     }
 }

@@ -53,6 +53,7 @@ pub fn capture(window: &WindowState, seed: &impl Fn(PaneId) -> PaneSeed) -> Save
             .collect(),
         active: window.active,
         files_sidebar: window.files.is_some() || window.tui.holds_files(),
+        ..SavedWindow::default()
     }
 }
 
@@ -137,7 +138,7 @@ mod tests {
                 cwd: None,
             }],
             active: 0,
-            files_sidebar: false,
+            ..SavedWindow::default()
         };
         let layout = SavedLayout {
             version: SavedLayout::VERSION,

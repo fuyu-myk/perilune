@@ -387,7 +387,7 @@ fn a_saved_window_becomes_a_layout_with_names_and_home_relative_folders() {
             pane(None, Some("/home/me")),
         ],
         active: 0,
-        files_sidebar: false,
+        ..SavedWindow::default()
     };
     let names = |id: SessionId| -> Option<SessionName> {
         match id.as_str() {
