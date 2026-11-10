@@ -30,6 +30,8 @@ pub struct SpawnOptions {
     pub foreground: Option<String>,
     pub background: Option<String>,
     pub host_binary: Option<PathBuf>,
+    /// Typed into the shell once its first prompt appears.
+    pub typed_command: Option<String>,
 }
 
 impl SpawnOptions {
@@ -45,6 +47,7 @@ impl SpawnOptions {
             foreground: None,
             background: None,
             host_binary: None,
+            typed_command: None,
         }
     }
 }
@@ -88,6 +91,11 @@ pub fn spawn_host(paths: &Paths, options: &SpawnOptions) -> Result<SessionId> {
     if let Some(color) = &options.background {
         command.arg("--background").arg(color);
     }
+    // In the environment rather than the arguments, which every user can list.
+    match &options.typed_command {
+        Some(typed) => command.env("PERILUNE_TYPED_COMMAND", typed),
+        None => command.env_remove("PERILUNE_TYPED_COMMAND"),
+    };
     command.arg("--").args(&options.command);
     command.envs(paths.env_overrides());
     let mut child = command

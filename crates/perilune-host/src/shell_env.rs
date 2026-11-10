@@ -11,8 +11,12 @@ use crate::files::write_private;
 
 const DEFAULT_XDG_DATA_DIRS: &str = "/usr/local/share:/usr/share";
 
+/// The command a host types at the first prompt; the shell never sees it.
+pub const TYPED_COMMAND_ENV: &str = "PERILUNE_TYPED_COMMAND";
+
 /// Variables a fresh session must not inherit from whoever started its host.
 const STRIPPED: &[&str] = &[
+    TYPED_COMMAND_ENV,
     "LINES",
     "COLUMNS",
     "TERMCAP",
@@ -87,6 +91,13 @@ fn is_stripped(key: &OsStr) -> bool {
     STRIPPED.contains(&key.to_string_lossy().as_ref())
 }
 
+/// Whether Perilune's integration marks the prompts of the shell `command` runs.
+pub fn marks_prompts(command: &[OsString]) -> bool {
+    command
+        .first()
+        .is_some_and(|program| is_shell(program, "zsh") || is_shell(program, "fish"))
+}
+
 fn is_shell(program: &OsStr, name: &str) -> bool {
     Path::new(program).file_name() == Some(OsStr::new(name))
 }
@@ -152,6 +163,20 @@ fn install(root: &Path, relative: &str, contents: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_typed_command_stays_with_the_host() {
+        assert!(is_stripped(OsStr::new(TYPED_COMMAND_ENV)));
+    }
+
+    #[test]
+    fn zsh_and_fish_prompts_are_marked() {
+        let marked = |program: &str| marks_prompts(&[OsString::from(program)]);
+        assert!(marked("/bin/zsh"));
+        assert!(marked("/opt/homebrew/bin/fish"));
+        assert!(!marked("/bin/sh"));
+        assert!(!marks_prompts(&[]));
+    }
 
     #[test]
     fn inherited_terminal_variables_are_stripped() {

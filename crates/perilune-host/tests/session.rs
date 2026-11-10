@@ -260,6 +260,42 @@ fn clients_that_are_not_attached_can_type_into_a_session() {
         .unwrap();
 }
 
+fn spawn_typing(sandbox: &Sandbox, script: &str, typed: &str) -> SessionId {
+    let mut options = SpawnOptions::new(WinSize::cells(80, 24));
+    options.command = ["/bin/sh", "-c", script].iter().map(Into::into).collect();
+    options.login = false;
+    options.cwd = Some(PathBuf::from("/"));
+    options.typed_command = Some(typed.into());
+    options.host_binary = Some(env!("CARGO_BIN_EXE_perilune-host").into());
+    let id = spawn_host(&sandbox.paths, &options).unwrap();
+    sandbox.spawned.borrow_mut().push(id);
+    id
+}
+
+#[test]
+fn a_startup_command_is_typed_at_the_first_prompt() {
+    let sandbox = Sandbox::new();
+    let script = "printf '\\033]133;A\\033\\\\'; read line; echo \"got:$line\"; sleep 30";
+    let id = spawn_typing(&sandbox, script, "make -j4");
+    // Timed from when the host reports the shell running, so a slow start does not count.
+    let started = Instant::now();
+    let (_sender, messages) = sandbox.attach(id);
+    read_until(&messages, "got:make -j4");
+    assert!(
+        started.elapsed() < Duration::from_millis(1500),
+        "typed at the prompt, not after the wait for shells without markers"
+    );
+}
+
+#[test]
+fn a_shell_without_prompt_markers_gets_the_command_after_a_wait() {
+    let sandbox = Sandbox::new();
+    let script = "read line; echo \"got:$line ${PERILUNE_TYPED_COMMAND:-hidden}\"; sleep 30";
+    let id = spawn_typing(&sandbox, script, "ls -la");
+    let (_sender, messages) = sandbox.attach(id);
+    read_until(&messages, "got:ls -la hidden");
+}
+
 #[test]
 fn last_output_is_captured_between_shell_markers() {
     let sandbox = Sandbox::new();
