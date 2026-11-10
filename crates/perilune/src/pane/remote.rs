@@ -6,6 +6,14 @@ use perilune_proto::{AttachRequest, ClientMessage, HostAlias, ProxyRequest};
 use super::Pane;
 use super::reader::{Attached, Reader};
 
+/// What a remote's proxy said about its machine when a pane connected.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Arrival {
+    pub hostname: String,
+    /// Logging out of the host everywhere would end its sessions.
+    pub linger_warning: bool,
+}
+
 /// A host, how to reach it, and what to ask the proxy there.
 pub struct RemoteOrigin {
     pub host: HostAlias,
@@ -43,6 +51,10 @@ impl Reader {
             info,
             sender,
             receiver,
+            arrival: Some(Arrival {
+                hostname: hello.hostname,
+                linger_warning: hello.linger_warning,
+            }),
         })
     }
 }

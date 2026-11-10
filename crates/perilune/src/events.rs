@@ -18,6 +18,8 @@ pub enum AppEvent {
         pane: PaneId,
         sender: SessionSender,
         info: Box<SessionInfo>,
+        /// For a remote pane, what its host's proxy said about the machine.
+        arrival: Option<crate::pane::Arrival>,
     },
     Failed {
         pane: PaneId,

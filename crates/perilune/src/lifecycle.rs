@@ -191,7 +191,12 @@ impl App {
 
     pub fn on_event(&mut self, event: AppEvent) -> Task<Message> {
         match event {
-            AppEvent::Connected { pane, sender, info } => {
+            AppEvent::Connected {
+                pane,
+                sender,
+                info,
+                arrival,
+            } => {
                 let Some(state) = self.panes.get_mut(&pane) else {
                     if self.abandoned.remove(&pane) == Some(Closing::End) {
                         self.end_unseen(&sender, info.id);
@@ -209,6 +214,9 @@ impl App {
                 state.sender = Some(sender);
                 state.state = PaneState::Running;
                 self.save_layout();
+                if let Some(arrival) = arrival {
+                    self.remote_arrived(pane, &arrival);
+                }
             }
             AppEvent::Failed { pane, error } => {
                 self.abandoned.remove(&pane);

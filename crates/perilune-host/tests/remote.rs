@@ -7,18 +7,21 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use perilune_client::{ClientError, RemoteError};
 use perilune_client::{Connection, SshSettings, live_sessions};
 use perilune_config::{Config, Paths};
 use perilune_proto::{
-    AttachRequest, HostAlias, PROTOCOL_VERSION, ProxyHello, ProxyRequest, RemoteSpawn, SessionId,
-    WinSize,
+    AttachRequest, HostAlias, PROTOCOL_VERSION, PROXY_MAGIC, ProxyHello, ProxyRequest, RemoteSpawn,
+    SessionId, WinSize, encode,
 };
 use support::{CELL_HEIGHT, CELL_WIDTH, COLUMNS, ROWS, VirtualTerminal, peri_next_to_host};
 
 const WAIT: Duration = Duration::from_secs(15);
 
 /// Skips options up to `--`, notes the command line and its own pid, then runs the
-/// remote command as a login shell would, in the far side's environment alone.
+/// remote command as a login shell would, in the far side's environment alone. `auth`
+/// refuses the keys, `noperi` has no peri, `old` has a peri from before this protocol and
+/// `junk` prints a lot before the proxy starts.
 const FAKE_SSH: &str = r#"#!/bin/sh
 for a in "$@"; do printf '[%s]' "$a"; done >> "$R/argv"
 echo >> "$R/argv"
@@ -27,6 +30,15 @@ while [ $# -gt 0 ] && [ "$1" != "--" ]; do shift; done
 shift
 host=$1
 cmd=$2
+path="$BIN:/usr/bin:/bin"
+case $host in
+auth)
+    echo "me@auth: Permission denied (publickey,password)." >&2
+    exit 255
+    ;;
+noperi) path=/usr/bin:/bin ;;
+old) path="$R/old:/usr/bin:/bin" ;;
+esac
 if [ "$host" = junk ]; then
     i=0
     while [ $i -lt 300 ]; do
@@ -35,7 +47,7 @@ if [ "$host" = junk ]; then
     done
     printf 'not quite \000PERIPX the greeting\n'
 fi
-exec env -i HOME="$R/home" PERILUNE_RUNTIME_DIR="$R/run" PATH="$BIN:/usr/bin:/bin" \
+exec env -i HOME="$R/home" PERILUNE_RUNTIME_DIR="$R/run" PATH="$path" \
     sh -c "exec $cmd"
 "#;
 
@@ -125,6 +137,19 @@ impl Remote {
             .lines()
             .map(str::to_owned)
             .collect()
+    }
+
+    /// Gives `old` a peri that greets with protocol 0, as one from before this would.
+    fn install_old_peri(&self) {
+        let old = self.root.path().join("old");
+        std::fs::create_dir_all(&old).unwrap();
+        let hello = self.root.path().join("old-hello");
+        let mut greeting = PROXY_MAGIC.to_vec();
+        greeting.extend(encode(&("0.0.9", 0u16, 1u16)).unwrap());
+        std::fs::write(&hello, greeting).unwrap();
+        let peri = old.join("peri");
+        std::fs::write(&peri, format!("#!/bin/sh\ncat '{}'\n", hello.display())).unwrap();
+        std::fs::set_permissions(&peri, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 
     fn ssh_pid(&self) -> i32 {
@@ -286,4 +311,88 @@ fn hostile_requests_leave_the_ssh_command_line_alone() {
             "{host}"
         );
     }
+}
+
+fn remote_error(result: perilune_client::Result<(Connection, ProxyHello)>) -> RemoteError {
+    match result {
+        Err(ClientError::Remote(err)) => err,
+        Err(other) => panic!("not a remote error: {other:?}"),
+        Ok(_) => panic!("connected"),
+    }
+}
+
+fn uname(flag: &str) -> String {
+    let out = std::process::Command::new("uname")
+        .arg(flag)
+        .output()
+        .unwrap();
+    String::from_utf8(out.stdout).unwrap().trim().to_owned()
+}
+
+#[test]
+fn a_host_without_peri_says_what_to_install_for_its_system() {
+    let Some(remote) = Remote::new() else {
+        return;
+    };
+    let usual = ["/opt/homebrew/bin/peri", "/usr/local/bin/peri"];
+    if usual.iter().any(|path| Path::new(path).exists()) {
+        eprintln!("skipping: peri is installed where the far side looks for it");
+        return;
+    }
+    let err = remote_error(remote.connect("noperi", ProxyRequest::Spawn(spawn())));
+    assert!(matches!(err, RemoteError::NotInstalled { .. }), "{err:?}");
+    assert!(!err.retryable());
+    let said = err.to_string();
+    let system = format!("({} {})", uname("-s"), uname("-m"));
+    assert!(
+        said.starts_with("Perilune isn't installed on noperi "),
+        "{said}"
+    );
+    assert!(said.contains(&system), "{said}");
+    assert!(said.contains("[remote.hosts.noperi] peri"), "{said}");
+}
+
+#[test]
+fn refused_keys_are_an_auth_error_not_tried_again() {
+    let Some(remote) = Remote::new() else {
+        return;
+    };
+    let err = remote_error(remote.connect("auth", ProxyRequest::Spawn(spawn())));
+    assert!(matches!(err, RemoteError::Auth { .. }), "{err:?}");
+    assert!(!err.retryable());
+    assert!(err.to_string().contains("ssh-copy-id auth"), "{err}");
+}
+
+#[test]
+fn a_peri_from_before_this_protocol_is_refused_by_both_versions() {
+    let Some(remote) = Remote::new() else {
+        return;
+    };
+    remote.install_old_peri();
+    let err = remote_error(remote.connect("old", ProxyRequest::Spawn(spawn())));
+    assert!(matches!(err, RemoteError::Incompatible { .. }), "{err:?}");
+    assert!(!err.retryable());
+    let said = err.to_string();
+    assert!(
+        said.contains("Perilune 0.0.9 (protocol 0, proxy 1)"),
+        "{said}"
+    );
+    assert!(
+        said.contains(&format!("(protocol {PROTOCOL_VERSION}, proxy ")),
+        "{said}"
+    );
+}
+
+#[test]
+fn attaching_a_session_the_host_does_not_have_says_so() {
+    let Some(remote) = Remote::new() else {
+        return;
+    };
+    let id: SessionId = "zzzzzzzz".parse().unwrap();
+    let err = remote_error(remote.connect("devbox", ProxyRequest::Attach { id }));
+    assert!(
+        matches!(err, RemoteError::NoSession { id: missing, .. } if missing == id),
+        "{err:?}"
+    );
+    assert!(!err.retryable());
 }

@@ -13,6 +13,7 @@ mod history;
 mod hook_cmd;
 mod import;
 mod layout_cmd;
+mod linger;
 mod log;
 mod pick;
 mod plugin_cmd;

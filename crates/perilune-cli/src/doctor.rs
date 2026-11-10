@@ -72,6 +72,7 @@ pub fn run(paths: &Paths, path_only: bool, quiet: bool, brief: bool) -> Result<E
         check_directories(&mut report, paths);
         check_config(&mut report, paths);
         check_sessions(&mut report, paths);
+        check_linger(&mut report, paths);
         check_binaries(&mut report);
         check_terminal(&mut report);
     }
@@ -129,6 +130,18 @@ fn check_config(report: &mut Report, paths: &Paths) {
         if let Err(err) = config.theme_for(variant, paths) {
             report.add(Level::Fail, format!("theme: {err}"));
         }
+    }
+}
+
+/// Sessions this machine keeps for remote tabs end when logind removes the runtime
+/// directory at the last logout, unless the user lingers.
+fn check_linger(report: &mut Report, paths: &Paths) {
+    if crate::linger::sessions_end_at_logout(paths) {
+        report.add(
+            Level::Warn,
+            "sessions end when you log out of this machine everywhere; run \
+             `loginctl enable-linger` to keep them",
+        );
     }
 }
 

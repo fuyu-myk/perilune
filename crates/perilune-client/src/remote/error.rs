@@ -1,0 +1,332 @@
+//! What went wrong reaching a remote, worked out from how ssh ended and the last of what
+//! it said. ssh words its failures differently from version to version, so each is
+//! matched several ways, and what matches none is shown as ssh said it.
+
+use perilune_proto::{HostAlias, PROTOCOL_VERSION, PROXY_VERSION, ProxyVersions, SessionId};
+
+use super::{MAX_NAME, MAX_SHOWN, shown, shown_tail};
+
+const RELEASES: &str = "https://github.com/fuyu-myk/perilune/releases";
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// What the remote command prints when it finds no peri, before its OS and machine.
+const MISSING_MARKER: &str = "perilune-missing ";
+
+const HOST_KEY: &[&str] = &[
+    "host key verification failed",
+    "remote host identification has changed",
+    "you have requested strict checking",
+];
+const AUTH: &[&str] = &[
+    "permission denied",
+    "too many authentication failures",
+    "no more authentication methods",
+    "authentication failed",
+];
+const TOO_OLD: &[&str] = &["unrecognized subcommand", "which wasn't expected"];
+const UNREACHABLE: &[&str] = &[
+    "could not resolve hostname",
+    "name or service not known",
+    "nodename nor servname provided",
+    "temporary failure in name resolution",
+    "no address associated with hostname",
+    "timed out",
+    "connection refused",
+    "no route to host",
+    "network is unreachable",
+    "host is down",
+    "connection closed by",
+    "connection reset by",
+    "kex_exchange_identification",
+    "not responding",
+    "broken pipe",
+];
+
+#[derive(Debug, thiserror::Error)]
+pub enum RemoteError {
+    #[error("could not run {program}: {source}")]
+    Spawn {
+        program: String,
+        source: std::io::Error,
+    },
+    #[error("{host} did not answer in time")]
+    Timeout { host: HostAlias },
+    #[error("{host} printed too much before Perilune's proxy answered")]
+    NoGreeting { host: HostAlias },
+    #[error(
+        "{host} asked for a password or refused your keys. Perilune signs in with keys and the \
+         agent only: run `ssh-copy-id {host}`, or open a ControlMaster connection first."
+    )]
+    Auth { host: HostAlias },
+    #[error("Connect once with `ssh {host}` in a terminal to check its host key.")]
+    HostKey { host: HostAlias },
+    #[error(
+        "Perilune isn't installed on {host} ({os} {arch}). {}, or set [remote.hosts.{host}] peri.",
+        install(os, arch)
+    )]
+    NotInstalled {
+        host: HostAlias,
+        os: String,
+        arch: String,
+    },
+    #[error("peri on {host} is too old for remote tabs; install Perilune {VERSION} there")]
+    TooOld { host: HostAlias },
+    #[error(
+        "{host} has Perilune {} (protocol {}, proxy {}), but this is {VERSION} (protocol {PROTOCOL_VERSION}, proxy {PROXY_VERSION}); install the same version on both",
+        shown(&remote.peri_version, MAX_NAME),
+        remote.protocol,
+        remote.proxy_version
+    )]
+    Incompatible {
+        host: HostAlias,
+        remote: ProxyVersions,
+    },
+    #[error("peri on {host} has no perilune-host beside it; install the two together")]
+    HostMissing { host: HostAlias },
+    #[error("{host} can't be reached: {}", shown_tail(said, MAX_SHOWN))]
+    Unreachable { host: HostAlias, said: String },
+    #[error("{}", ended(host, *code, stderr))]
+    Ended {
+        host: HostAlias,
+        code: Option<i32>,
+        stderr: String,
+    },
+    #[error("{host}: {}", shown(reason, MAX_SHOWN))]
+    Refused { host: HostAlias, reason: String },
+    #[error("session {id} is not running on {host}")]
+    NoSession { host: HostAlias, id: SessionId },
+    #[error("the link fell too far behind what was typed, so it was closed")]
+    Backlog,
+}
+
+impl RemoteError {
+    /// What a link that ended before the proxy answered says went wrong.
+    pub(crate) fn ended(host: HostAlias, code: Option<i32>, stderr: &str) -> Self {
+        let said = stderr.to_lowercase();
+        let says = |phrases: &[&str]| phrases.iter().any(|phrase| said.contains(phrase));
+        if code == Some(127)
+            && let Some((os, arch)) = missing_on(stderr)
+        {
+            return Self::NotInstalled { host, os, arch };
+        }
+        if says(HOST_KEY) {
+            Self::HostKey { host }
+        } else if says(AUTH) {
+            Self::Auth { host }
+        } else if says(TOO_OLD) {
+            Self::TooOld { host }
+        } else if says(UNREACHABLE) {
+            Self::Unreachable {
+                host,
+                said: stderr.to_owned(),
+            }
+        } else {
+            Self::Ended {
+                host,
+                code,
+                stderr: stderr.to_owned(),
+            }
+        }
+    }
+
+    /// Whether trying again later could work, rather than needing someone to act first.
+    pub fn retryable(&self) -> bool {
+        matches!(
+            self,
+            Self::Timeout { .. } | Self::Unreachable { .. } | Self::Ended { .. } | Self::Backlog
+        )
+    }
+}
+
+/// The OS and machine the remote command named when it found no peri.
+fn missing_on(stderr: &str) -> Option<(String, String)> {
+    let line = stderr
+        .lines()
+        .rev()
+        .find_map(|line| line.trim().strip_prefix(MISSING_MARKER))?;
+    let mut words = line.split_whitespace();
+    let word = |word: Option<&str>| match word {
+        Some(word)
+            if word.len() <= 32
+                && word
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte)) =>
+        {
+            word.to_owned()
+        }
+        _ => "unknown".to_owned(),
+    };
+    Some((word(words.next()), word(words.next())))
+}
+
+/// How to install this version on a host of `os` and `arch`, as `uname` names them.
+fn install(os: &str, arch: &str) -> String {
+    match (os, arch) {
+        ("Linux", "x86_64") => format!(
+            "Install {VERSION}: download perilune-{VERSION}-linux-x86_64.tar.gz from {RELEASES} \
+             and put peri and perilune-host in ~/.local/bin"
+        ),
+        ("Darwin", _) => format!(
+            "Install {VERSION}: unzip Perilune-{VERSION}-macos-universal.zip from {RELEASES} \
+             into Applications and run `ln -s /Applications/Perilune.app/Contents/MacOS/peri \
+             ~/.local/bin/peri`"
+        ),
+        _ => format!(
+            "Build {VERSION} there from a clone of https://github.com/fuyu-myk/perilune with \
+             `cargo build --release -p perilune-cli -p perilune-host` and put peri and \
+             perilune-host from target/release in ~/.local/bin"
+        ),
+    }
+}
+
+fn ended(host: &HostAlias, code: Option<i32>, stderr: &str) -> String {
+    let status = code.map_or_else(String::new, |code| format!(" (exit {code})"));
+    let said = shown_tail(stderr, MAX_SHOWN);
+    if said.is_empty() {
+        format!("the connection to {host} ended before Perilune answered{status}")
+    } else {
+        format!("the connection to {host} ended{status}: {said}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn host() -> HostAlias {
+        "devbox".parse().unwrap()
+    }
+
+    fn ended(code: Option<i32>, stderr: &str) -> RemoteError {
+        RemoteError::ended(host(), code, stderr)
+    }
+
+    #[test]
+    fn refused_keys_stop_and_say_how_to_sign_in() {
+        for said in [
+            "me@devbox: Permission denied (publickey,password).\r\n",
+            "Received disconnect from 10.0.0.7 port 22:2: Too many authentication failures\n",
+            "devbox: No more authentication methods to try.\n",
+        ] {
+            let err = ended(Some(255), said);
+            assert!(matches!(err, RemoteError::Auth { .. }), "{said}: {err:?}");
+            assert!(!err.retryable());
+        }
+        assert_eq!(
+            ended(Some(255), "Permission denied (publickey).").to_string(),
+            "devbox asked for a password or refused your keys. Perilune signs in with keys and \
+             the agent only: run `ssh-copy-id devbox`, or open a ControlMaster connection first."
+        );
+    }
+
+    #[test]
+    fn an_unchecked_host_key_stops_and_says_to_check_it() {
+        for said in [
+            "Host key verification failed.\n",
+            "@@@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @@@\n",
+            "No ED25519 host key is known for devbox and you have requested strict checking.\n",
+        ] {
+            let err = ended(Some(255), said);
+            assert!(
+                matches!(err, RemoteError::HostKey { .. }),
+                "{said}: {err:?}"
+            );
+            assert!(!err.retryable());
+        }
+        assert_eq!(
+            ended(Some(255), "Host key verification failed.").to_string(),
+            "Connect once with `ssh devbox` in a terminal to check its host key."
+        );
+    }
+
+    #[test]
+    fn a_missing_peri_names_what_to_install_for_the_host() {
+        let linux = ended(Some(127), "motd\nperilune-missing Linux x86_64\n");
+        assert!(!linux.retryable());
+        let version = env!("CARGO_PKG_VERSION");
+        assert_eq!(
+            linux.to_string(),
+            format!(
+                "Perilune isn't installed on devbox (Linux x86_64). Install {version}: \
+                 download perilune-{version}-linux-x86_64.tar.gz from \
+                 https://github.com/fuyu-myk/perilune/releases and put peri and perilune-host \
+                 in ~/.local/bin, or set [remote.hosts.devbox] peri."
+            )
+        );
+        let mac = ended(Some(127), "perilune-missing Darwin arm64").to_string();
+        assert!(mac.contains("(Darwin arm64)"), "{mac}");
+        assert!(
+            mac.contains(&format!("Perilune-{version}-macos-universal.zip")),
+            "{mac}"
+        );
+        let arm = ended(Some(127), "perilune-missing Linux aarch64").to_string();
+        assert!(
+            arm.contains("cargo build --release -p perilune-cli -p perilune-host"),
+            "{arm}"
+        );
+        let odd = ended(Some(127), "perilune-missing Linux $(id)\u{1b}[2J").to_string();
+        assert!(odd.contains("(Linux unknown)"), "{odd}");
+    }
+
+    #[test]
+    fn an_old_peri_is_named_too_old() {
+        let err = ended(
+            Some(2),
+            "error: unrecognized subcommand 'proxy'\n\n  tip: a similar subcommand exists",
+        );
+        assert!(matches!(err, RemoteError::TooOld { .. }), "{err:?}");
+        assert!(!err.retryable());
+    }
+
+    #[test]
+    fn an_unreachable_host_is_tried_again() {
+        for said in [
+            "ssh: Could not resolve hostname devbox: nodename nor servname provided, or not known",
+            "ssh: Could not resolve hostname devbox: Name or service not known",
+            "ssh: connect to host devbox port 22: Operation timed out",
+            "ssh: connect to host devbox port 22: Connection refused",
+            "kex_exchange_identification: Connection closed by remote host",
+            "Connection closed by 10.0.0.7 port 22",
+            "Timeout, server devbox not responding.",
+        ] {
+            let err = ended(Some(255), said);
+            assert!(
+                matches!(err, RemoteError::Unreachable { .. }),
+                "{said}: {err:?}"
+            );
+            assert!(err.retryable());
+        }
+        let unknown = ended(Some(1), "something nobody planned for\n");
+        assert!(matches!(unknown, RemoteError::Ended { .. }));
+        assert!(unknown.retryable());
+        assert!(
+            unknown
+                .to_string()
+                .ends_with("something nobody planned for")
+        );
+    }
+
+    #[test]
+    fn what_cannot_change_on_its_own_is_not_tried_again() {
+        let versions = ProxyVersions {
+            peri_version: "0.0.9".into(),
+            protocol: 0,
+            proxy_version: 1,
+        };
+        for err in [
+            RemoteError::Incompatible {
+                host: host(),
+                remote: versions,
+            },
+            RemoteError::HostMissing { host: host() },
+            RemoteError::NoGreeting { host: host() },
+            RemoteError::Refused {
+                host: host(),
+                reason: "no".into(),
+            },
+        ] {
+            assert!(!err.retryable(), "{err:?}");
+        }
+        assert!(RemoteError::Timeout { host: host() }.retryable());
+        assert!(RemoteError::Backlog.retryable());
+    }
+}

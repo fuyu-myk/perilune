@@ -120,6 +120,8 @@ The shortcut names keys rather than the characters they type, so write `ctrl-shi
 
 New Remote Tab, in the palette or the menu bar, asks for a host as you would type it after `ssh` and opens a tab whose session runs there. Perilune runs your system ssh in batch mode, so the host must accept your keys or agent without a password, and starts `peri proxy` on it, so Perilune must be installed there too, with `peri` and `perilune-host` side by side in `~/.local/bin` or on its PATH. Closing a remote tab detaches, and its session keeps running on that host, where `peri` reaches it; remote tabs are not reopened when Perilune starts again.
 
+When a host refuses your keys, has an unchecked host key, lacks Perilune or runs another version, the tab says what to do about it, down to the release to download for that host's system. On Linux hosts with systemd, sessions end when you log out of the host everywhere unless you run `loginctl enable-linger` there; Perilune says so once per host, and `peri doctor` on the host checks it.
+
 ```toml
 [remote]
 ssh = "/opt/homebrew/bin/ssh"     # the ssh to run; /usr/bin/ssh by default

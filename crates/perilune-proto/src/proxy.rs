@@ -13,7 +13,7 @@ use crate::{SessionId, SessionName, WinSize};
 pub const PROXY_MAGIC: [u8; 8] = *b"\0PERIPXY";
 
 /// The shape of the messages in this module. Both ends must agree exactly.
-pub const PROXY_VERSION: u16 = 1;
+pub const PROXY_VERSION: u16 = 2;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProxyHello {
@@ -28,6 +28,9 @@ pub struct ProxyHello {
     /// The refreshable variables of the proxy's environment, sent on attach in place of
     /// the app's own.
     pub env: Vec<(String, String)>,
+    /// Logging out of the host everywhere would end its sessions, as systemd removes the
+    /// runtime directory unless lingering is on.
+    pub linger_warning: bool,
 }
 
 /// The first fields of a [`ProxyHello`], which every version keeps, so a peer of another
@@ -90,6 +93,7 @@ mod tests {
             hostname: "devbox".into(),
             host_found: true,
             env: vec![("SSH_AUTH_SOCK".into(), "/tmp/agent".into())],
+            linger_warning: true,
         }
     }
 

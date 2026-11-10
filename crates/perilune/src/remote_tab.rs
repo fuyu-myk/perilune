@@ -1,14 +1,33 @@
 //! New tabs whose session runs on another machine, reached over ssh.
 
+use std::collections::HashSet;
+
 use iced::window;
 use perilune_client::SshSettings;
 use perilune_config::{Config, Palette, Rgb};
 use perilune_proto::{HostAlias, ProxyRequest, RemoteSpawn, SpawnColors, WinSize};
 
 use crate::app::App;
-use crate::pane::{Origin, RemoteOrigin};
+use crate::pane::{Arrival, Origin, PaneId, RemoteOrigin};
+
+/// What the app remembers about the hosts its remote panes reach.
+#[derive(Default)]
+pub struct RemoteState {
+    /// Hosts already warned that logging out there ends their sessions.
+    warned_linger: HashSet<HostAlias>,
+}
 
 impl App {
+    /// A remote pane connected. A host whose sessions end at logout says so once a run.
+    pub fn remote_arrived(&mut self, pane: PaneId, arrival: &Arrival) {
+        let Some(host) = self.panes.get(&pane).and_then(|pane| pane.host.clone()) else {
+            return;
+        };
+        if arrival.linger_warning && self.remote.warned_linger.insert(host.clone()) {
+            self.notice = Some(linger_notice(&host).into());
+        }
+    }
+
     /// A tab with a new session on `host`, in its own shell and home folder.
     pub fn open_remote_tab(&mut self, window: window::Id, host: HostAlias) {
         let size = self
@@ -21,6 +40,13 @@ impl App {
         }
         self.save_layout();
     }
+}
+
+fn linger_notice(host: &HostAlias) -> String {
+    format!(
+        "Sessions on {host} end when you log out of it everywhere. To keep them, run \
+         `loginctl enable-linger` there."
+    )
 }
 
 /// Nothing about this machine goes in the request: no folder, command or variables.

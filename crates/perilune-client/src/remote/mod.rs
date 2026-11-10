@@ -3,14 +3,16 @@
 //! The remote is trusted less than this machine: what it sends is size-limited by the
 //! frame format, and its text is stripped and capped before anyone shows it.
 
+mod error;
 mod link;
 mod ssh;
 
 use perilune_proto::{
     HostAlias, PROTOCOL_VERSION, PROXY_VERSION, ProxyHello, ProxyReply, ProxyRequest,
-    ProxyVersions, REFRESHABLE_ENV, SessionId, decode, read_frame, read_payload, write_frame,
+    ProxyVersions, REFRESHABLE_ENV, decode, read_frame, read_payload, write_frame,
 };
 
+pub use error::RemoteError;
 pub(crate) use link::{Outbox, SshLink, SshReader};
 pub use ssh::SshSettings;
 
@@ -21,52 +23,6 @@ const MAX_SHOWN: usize = 300;
 /// Characters kept of each name in the proxy's greeting.
 const MAX_NAME: usize = 64;
 const MAX_ENV_VALUE: usize = 4096;
-
-#[derive(Debug, thiserror::Error)]
-pub enum RemoteError {
-    #[error("could not run {program}: {source}")]
-    Spawn {
-        program: String,
-        source: std::io::Error,
-    },
-    #[error("{host} did not answer in time")]
-    Timeout { host: HostAlias },
-    #[error("{host} printed too much before Perilune's proxy answered")]
-    NoGreeting { host: HostAlias },
-    #[error("{}", ended(host, *code, stderr))]
-    Ended {
-        host: HostAlias,
-        code: Option<i32>,
-        stderr: String,
-    },
-    #[error(
-        "{host} has Perilune {} (protocol {}, proxy {}), but this is {} (protocol {PROTOCOL_VERSION}, proxy {PROXY_VERSION}); install the same version on both",
-        shown(&remote.peri_version, MAX_NAME),
-        remote.protocol,
-        remote.proxy_version,
-        env!("CARGO_PKG_VERSION")
-    )]
-    Incompatible {
-        host: HostAlias,
-        remote: ProxyVersions,
-    },
-    #[error("{host}: {}", shown(reason, MAX_SHOWN))]
-    Refused { host: HostAlias, reason: String },
-    #[error("session {id} is not running on {host}")]
-    NoSession { host: HostAlias, id: SessionId },
-    #[error("the link fell too far behind what was typed, so it was closed")]
-    Backlog,
-}
-
-fn ended(host: &HostAlias, code: Option<i32>, stderr: &str) -> String {
-    let status = code.map_or_else(String::new, |code| format!(" (exit {code})"));
-    let said = shown_tail(stderr, MAX_SHOWN);
-    if said.is_empty() {
-        format!("the connection to {host} ended before Perilune answered{status}")
-    } else {
-        format!("the connection to {host} ended{status}: {said}")
-    }
-}
 
 impl Connection {
     /// Runs `peri proxy` on `host` over ssh and connects it to a session there, which
@@ -133,6 +89,12 @@ fn greeting(link: &mut SshLink) -> Result<ProxyHello> {
         .into());
     }
     let hello: ProxyHello = decode(&payload)?;
+    if !hello.host_found {
+        return Err(RemoteError::HostMissing {
+            host: link.host().clone(),
+        }
+        .into());
+    }
     Ok(tidy(hello))
 }
 
@@ -221,6 +183,7 @@ mod tests {
             arch: "x86_64".into(),
             hostname: "dev\nbox".into(),
             host_found: true,
+            linger_warning: false,
             env: vec![
                 ("SSH_AUTH_SOCK".into(), "/tmp/agent".into()),
                 ("LD_PRELOAD".into(), "/tmp/evil.so".into()),

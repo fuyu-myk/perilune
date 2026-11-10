@@ -218,12 +218,7 @@ impl SshLink {
         if self.stderr_closed.recv_timeout(GRACE / 4).is_err() {
             eprintln!("perilune: ssh to {} left stderr open", self.host);
         }
-        RemoteError::Ended {
-            host: self.host.clone(),
-            code,
-            stderr: self.stderr.text(),
-        }
-        .into()
+        RemoteError::ended(self.host.clone(), code, &self.stderr.text()).into()
     }
 
     /// Closes ssh's input, so the proxy ends, and kills ssh if it lingers.

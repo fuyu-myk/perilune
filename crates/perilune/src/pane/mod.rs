@@ -24,7 +24,7 @@ use crate::marks::PromptMarks;
 use crate::triggers::highlight::{HighlightCache, Highlights};
 use crate::triggers::{Hit, SharedRules};
 use reader::Reader;
-pub use remote::RemoteOrigin;
+pub use remote::{Arrival, RemoteOrigin};
 
 pub type PaneId = u64;
 

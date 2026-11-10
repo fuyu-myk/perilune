@@ -123,6 +123,7 @@ pub struct App {
     pub files_watch_key: Vec<(window::Id, u64)>,
     pub files_watcher: Option<crate::files::watch::Watcher>,
     pub quick: crate::quick::QuickTerminal,
+    pub remote: crate::remote_tab::RemoteState,
     /// The app in front when the quick terminal came down, which gets the keyboard back.
     pub quick_previous: Option<perilune_macos::ForegroundApp>,
     /// The quick terminal's saved tabs, until it first opens.
@@ -197,6 +198,7 @@ pub fn boot() -> (App, Task<Message>) {
         files_watch_key: Vec::new(),
         files_watcher: None,
         quick: crate::quick::QuickTerminal::default(),
+        remote: crate::remote_tab::RemoteState::default(),
         quick_previous: None,
         pending_quick: None,
         shortcut: None,

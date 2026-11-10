@@ -26,7 +26,7 @@ pub fn run(paths: &Paths) -> Result<ExitCode> {
     let mut input = File::from(io::stdin().as_fd().try_clone_to_owned()?);
     let mut output = File::from(io::stdout().as_fd().try_clone_to_owned()?);
     output.write_all(&PROXY_MAGIC)?;
-    write_frame(&mut output, &hello())?;
+    write_frame(&mut output, &hello(paths))?;
     let request: ProxyRequest =
         read_frame(&mut input)?.context("the app left before asking for a session")?;
     let (reply, socket) = match answer(paths, request) {
@@ -41,7 +41,7 @@ pub fn run(paths: &Paths) -> Result<ExitCode> {
     }
 }
 
-fn hello() -> ProxyHello {
+fn hello(paths: &Paths) -> ProxyHello {
     ProxyHello {
         peri_version: env!("CARGO_PKG_VERSION").to_owned(),
         protocol: PROTOCOL_VERSION,
@@ -54,6 +54,7 @@ fn hello() -> ProxyHello {
             .into_owned(),
         host_found: host_binary().is_some(),
         env: refreshable_env(),
+        linger_warning: crate::linger::sessions_end_at_logout(paths),
     }
 }
 

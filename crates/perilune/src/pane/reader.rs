@@ -16,7 +16,7 @@ use perilune_term::alacritty_terminal::term::TermMode;
 use perilune_term::alacritty_terminal::vte::ansi::Rgb;
 use perilune_term::{Marker, sanitize_title};
 
-use super::{Origin, PaneId, PaneListener, PaneScreen};
+use super::{Arrival, Origin, PaneId, PaneListener, PaneScreen};
 use crate::colors::RenderPalette;
 use crate::events::{self, AppEvent};
 use crate::marks::PromptMarks;
@@ -59,6 +59,8 @@ pub(super) struct Attached {
     pub(super) info: SessionInfo,
     pub(super) sender: SessionSender,
     pub(super) receiver: SessionReceiver,
+    /// What a remote's proxy said about its machine.
+    pub(super) arrival: Option<Arrival>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -91,6 +93,7 @@ impl Reader {
                 pane: self.id,
                 sender: attached.sender.clone(),
                 info: Box::new(attached.info),
+                arrival: attached.arrival,
             });
             if self.pump(&attached.sender, attached.receiver, &mut watched) == Ending::Closed {
                 return;
@@ -138,6 +141,7 @@ impl Reader {
             info,
             sender,
             receiver,
+            arrival: None,
         })
     }
 
