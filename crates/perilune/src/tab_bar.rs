@@ -32,11 +32,17 @@ const ROW_SPACING: f32 = 4.0;
 pub const BAR_PADDING: (f32, f32) = (3.0, 6.0);
 /// The corners of tabs, and of the fields of the rename box and group panel.
 pub const TAB_RADIUS: f32 = 6.0;
-const CHIP_RADIUS: f32 = 7.0;
-const CHIP_PADDING: f32 = 8.0;
+/// How thick a group's line is.
+pub const LINE: f32 = 2.5;
+const CHIP_HEIGHT: f32 = 18.0;
+const CHIP_RADIUS: f32 = 6.0;
+const CHIP_PADDING: f32 = 6.0;
+/// Around a chip: as far as from its bottom to the line beneath it, so a tab in front
+/// beside it, which the line rises around, is as far away.
+const CHIP_GAP: f32 = TAB_BAR_HEIGHT - LINE - (chip_top() + CHIP_HEIGHT);
 /// An unnamed group's chip, a blank pill of its colour.
 const BLANK_CHIP: f32 = 12.0;
-const CHIP_TEXT: f32 = 12.0;
+const CHIP_TEXT: f32 = 11.0;
 const CHIP_FONT: Font = Font {
     weight: iced::font::Weight::Semibold,
     ..Font::DEFAULT
@@ -85,6 +91,11 @@ fn runs(state: &WindowState) -> Vec<Run<'_>> {
         index += count;
     }
     runs
+}
+
+/// How far below the top of the bar a chip starts: centred.
+const fn chip_top() -> f32 {
+    (TAB_BAR_HEIGHT - CHIP_HEIGHT) / 2.0
 }
 
 /// What a group's chip says: its name, or the number of its tabs while it is folded.
@@ -154,7 +165,14 @@ fn fit(state: &WindowState, items: &[Placed]) -> f32 {
         return TAB_WIDTH;
     }
     let chips: f32 = items.iter().map(|item| item.width).sum();
-    let gaps = TAB_SPACING * items.len().saturating_sub(1) as f32;
+    let count = items.len();
+    let margins = items
+        .iter()
+        .filter(|item| matches!(item.item, Item::Chip(_)))
+        .count() as f32
+        * 2.0
+        * (CHIP_GAP - TAB_SPACING);
+    let gaps = TAB_SPACING * count.saturating_sub(1) as f32 + margins;
     let room = state.size.width - 2.0 * BAR_PADDING.1 - ROW_SPACING - ADD_WIDTH - chips - gaps;
     (room / tabs as f32).floor().clamp(MIN_TAB_WIDTH, TAB_WIDTH)
 }
@@ -174,27 +192,38 @@ pub fn placements(state: &WindowState, measure: &impl Fn(&str) -> f32) -> Vec<Pl
     let tab = fit(state, &items);
     let mut x = BAR_PADDING.1;
     for item in &mut items {
-        if matches!(item.item, Item::Tab(_)) {
-            item.width = tab;
-        }
-        item.x = x;
-        x += item.width + TAB_SPACING;
+        // A chip keeps `CHIP_GAP` on each side; `view` pads it by the difference.
+        let margin = match item.item {
+            Item::Tab(_) => {
+                item.width = tab;
+                0.0
+            }
+            Item::Chip(_) => CHIP_GAP - TAB_SPACING,
+        };
+        item.x = x + margin;
+        x += item.width + 2.0 * margin + TAB_SPACING;
     }
     items
 }
 
 /// Where a tab let go at `x` lands, as the gap before the first item whose middle is
 /// past the pointer (a chip's gap is before its group's first tab), and where on the
-/// bar to mark it.
+/// bar to mark it: halfway across the gap.
 pub fn drop_slot(state: &WindowState, placed: &[Placed], x: f32) -> (usize, f32) {
-    let next = placed.iter().find(|item| x < item.x + item.width / 2.0);
+    let next = placed.iter().position(|item| x < item.x + item.width / 2.0);
     match next {
-        Some(item) => {
+        Some(at) => {
+            let item = placed[at];
             let slot = match item.item {
                 Item::Tab(index) => index,
                 Item::Chip(id) => state.run(id).map_or(0, |run| run.start),
             };
-            (slot, item.x - TAB_SPACING / 2.0)
+            let mark = at
+                .checked_sub(1)
+                .map_or(item.x - TAB_SPACING / 2.0, |before| {
+                    (placed[before].x + placed[before].width + item.x) / 2.0
+                });
+            (slot, mark)
         }
         None => {
             let end = placed.last().map_or(BAR_PADDING.1, |last| {
@@ -497,7 +526,7 @@ fn chip<'a>(
     };
     let bubble = container(label)
         .width(Length::Fixed(width))
-        .height(Fill)
+        .height(CHIP_HEIGHT)
         .align_x(iced::Center)
         .align_y(Vertical::Center)
         .style(move |_| container::Style {
@@ -505,10 +534,15 @@ fn chip<'a>(
             border: Border::default().rounded(CHIP_RADIUS),
             ..container::Style::default()
         });
-    mouse_area(bubble)
+    let bubble = mouse_area(bubble)
         .on_press(Message::Tabs(window, TabMessage::ToggleGroup(group.id)))
         .on_right_press(Message::Tabs(window, TabMessage::OpenPanel(group.id)))
-        .interaction(iced::mouse::Interaction::Pointer)
+        .interaction(iced::mouse::Interaction::Pointer);
+    // Centred in the bar, with the room `placements` keeps on each side.
+    container(bubble)
+        .height(Fill)
+        .align_y(Vertical::Center)
+        .padding([0.0, CHIP_GAP - TAB_SPACING])
         .into()
 }
 
@@ -563,11 +597,34 @@ mod tests {
             ]
         );
         let chip = 2.0 * CHAR + 2.0 * CHIP_PADDING;
-        let first = BAR_PADDING.1 + TAB_WIDTH + TAB_SPACING;
+        let first = BAR_PADDING.1 + TAB_WIDTH + CHIP_GAP;
         assert_eq!((placed[1].x, placed[1].width), (first, chip));
-        assert_eq!(placed[2].x, first + chip + TAB_SPACING);
+        assert_eq!(placed[2].x, first + chip + CHIP_GAP);
         assert_eq!(placed[3].x, placed[2].x + TAB_WIDTH + TAB_SPACING);
         assert_eq!(placed[4].x, placed[3].x + TAB_WIDTH + TAB_SPACING);
+    }
+
+    #[test]
+    fn a_chip_sits_as_far_from_the_line_below_as_from_the_tab_beside_it() {
+        let (state, _) = grouped();
+        let placed = placements(&state, &fake_measure);
+        let (chip, tab) = (placed[1], placed[2]);
+        let beside = tab.x - (chip.x + chip.width);
+        let below = (TAB_BAR_HEIGHT - LINE) - (chip_top() + CHIP_HEIGHT);
+        assert_eq!(beside, below);
+        assert!(beside > TAB_SPACING);
+        assert_eq!(
+            chip_top() + CHIP_HEIGHT / 2.0,
+            TAB_BAR_HEIGHT / 2.0,
+            "centred in the bar"
+        );
+        const {
+            assert!(
+                CHIP_HEIGHT < TAB_BAR_HEIGHT - 2.0 * BAR_PADDING.0,
+                "shorter than tabs"
+            );
+            assert!(CHIP_TEXT >= 10.0, "still readable");
+        }
     }
 
     #[test]
@@ -608,7 +665,7 @@ mod tests {
         );
         let (slot, mark) = drop_slot(&state, &placed, center(1) + 1.0);
         assert_eq!(slot, 1, "between the chip and its first tab");
-        assert_eq!(mark, placed[2].x - TAB_SPACING / 2.0);
+        assert_eq!(mark, placed[2].x - CHIP_GAP / 2.0);
         let (slot, mark) = drop_slot(&state, &placed, center(2) + 1.0);
         assert_eq!(slot, 2, "inside the group");
         assert!(placed[2].x + TAB_WIDTH < mark && mark < placed[3].x);
@@ -639,7 +696,7 @@ mod tests {
         let (mut state, _) = grouped();
         state.size.width = 600.0;
         let chip = 2.0 * CHAR + 2.0 * CHIP_PADDING;
-        let room = room - chip - TAB_SPACING;
+        let room = room - chip - 2.0 * CHIP_GAP + TAB_SPACING;
         assert_eq!(width_at(&state), (room / 4.0).floor(), "less the chip");
         assert_eq!(label_chars(TAB_WIDTH), LABEL_CHARS);
         assert!(label_chars(MIN_TAB_WIDTH) < LABEL_CHARS);
