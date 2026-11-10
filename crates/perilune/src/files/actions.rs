@@ -218,6 +218,10 @@ impl App {
     /// Types quoted paths at a pane's prompt as a paste, so line editors and full-screen
     /// programs take them as text rather than keys.
     pub fn insert_paths(&mut self, pane: PaneId, paths: &[PathBuf]) -> Task<Message> {
+        if self.reaches_remote(pane) {
+            self.say("Paths on this machine mean nothing on another, so none were typed.");
+            return Task::none();
+        }
         let Some(words) = paths
             .iter()
             .map(|path| quoted(path))

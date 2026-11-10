@@ -39,12 +39,10 @@ impl Reader {
         let (mut connection, hello) =
             Connection::remote(&origin.ssh, &origin.host, origin.request)?;
         let info = connection.info().clone();
-        // The remote session's own key, trusted for this pane alone. Without one, commands
-        // still run but none can be copied or run again.
-        let key = connection.mark_key().unwrap_or_else(|err| {
-            eprintln!("perilune: no mark key from {}: {err}", origin.host);
-            None
-        });
+        // The remote session's own key, which its proxy asked for apart from the link, and
+        // trusted for this pane alone: its commands can be copied, though Run Again stays
+        // off in remote panes.
+        let key = connection.mark_key()?;
         self.marks
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -59,6 +57,7 @@ impl Reader {
             info,
             sender,
             receiver,
+            reattach: None,
             arrival: Some(Arrival {
                 hostname: hello.hostname,
                 linger_warning: hello.linger_warning,

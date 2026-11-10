@@ -61,12 +61,15 @@ pub(super) struct Attached {
     pub(super) receiver: SessionReceiver,
     /// What a remote's proxy said about its machine.
     pub(super) arrival: Option<Arrival>,
+    /// The session on this machine to attach again should the connection drop. A remote
+    /// session has none: its id names nothing here.
+    pub(super) reattach: Option<SessionId>,
 }
 
-#[derive(PartialEq, Eq)]
 enum Ending {
     Closed,
-    Dropped,
+    /// The connection dropped, with why, when that is known.
+    Dropped(Option<String>),
 }
 
 impl Reader {
@@ -83,7 +86,7 @@ impl Reader {
             }
         };
         loop {
-            let session = attached.info.id;
+            let reattach = attached.reattach;
             let since = Instant::now();
             self.screen
                 .lock()
@@ -95,20 +98,23 @@ impl Reader {
                 info: Box::new(attached.info),
                 arrival: attached.arrival,
             });
-            if self.pump(&attached.sender, attached.receiver, &mut watched) == Ending::Closed {
+            let Ending::Dropped(reason) =
+                self.pump(&attached.sender, attached.receiver, &mut watched)
+            else {
                 return;
-            }
-            // A remote session's id means nothing to this machine's sessions.
-            let worth_retrying = !self.remote
-                && !self.released.load(Ordering::Acquire)
-                && since.elapsed() >= STABLE_CONNECTION;
-            match worth_retrying
-                .then(|| self.connect(paths, Origin::Attach(session), false).ok())
-                .flatten()
+            };
+            let worth_retrying =
+                !self.released.load(Ordering::Acquire) && since.elapsed() >= STABLE_CONNECTION;
+            match reattach
+                .filter(|_| worth_retrying)
+                .and_then(|id| self.connect(paths, Origin::Attach(id), false).ok())
             {
                 Some(next) => attached = next,
                 None => {
-                    events::send(AppEvent::Disconnected(self.id));
+                    events::send(AppEvent::Disconnected {
+                        pane: self.id,
+                        reason,
+                    });
                     return;
                 }
             }
@@ -138,6 +144,7 @@ impl Reader {
             replay_scrollback,
         })?;
         Ok(Attached {
+            reattach: Some(info.id),
             info,
             sender,
             receiver,
@@ -184,7 +191,8 @@ impl Reader {
                     return Ending::Closed;
                 }
                 Ok(Some(_)) => {}
-                Ok(None) | Err(_) => return Ending::Dropped,
+                Ok(None) => return Ending::Dropped(None),
+                Err(err) => return Ending::Dropped(Some(err.to_string())),
             }
         }
     }

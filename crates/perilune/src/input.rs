@@ -381,7 +381,7 @@ impl App {
         let Some(text) = text.filter(|text| !text.is_empty()) else {
             return Task::none();
         };
-        if self.receivers(pane).is_empty() {
+        if self.receivers(pane).is_empty() || !self.remote_paste_fits(pane, &text) {
             return Task::none();
         }
         let window = crate::workspace::window_of(self.windows.iter(), pane);

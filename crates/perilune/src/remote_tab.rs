@@ -11,8 +11,12 @@ use perilune_proto::{
 };
 
 use crate::app::{App, Message};
-use crate::pane::{Arrival, Origin, PaneId, RemoteOrigin};
-use crate::workspace::WindowState;
+use crate::pane::{Arrival, Origin, Pane, PaneId, RemoteOrigin};
+use crate::workspace::{WindowState, input_targets};
+
+/// Pastes into a pane on another machine are at most this long. A longer one could fill the
+/// link's queue, which ends the link rather than send typing with a gap in it.
+const MAX_REMOTE_PASTE: usize = 1024 * 1024;
 
 /// What the app remembers about the hosts its remote panes reach.
 #[derive(Default)]
@@ -50,6 +54,28 @@ impl App {
         if arrival.linger_warning && self.remote.warned_linger.insert(host.clone()) {
             self.notice = Some(linger_notice(&host).into());
         }
+    }
+
+    /// Whether input for `pane` reaches a pane on another machine, itself or through a tab
+    /// that broadcasts.
+    pub fn reaches_remote(&self, pane: PaneId) -> bool {
+        input_targets(self.windows.iter(), pane)
+            .iter()
+            .any(|target| self.panes.get(target).is_some_and(Pane::is_remote))
+    }
+
+    /// Whether a paste of `text` into `pane` may go; one too long for a remote pane is
+    /// refused, saying so.
+    pub fn remote_paste_fits(&mut self, pane: PaneId, text: &str) -> bool {
+        if text.len() <= MAX_REMOTE_PASTE || !self.reaches_remote(pane) {
+            return true;
+        }
+        self.notice = Some(
+            "That paste is over 1 MiB, more than a pane on another machine takes at once, so it \
+             was not sent."
+                .into(),
+        );
+        false
     }
 
     /// A tab with a new session on `host`, in its own shell and home folder.

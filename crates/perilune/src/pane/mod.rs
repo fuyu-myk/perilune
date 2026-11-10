@@ -72,7 +72,8 @@ pub enum PaneState {
     Running,
     Failed(String),
     Elsewhere,
-    Lost,
+    /// The connection dropped, with why, when that is known.
+    Lost(Option<String>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

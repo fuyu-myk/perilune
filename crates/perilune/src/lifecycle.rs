@@ -271,12 +271,12 @@ impl App {
                     pane.state = PaneState::Elsewhere;
                 }
             }
-            AppEvent::Disconnected(pane) => {
+            AppEvent::Disconnected { pane, reason } => {
                 if let Some(pane) = self.panes.get_mut(&pane)
                     && pane.state == PaneState::Running
                 {
                     pane.sender = None;
-                    pane.state = PaneState::Lost;
+                    pane.state = PaneState::Lost(reason);
                 }
             }
             AppEvent::ConfigChanged(Ok(config)) => {
@@ -419,7 +419,8 @@ impl App {
                 }
                 return crate::glass::measure_titlebar(window);
             }
-            // Files dragged in from Finder are typed at the focused pane's prompt.
+            // Files dragged in from Finder are typed at the focused pane's prompt, unless
+            // that would send this machine's paths to another.
             window::Event::FileDropped(path) => {
                 if let Some(pane) = self
                     .windows

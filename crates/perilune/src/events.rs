@@ -55,7 +55,11 @@ pub enum AppEvent {
         status: ExitStatus,
     },
     AttachedElsewhere(PaneId),
-    Disconnected(PaneId),
+    Disconnected {
+        pane: PaneId,
+        /// Why the connection dropped, when that is known.
+        reason: Option<String>,
+    },
     /// A program in a pane asked to show a session, as `peri agents` does.
     OpenSession {
         pane: PaneId,
@@ -102,7 +106,7 @@ impl fmt::Debug for AppEvent {
             Self::LastOutput { pane, .. } => write!(f, "LastOutput({pane})"),
             Self::Exited { pane, status } => write!(f, "Exited({pane}, {status:?})"),
             Self::AttachedElsewhere(pane) => write!(f, "AttachedElsewhere({pane})"),
-            Self::Disconnected(pane) => write!(f, "Disconnected({pane})"),
+            Self::Disconnected { pane, .. } => write!(f, "Disconnected({pane})"),
             Self::OpenSession { pane, session } => write!(f, "OpenSession({pane}, {session})"),
             Self::OpenLayout { pane, tabs } => write!(f, "OpenLayout({pane}, {})", tabs.len()),
             Self::AgentsPanel(pane) => write!(f, "AgentsPanel({pane})"),
