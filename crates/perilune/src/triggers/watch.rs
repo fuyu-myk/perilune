@@ -375,6 +375,18 @@ mod tests {
     }
 
     #[test]
+    fn rows_are_followed_when_a_wide_character_wraps_off_the_bottom_row() {
+        let mut watched = Watched::new(10, 3, 100, &[reporting("error")]);
+        assert_eq!(watched.feed(b"\r\n\r\nerror A\r\n"), ["error A"]);
+        // It does not fit in the last column, so it wraps and scrolls the screen.
+        assert!(watched.feed("012345678中".as_bytes()).is_empty());
+        assert!(
+            watched.feed(b"\x1b[1;1H\x1b[2Kerror A\r\n").is_empty(),
+            "a redraw"
+        );
+    }
+
+    #[test]
     fn an_image_placed_leaves_no_memories_behind() {
         let mut watched = errors();
         assert_eq!(watched.feed(b"error one\r\n"), ["error one"]);

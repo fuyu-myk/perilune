@@ -76,17 +76,19 @@ impl<L: EventListener> Handler for Watched<'_, L> {
     }
 
     fn input(&mut self, c: char) {
-        // Only a character waiting to wrap can move rows, so others pay just this check.
-        if !self.term.grid().cursor.input_needs_wrap {
+        // Only a character waiting to wrap, or one on the last column, which a wide one
+        // does not fit, can move rows; others pay just this check.
+        let cursor = &self.term.grid().cursor;
+        if !cursor.input_needs_wrap && cursor.point.column.0 + 1 < self.term.columns() {
             self.term.input(c);
             return;
         }
-        let row = self.term.grid().cursor.point.line;
+        let point = cursor.point;
         self.term.input(c);
-        // A mark that combines with the last character, or wrapping turned off, leaves it
-        // still waiting.
-        if !self.term.grid().cursor.input_needs_wrap {
-            self.went_on_from(row);
+        // Wrapping takes the cursor back to the start of a row; a mark that combines with
+        // the last character, or wrapping turned off, leaves it where it was.
+        if self.term.grid().cursor.point.column < point.column {
+            self.went_on_from(point.line);
         }
     }
 
@@ -268,6 +270,12 @@ mod tests {
     fn text_wrapping_off_the_last_row_scrolls_the_screen() {
         let seen = watched(10, 3, &[b"a\r\nb\r\n0123456789", b"xy"]);
         assert_eq!(seen.finished, ["a", "b"]);
+        assert_eq!(seen.scrolled, 1);
+    }
+
+    #[test]
+    fn a_wide_character_too_wide_for_the_last_column_scrolls_the_screen() {
+        let seen = watched(10, 3, &[b"a\r\nb\r\n012345678", "中".as_bytes()]);
         assert_eq!(seen.scrolled, 1);
     }
 
