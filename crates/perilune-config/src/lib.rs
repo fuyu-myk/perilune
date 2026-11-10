@@ -56,6 +56,8 @@ pub struct Config {
     pub fetch: FetchConfig,
     pub agents: AgentsConfig,
     pub quick_terminal: QuickTerminalConfig,
+    /// Regexes matched against program output, written as `[[triggers]]` tables.
+    pub triggers: Vec<TriggerConfig>,
 }
 
 impl Config {
@@ -128,6 +130,9 @@ impl Config {
             return problem(message);
         }
         if let Err(message) = self.quick_terminal.check() {
+            return problem(message);
+        }
+        if let Err(message) = check_triggers(&self.triggers) {
             return problem(message);
         }
         Ok(())
@@ -474,6 +479,7 @@ mod tests {
             "plugins",
             "fetch",
             "quick_terminal",
+            "triggers",
         ] {
             assert!(schema.contains(&format!("\"{section}\"")), "{section}");
         }
@@ -561,6 +567,60 @@ mod tests {
         assert!(tall.message.starts_with("quick_terminal.height "), "{tall}");
         assert!(parse("[quick_terminal]\nhotkey = \"hyper-x\"\n").is_err());
         assert!(parse("[quick_terminal]\nwidth = 1\n").is_err());
+    }
+
+    #[test]
+    fn triggers_are_listed_in_order_and_checked() {
+        let config = parse(concat!(
+            "[[triggers]]\n",
+            "regex = \"(?i)error\"\n",
+            "foreground = \"bright-red\"\n",
+            "[[triggers]]\n",
+            "name = \"Build\"\n",
+            "regex = \"build (failed|passed)\"\n",
+            "background = \"#303030\"\n",
+            "notify = true\n",
+            "mark_tab = true\n",
+            "enabled = false\n",
+        ))
+        .unwrap();
+        assert!(Config::default().triggers.is_empty());
+        let [error, build] = config.triggers.as_slice() else {
+            panic!("two triggers: {:?}", config.triggers);
+        };
+        assert_eq!(error.foreground, Some("bright-red".parse().unwrap()));
+        assert!(error.enabled && !error.notify && !error.mark_tab && error.name.is_none());
+        assert_eq!(build.name.as_deref(), Some("Build"));
+        assert_eq!(build.background, Some(ColorRef::Rgb(Rgb(0x30, 0x30, 0x30))));
+        assert!(build.notify && build.mark_tab && !build.enabled);
+        let text = toml::to_string(&config).unwrap();
+        assert_eq!(parse(&text).unwrap(), config);
+    }
+
+    #[test]
+    fn a_wrong_trigger_is_named_by_its_place() {
+        let bad = parse(concat!(
+            "[[triggers]]\nregex = \"ok\"\nnotify = true\n",
+            "[[triggers]]\nregex = \"a*\"\nmark_tab = true\n",
+        ))
+        .unwrap_err();
+        assert!(
+            bad.message
+                .starts_with("triggers[1]: regex can match empty"),
+            "{bad}"
+        );
+        let idle = parse("[[triggers]]\nregex = \"ok\"\n").unwrap_err();
+        assert!(
+            idle.message.starts_with("triggers[0]: does nothing"),
+            "{idle}"
+        );
+        let colour = parse("[[triggers]]\nregex = \"ok\"\nforeground = \"glow\"\n").unwrap_err();
+        assert_eq!(colour.line, Some((3, 14)), "{colour}");
+        assert!(
+            parse("[[triggers]]\nnotify = true\n").is_err(),
+            "the regex is needed"
+        );
+        assert!(parse("[[triggers]]\nregex = \"x\"\nsound = true\n").is_err());
     }
 
     #[test]
