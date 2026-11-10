@@ -67,11 +67,9 @@ pub enum AppEvent {
     PanelClosed(PaneId),
     /// A pane switched to or from the alternate screen full-screen programs use.
     Tui(PaneId),
-    /// Lines a pane printed matched triggers that notify or mark the tab.
-    Triggered {
-        pane: PaneId,
-        hits: Vec<crate::triggers::Hit>,
-    },
+    /// Lines a pane printed matched triggers that notify or mark the tab; the pane holds
+    /// them until taken.
+    Triggered(PaneId),
     ConfigChanged(Result<Box<Config>, String>),
     Menu(String),
     /// A global shortcut, by its id, was pressed.
@@ -103,7 +101,7 @@ impl fmt::Debug for AppEvent {
             Self::LogPanel(pane) => write!(f, "LogPanel({pane})"),
             Self::PanelClosed(pane) => write!(f, "PanelClosed({pane})"),
             Self::Tui(pane) => write!(f, "Tui({pane})"),
-            Self::Triggered { pane, hits } => write!(f, "Triggered({pane}, {})", hits.len()),
+            Self::Triggered(pane) => write!(f, "Triggered({pane})"),
             Self::ConfigChanged(result) => write!(f, "ConfigChanged(ok: {})", result.is_ok()),
             Self::FilesChanged(paths) => write!(f, "FilesChanged({})", paths.len()),
             Self::Menu(id) => write!(f, "Menu({id})"),

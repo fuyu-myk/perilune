@@ -98,15 +98,17 @@ fn runs(rows: &[Row]) -> Vec<(i64, i64)> {
 /// Whether the line starting on `row` is output: any line before the shell marks a
 /// prompt, and after that only lines a command printed.
 fn is_output(shown: &Shown, row: i64) -> bool {
-    let Some(first) = shown.blocks.first() else {
+    let blocks = &shown.blocks;
+    if blocks.first().is_none_or(|first| row < first.prompt) {
         return true;
-    };
-    row < first.prompt
-        || shown.blocks.iter().any(|block| {
-            block
-                .output_lines()
-                .is_some_and(|(start, end)| (start..=end).contains(&row))
-        })
+    }
+    // Blocks follow one another, so the last to start at or above the row holds it.
+    let holding = blocks.partition_point(|block| block.prompt <= row);
+    blocks[..holding].last().is_some_and(|block| {
+        block
+            .output_lines()
+            .is_some_and(|(start, end)| (start..=end).contains(&row))
+    })
 }
 
 /// Adds the spans of each match in `text`, trigger by trigger in the order listed.

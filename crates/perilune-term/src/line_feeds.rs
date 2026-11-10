@@ -17,6 +17,9 @@ pub trait LineFeeds<L> {
     fn before(&mut self, term: &Term<L>);
     /// Just after it, with the cursor a line down or the lines moved up past it.
     fn after(&mut self, term: &Term<L>);
+    /// After lines on screen moved or were wiped other than by a line feed: a scroll, an
+    /// inserted or deleted line, the whole screen cleared or a reset.
+    fn rearranged(&mut self, _term: &Term<L>) {}
 }
 
 /// The terminal as the parser drives it, with line feeds reported on the way.
@@ -48,6 +51,49 @@ impl<L: EventListener> Handler for Watched<'_, L> {
         self.feeds.after(self.term);
     }
 
+    fn scroll_up(&mut self, count: usize) {
+        self.term.scroll_up(count);
+        self.feeds.rearranged(self.term);
+    }
+
+    fn scroll_down(&mut self, count: usize) {
+        self.term.scroll_down(count);
+        self.feeds.rearranged(self.term);
+    }
+
+    fn insert_blank_lines(&mut self, count: usize) {
+        self.term.insert_blank_lines(count);
+        self.feeds.rearranged(self.term);
+    }
+
+    fn delete_lines(&mut self, count: usize) {
+        self.term.delete_lines(count);
+        self.feeds.rearranged(self.term);
+    }
+
+    fn reverse_index(&mut self) {
+        let row = self.term.grid().cursor.point.line;
+        self.term.reverse_index();
+        // It scrolls down only when the cursor cannot move up.
+        if self.term.grid().cursor.point.line == row {
+            self.feeds.rearranged(self.term);
+        }
+    }
+
+    fn clear_screen(&mut self, mode: ClearMode) {
+        // Clearing below or above the cursor is how programs redraw part of the screen.
+        let whole = matches!(mode, ClearMode::All | ClearMode::Saved);
+        self.term.clear_screen(mode);
+        if whole {
+            self.feeds.rearranged(self.term);
+        }
+    }
+
+    fn reset_state(&mut self) {
+        self.term.reset_state();
+        self.feeds.rearranged(self.term);
+    }
+
     delegate! {
         set_title(title: Option<String>);
         set_cursor_style(style: Option<CursorStyle>);
@@ -71,10 +117,6 @@ impl<L: EventListener> Handler for Watched<'_, L> {
         bell();
         substitute();
         set_horizontal_tabstop();
-        scroll_up(count: usize);
-        scroll_down(count: usize);
-        insert_blank_lines(count: usize);
-        delete_lines(count: usize);
         erase_chars(count: usize);
         delete_chars(count: usize);
         move_backward_tabs(count: u16);
@@ -82,11 +124,8 @@ impl<L: EventListener> Handler for Watched<'_, L> {
         save_cursor_position();
         restore_cursor_position();
         clear_line(mode: LineClearMode);
-        clear_screen(mode: ClearMode);
         clear_tabs(mode: TabulationClearMode);
         set_tabs(interval: u16);
-        reset_state();
-        reverse_index();
         terminal_attribute(attr: Attr);
         set_mode(mode: Mode);
         unset_mode(mode: Mode);

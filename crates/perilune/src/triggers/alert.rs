@@ -49,10 +49,14 @@ pub fn notice(hit: &Hit, tab_title: &str) -> (String, String) {
 
 impl App {
     /// Lines `pane` printed matched triggers that notify or mark the tab.
-    pub fn on_triggered(&mut self, pane: PaneId, hits: &[Hit]) {
-        if !self.panes.contains_key(&pane) || self.in_sight(pane) {
+    pub fn on_triggered(&mut self, pane: PaneId) {
+        let Some(hits) = self.panes.get(&pane).map(crate::pane::Pane::take_hits) else {
+            return;
+        };
+        if self.in_sight(pane) {
             return;
         }
+        let hits = hits.as_slice();
         if hits.iter().any(|hit| hit.mark_tab)
             && let Some(state) = self.panes.get_mut(&pane)
         {

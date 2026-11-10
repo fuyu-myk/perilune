@@ -569,3 +569,21 @@ fn the_generation_moves_whenever_the_screen_may_have_changed() {
         .scroll_display(alacritty_terminal::grid::Scroll::Top);
     assert!(moved(&screen), "anything done to the terminal itself");
 }
+
+#[test]
+fn an_image_ending_a_synchronized_update_still_shows_its_lines_to_a_watcher() {
+    #[derive(Default)]
+    struct Count(usize);
+    impl<L> LineFeeds<L> for Count {
+        fn before(&mut self, _term: &Term<L>) {
+            self.0 += 1;
+        }
+        fn after(&mut self, _term: &Term<L>) {}
+    }
+    let mut screen = screen(20, 6);
+    let mut count = Count::default();
+    let mut bytes = b"\x1b[?2026ha\r\nb\r\n".to_vec();
+    bytes.extend(kitty_png(2, 2));
+    screen.feed_watching(&bytes, |_, _, _| {}, &mut count);
+    assert_eq!(count.0, 2);
+}

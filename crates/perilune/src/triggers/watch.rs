@@ -116,11 +116,17 @@ impl WatchState {
         if rows.saturating_mul(term.columns()) > self.budget {
             return None;
         }
-        let line = line::read(term, start);
-        self.budget = self.budget.saturating_sub(line.cost);
+        let mut line = line::read(term, start);
+        let mut cost = line.cost;
+        // Combining marks fill a piece before its last row, which may leave it short.
+        while line.last < cursor {
+            line = line::read(term, line.last + 1);
+            cost += line.cost;
+        }
+        self.budget = self.budget.saturating_sub(cost);
         #[cfg(test)]
         {
-            self.read += line.cost;
+            self.read += cost;
         }
         let key = (!line.text.is_empty()).then(|| hash(&line.text));
         let slot = self.rows.get_mut(place)?;
@@ -133,10 +139,15 @@ impl WatchState {
     }
 
     /// The shell finished a line on the cursor's row, which is no longer what it held.
-    fn forget<T>(&mut self, term: &Term<T>) {
+    fn forget_row<T>(&mut self, term: &Term<T>) {
         if let Some(slot) = self.place(term).and_then(|place| self.rows.get_mut(place)) {
             *slot = None;
         }
+    }
+
+    /// Forgets what every row finished, after lines moved some other way.
+    pub fn forget(&mut self) {
+        self.size = (0, 0);
     }
 
     /// The lines moved up past the row the line feed left: so do the rows' memories.
@@ -166,7 +177,7 @@ impl<L> LineFeeds<L> for Watch<'_> {
         }
         self.state.row = Some(term.grid().cursor.point.line);
         if self.source.get() == Source::Shell {
-            self.state.forget(term);
+            self.state.forget_row(term);
             return;
         }
         let Some(text) = self.state.finished(term) else {
@@ -180,9 +191,19 @@ impl<L> LineFeeds<L> for Watch<'_> {
     }
 
     fn after(&mut self, term: &Term<L>) {
-        if self.state.row.take() == Some(term.grid().cursor.point.line) {
-            self.state.scrolled();
+        let cursor = term.grid().cursor.point.line;
+        let bottom = i32::try_from(term.screen_lines()).unwrap_or(i32::MAX) - 1;
+        // A line feed scrolls the whole screen only from its last row; one in a smaller
+        // scroll region moves fewer rows, so they are forgotten instead.
+        match self.state.row.take() {
+            Some(row) if row == cursor && cursor.0 == bottom => self.state.scrolled(),
+            Some(row) if row == cursor => self.state.forget(),
+            _ => {}
         }
+    }
+
+    fn rearranged(&mut self, _term: &Term<L>) {
+        self.state.forget();
     }
 }
 
@@ -307,6 +328,16 @@ mod tests {
     }
 
     #[test]
+    fn the_same_line_after_clearing_the_screen_is_news() {
+        let mut watched = errors();
+        assert_eq!(watched.feed(b"error one\r\n"), ["error one"]);
+        let again = watched.feed(b"\x1b[H\x1b[2Jerror one\r\n");
+        assert_eq!(again, ["error one"], "a tool run again after clearing");
+        let scrolled = watched.feed(b"\x1b[2S\x1b[Herror one\r\n");
+        assert_eq!(scrolled, ["error one"], "lines scrolled by a sequence");
+    }
+
+    #[test]
     fn new_triggers_start_without_memories_of_old_lines() {
         let mut watched = errors();
         assert_eq!(watched.feed(b"error one\r\nnext"), ["error one"]);
@@ -317,6 +348,15 @@ mod tests {
             ["error one"],
             "the old rules might have missed lines"
         );
+    }
+
+    #[test]
+    fn the_end_of_a_very_long_line_is_checked() {
+        for columns in [100, 128] {
+            let mut watched = Watched::new(columns, 10, 200, &[reporting("error$")]);
+            let line = format!("{}error\r\n", "x".repeat(4995));
+            assert_eq!(watched.feed(line.as_bytes()).len(), 1, "{columns} columns");
+        }
     }
 
     #[test]

@@ -9,6 +9,10 @@ use perilune_term::alacritty_terminal::term::cell::Flags;
 /// The most of one line a trigger reads; a longer line is read in pieces of whole rows.
 pub const MAX_LINE_CHARS: usize = 4096;
 
+/// Combining marks read from one cell. A program can stack any number on a cell, and
+/// past a few they only pile on what is already drawn.
+const MAX_MARKS: usize = 8;
+
 /// A logical line's text and where each of its characters is drawn.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct LineText {
@@ -21,11 +25,11 @@ pub struct LineText {
     pub cost: usize,
 }
 
-/// The row the logical line holding `line` starts on, looking back no further than a
-/// line can be read.
+/// The row the logical line holding `line` starts on, looking back no further than one
+/// read reaches, so reading from there gets to `line`.
 pub fn start_of<T>(term: &Term<T>, line: Line) -> Line {
     let top = term.grid().topmost_line();
-    let rows = MAX_LINE_CHARS / term.columns().max(1) + 1;
+    let rows = (MAX_LINE_CHARS - 1) / term.columns().max(1);
     let mut at = line;
     for _ in 0..rows {
         if at <= top || !wraps(term, at - 1) {
@@ -70,7 +74,8 @@ pub fn read<T>(term: &Term<T>, start: Line) -> LineText {
                 continue;
             }
             line.push(if cell.c == '\0' { ' ' } else { cell.c }, point);
-            for mark in cell.zerowidth().unwrap_or_default() {
+            for mark in cell.zerowidth().unwrap_or_default().iter().take(MAX_MARKS) {
+                line.cost += 1;
                 line.push(*mark, point);
             }
         }
@@ -135,6 +140,15 @@ pub(crate) mod tests {
         let screen = screen(20, 2, b"\x1b[8msecret\x1b[0m ok");
         let line = read(screen.term(), Line(0));
         assert_eq!(line.text, "       ok");
+    }
+
+    #[test]
+    fn a_cell_gives_only_so_many_combining_marks() {
+        let marks = "\u{301}".repeat(1000);
+        let screen = screen(4, 2, format!("e{marks}x").as_bytes());
+        let line = read(screen.term(), Line(0));
+        assert_eq!(line.text.chars().count(), 2 + MAX_MARKS);
+        assert_eq!(line.cost, 4 + MAX_MARKS, "marks count towards the cost");
     }
 
     #[test]

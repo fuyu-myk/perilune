@@ -149,12 +149,12 @@ impl<L: EventListener + Clone> Screen<L> {
                     self.feed_text(&data[range], &mut on_segment, feeds.as_deref_mut())
                 }
                 graphics::Piece::Kitty(body) => {
-                    self.flush_sync();
+                    self.stop_sync(feeds.as_deref_mut());
                     let outcome = self.graphics.kitty(&body, self.room());
                     self.apply(outcome);
                 }
                 graphics::Piece::Iterm(body) => {
-                    self.flush_sync();
+                    self.stop_sync(feeds.as_deref_mut());
                     let outcome = self.graphics.iterm(&body, self.room());
                     self.apply(outcome);
                 }
@@ -313,22 +313,45 @@ impl<L: EventListener + Clone> Screen<L> {
 
     /// Applies any buffered synchronized update now, for example before a snapshot.
     pub fn flush_sync(&mut self) {
-        if self.sync_deadline().is_some() {
-            self.changed();
-            self.parser.stop_sync(&mut self.term);
+        self.stop_sync(None);
+    }
+
+    /// Applies any buffered synchronized update, telling `feeds` of its line feeds.
+    fn stop_sync(&mut self, feeds: Option<&mut (dyn LineFeeds<L> + '_)>) {
+        if self.sync_deadline().is_none() {
+            return;
+        }
+        self.changed();
+        match feeds {
+            Some(feeds) => {
+                let mut watched = line_feeds::Watched {
+                    term: &mut self.term,
+                    feeds,
+                };
+                self.parser.stop_sync(&mut watched);
+            }
+            None => self.parser.stop_sync(&mut self.term),
         }
     }
 
     /// Flushes a synchronized update whose deadline has passed.
     pub fn flush_expired_sync(&mut self) -> bool {
+        self.flush_expired_sync_inner(None)
+    }
+
+    /// Flushes as [`Screen::flush_expired_sync`] does, telling `feeds` of its line feeds.
+    pub fn flush_expired_sync_watching(&mut self, feeds: &mut dyn LineFeeds<L>) -> bool {
+        self.flush_expired_sync_inner(Some(feeds))
+    }
+
+    fn flush_expired_sync_inner(&mut self, feeds: Option<&mut (dyn LineFeeds<L> + '_)>) -> bool {
         let expired = self
             .parser
             .sync_timeout()
             .sync_timeout()
             .is_some_and(|deadline| deadline <= Instant::now());
         if expired {
-            self.changed();
-            self.parser.stop_sync(&mut self.term);
+            self.stop_sync(feeds);
         }
         expired
     }

@@ -25,9 +25,9 @@ use crate::blocks::Shown;
 use crate::colors::RenderPalette;
 use crate::events::{self, AppEvent};
 use crate::marks::PromptMarks;
-use crate::triggers::SharedRules;
 use crate::triggers::highlight::{HighlightCache, Highlights};
 use crate::triggers::watch::{Source, Watch, WatchState};
+use crate::triggers::{Hit, SharedRules};
 
 pub type PaneId = u64;
 
@@ -117,6 +117,8 @@ pub struct Pane {
     reported_size: Arc<Mutex<WinSize>>,
     triggers: SharedRules,
     highlights: Mutex<HighlightCache>,
+    /// Lines that matched triggers, until the app takes them.
+    hits: Arc<Mutex<Vec<Hit>>>,
     /// A trigger matched out of sight; its tab shows a dot until looked at.
     pub marked: bool,
     /// When each trigger last notified about this pane.
@@ -152,6 +154,7 @@ impl Pane {
         let reported_size = Arc::new(Mutex::new(size));
         let running = Arc::new(AtomicBool::new(false));
         let tui = Arc::new(AtomicBool::new(false));
+        let hits = Arc::new(Mutex::new(Vec::new()));
         let reader = Reader {
             running: Arc::clone(&running),
             tui: Arc::clone(&tui),
@@ -166,6 +169,7 @@ impl Pane {
             sync_timer: Arc::default(),
             triggers: options.triggers.clone(),
             source: Cell::default(),
+            hits: Arc::clone(&hits),
         };
         let paths = options.paths.clone();
         let replay = options.replay_scrollback;
@@ -195,9 +199,20 @@ impl Pane {
             reported_size,
             triggers: options.triggers,
             highlights: Mutex::default(),
+            hits,
             marked: false,
             notified: crate::triggers::alert::Notified::default(),
         }
+    }
+
+    /// The lines that matched triggers since the last call.
+    pub fn take_hits(&self) -> Vec<Hit> {
+        std::mem::take(
+            &mut *self
+                .hits
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()),
+        )
     }
 
     /// What triggers colour on the rows `shown` draws, from `screen`, this pane's screen.
@@ -342,6 +357,7 @@ struct Reader {
     triggers: SharedRules,
     /// Whether the lines being finished are output, from the shell's markers.
     source: Cell<Source>,
+    hits: Arc<Mutex<Vec<Hit>>>,
 }
 
 /// The key the session's shell plugin marks its commands with, asked on a connection of
@@ -446,7 +462,10 @@ impl Reader {
             match receiver.recv() {
                 Ok(Some(HostMessage::Output(bytes))) => self.show(sender, &bytes, Some(watched)),
                 // A snapshot repeats what was shown before, or printed while detached.
-                Ok(Some(HostMessage::Snapshot(bytes))) => self.show(sender, &bytes, None),
+                Ok(Some(HostMessage::Snapshot(bytes))) => {
+                    watched.forget();
+                    self.show(sender, &bytes, None)
+                }
                 Ok(Some(HostMessage::CommandFinished(record))) => {
                     events::send(AppEvent::CommandFinished {
                         pane: self.id,
@@ -526,6 +545,7 @@ impl Reader {
                     source,
                 };
                 screen.feed_watching(bytes, on_segment, &mut watch);
+                screen.flush_expired_sync_watching(&mut watch);
                 hits = state.take_hits();
             }
             None => screen.feed(bytes, on_segment),
@@ -574,10 +594,13 @@ impl Reader {
             });
         }
         if !hits.is_empty() {
-            events::send(AppEvent::Triggered {
-                pane: self.id,
-                hits,
-            });
+            let mut waiting = self
+                .hits
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if crate::triggers::add_hits(&mut waiting, hits) {
+                events::send(AppEvent::Triggered(self.id));
+            }
         }
     }
 

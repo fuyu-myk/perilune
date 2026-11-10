@@ -175,6 +175,9 @@ impl SharedRules {
     }
 }
 
+/// The most of a matched line a hit carries to the app, for a notification's body.
+const MAX_HIT_CHARS: usize = 512;
+
 /// A line that matched a trigger which notifies or marks the tab.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Hit {
@@ -183,7 +186,7 @@ pub struct Hit {
     pub name: Option<Arc<str>>,
     pub notify: bool,
     pub mark_tab: bool,
-    /// The whole line, as the grid holds it.
+    /// The line as the grid holds it, cut short.
     pub line: String,
 }
 
@@ -194,9 +197,21 @@ impl Hit {
             name: rule.name.clone(),
             notify: rule.notify,
             mark_tab: rule.mark_tab,
-            line: line.to_owned(),
+            line: line.chars().take(MAX_HIT_CHARS).collect(),
         }
     }
+}
+
+/// Adds `hits` to those waiting for the app, keeping the first line for each trigger, and
+/// whether none were waiting, so the app is told once however much output matches.
+pub fn add_hits(waiting: &mut Vec<Hit>, hits: Vec<Hit>) -> bool {
+    let first = waiting.is_empty();
+    for hit in hits {
+        if !waiting.iter().any(|kept| kept.trigger == hit.trigger) {
+            waiting.push(hit);
+        }
+    }
+    first && !waiting.is_empty()
 }
 
 #[cfg(test)]
@@ -240,6 +255,25 @@ pub(crate) mod tests {
         assert!(rules.painting("never").is_empty(), "disabled");
         assert!(rules.paints() && rules.reports());
         assert!(!Rules::compile(&[trigger("x")]).reports());
+    }
+
+    #[test]
+    fn a_hit_carries_only_the_start_of_a_long_line() {
+        let rules = Rules::compile(&[reporting("x")]);
+        let long = "x".repeat(10 * MAX_HIT_CHARS);
+        let hit = Hit::of(rules.reporting(&long)[0], &long);
+        assert_eq!(hit.line.chars().count(), MAX_HIT_CHARS);
+    }
+
+    #[test]
+    fn hits_waiting_for_the_app_keep_the_first_line_for_each_trigger() {
+        let rules = Rules::compile(&[reporting("a"), reporting("b")]);
+        let hit = |line: &str| Hit::of(rules.reporting(line)[0], line);
+        let mut waiting = Vec::new();
+        assert!(add_hits(&mut waiting, vec![hit("a1")]), "the first to wait");
+        assert!(!add_hits(&mut waiting, vec![hit("a2"), hit("b1")]));
+        let lines: Vec<&str> = waiting.iter().map(|hit| hit.line.as_str()).collect();
+        assert_eq!(lines, ["a1", "b1"]);
     }
 
     #[test]
