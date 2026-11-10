@@ -1,9 +1,10 @@
-//! Kitty and iTerm2 images fed through a screen, unpacked, then replayed from a snapshot
-//! the way a reattaching client receives them.
+//! Kitty, iTerm2 and Sixel images fed through a screen, unpacked, then replayed from a
+//! snapshot the way a reattaching client receives them.
 //!
 //! Input: columns, lines, cell width, cell height, then commands of a kind byte, a
-//! length byte and that many bytes. The harness base64-encodes image data itself, so
-//! mutations reach the decoders instead of failing at base64.
+//! length byte and that many bytes. The harness base64-encodes image data itself, and
+//! gives Sixel data its introducer, so mutations reach the decoders instead of failing
+//! before them.
 
 #![no_main]
 
@@ -53,11 +54,32 @@ fn sequence(kind: u8, command: &[u8]) -> Vec<u8> {
         out.extend_from_slice(end);
         out
     };
-    match kind % 3 {
+    match kind % 4 {
         0 => wrap(b"\x1b_G", b';', b"\x1b\\"),
         1 => wrap(b"\x1b]1337;File=", b':', b"\x07"),
-        _ => command.to_vec(),
+        2 => command.to_vec(),
+        _ => sixel(command),
     }
+}
+
+/// A Sixel image whose parameters are the digits and `;` before the command's first `q`,
+/// and whose data is the rest.
+fn sixel(command: &[u8]) -> Vec<u8> {
+    let split = command.iter().position(|byte| *byte == b'q');
+    let (parameters, data) = split.map_or((&[][..], command), |at| {
+        (&command[..at], &command[at + 1..])
+    });
+    let mut out = b"\x1bP".to_vec();
+    out.extend(
+        parameters
+            .iter()
+            .filter(|byte| byte.is_ascii_digit() || **byte == b';')
+            .take(8),
+    );
+    out.push(b'q');
+    out.extend_from_slice(data);
+    out.extend_from_slice(b"\x1b\\");
+    out
 }
 
 fn unpack(screen: &mut Screen<Quiet>) {
