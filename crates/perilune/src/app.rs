@@ -99,6 +99,7 @@ pub struct App {
     pub pending_adopt: VecDeque<crate::lifecycle::Adopted>,
     pub live_at_launch: Vec<SessionId>,
     pub last_notification: Option<std::time::Instant>,
+    pub trigger_gap: crate::triggers::alert::TriggerGap,
     /// Secure Keyboard Entry, held on while the setting asks and a window is in front.
     pub secure_input: perilune_macos::SecureInput,
     pub abandoned: HashMap<PaneId, crate::lifecycle::Closing>,
@@ -178,6 +179,7 @@ pub fn boot() -> (App, Task<Message>) {
         pending_adopt: VecDeque::new(),
         live_at_launch: Vec::new(),
         last_notification: None,
+        trigger_gap: Default::default(),
         secure_input: perilune_macos::SecureInput::default(),
         agents: crate::agents::AgentsState::default(),
         abandoned: HashMap::new(),

@@ -17,6 +17,27 @@ use crate::workspace::{Tab, WindowState};
 const TRIGGER_GAP: Duration = Duration::from_secs(10);
 const MAX_BODY_CHARS: usize = 120;
 
+/// When a trigger last notified, about any pane. Trigger notices wait out the gap after
+/// every notice but set only this one, so they never hold back a command's or an
+/// agent's notice.
+#[derive(Debug, Default)]
+pub struct TriggerGap(Option<Instant>);
+
+impl TriggerGap {
+    /// Whether a trigger may notify at `now`, the last notice of any kind having gone out
+    /// at `last_notice`.
+    pub fn allows(&self, now: Instant, last_notice: Option<Instant>) -> bool {
+        let clear = |at: Option<Instant>| {
+            at.is_none_or(|at| now.duration_since(at) >= crate::notify::MIN_GAP)
+        };
+        clear(self.0) && clear(last_notice)
+    }
+
+    pub fn sent(&mut self, now: Instant) {
+        self.0 = Some(now);
+    }
+}
+
 /// When each trigger, by its place among `[[triggers]]`, last notified about a pane.
 #[derive(Debug, Default)]
 pub struct Notified(HashMap<usize, Instant>);
@@ -67,10 +88,8 @@ impl App {
 
     fn notify_triggered(&mut self, pane: PaneId, hits: &[Hit]) {
         let now = Instant::now();
-        let lately = self
-            .last_notification
-            .is_some_and(|at| now.duration_since(at) < crate::notify::MIN_GAP);
-        if !self.config.app.notifications.enabled || lately {
+        let allowed = self.trigger_gap.allows(now, self.last_notification);
+        if !self.config.app.notifications.enabled || !allowed {
             return;
         }
         let Some(hit) = self
@@ -81,7 +100,7 @@ impl App {
             return;
         };
         let (title, body) = notice(hit, &self.tab_title_of(pane));
-        self.last_notification = Some(now);
+        self.trigger_gap.sent(now);
         if let Some(state) = self.panes.get_mut(&pane) {
             state.notified.record(hit.trigger, now);
         }
@@ -126,6 +145,7 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
+    use crate::notify::MIN_GAP;
 
     fn hit(trigger: usize, notify: bool, line: &str) -> Hit {
         Hit {
@@ -156,6 +176,21 @@ mod tests {
         notified.record(2, start);
         assert_eq!(notified.pick(&hits, start + Duration::from_secs(1)), None);
         assert_eq!(notified.pick(&hits, start + TRIGGER_GAP), Some(&hits[1]));
+    }
+
+    #[test]
+    fn trigger_notices_wait_for_any_notice_but_hold_back_only_their_own() {
+        let start = Instant::now();
+        let mut gap = TriggerGap::default();
+        assert!(gap.allows(start, None));
+        assert!(
+            !gap.allows(start, Some(start)),
+            "another notice just went out"
+        );
+        gap.sent(start);
+        let soon = start + Duration::from_secs(1);
+        assert!(!gap.allows(soon, None), "a trigger notice just went out");
+        assert!(gap.allows(start + MIN_GAP, None));
     }
 
     #[test]
