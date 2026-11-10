@@ -1,12 +1,13 @@
 //! Modal prompts drawn over a window: paste and clipboard confirmations, ending
-//! a busy session, the files sidebar's trash and open, the command palette and
-//! scrollback search.
+//! a busy session, the files sidebar's trash and open, the command palette,
+//! scrollback search, renaming a tab, the group panel and closing a group.
 
 use iced::keyboard::Key;
 use iced::keyboard::key::Named;
 use iced::{Task, window};
 
 use crate::app::{App, Message};
+use crate::groups::GroupId;
 use crate::lifecycle::Closing;
 use crate::palette::{PaletteMessage, PaletteState};
 use crate::pane::{ClipboardPermission, PaneId};
@@ -39,6 +40,15 @@ pub enum Overlay {
     Open {
         paths: Vec<std::path::PathBuf>,
         programs: Vec<std::path::PathBuf>,
+    },
+    /// The rename box under a tab.
+    RenameTab(crate::tab_edit::Renaming),
+    /// A group's name, colour and actions, under its chip.
+    GroupPanel(GroupId),
+    /// Closing a group's tabs, once confirmed.
+    CloseGroup {
+        group: GroupId,
+        count: usize,
     },
 }
 
@@ -98,6 +108,15 @@ impl App {
                 Task::none()
             }
             Some(Overlay::Palette(state)) => self.run_palette_choice(window, state),
+            Some(Overlay::RenameTab(renaming)) => {
+                self.finish_rename(window, renaming);
+                Task::none()
+            }
+            Some(Overlay::GroupPanel(_)) => {
+                self.save_layout();
+                Task::none()
+            }
+            Some(Overlay::CloseGroup { group, .. }) => self.close_group(window, group, true),
             Some(other @ (Overlay::Search(_) | Overlay::Hints(_))) => {
                 self.overlays.insert(window, other);
                 Task::none()
@@ -144,6 +163,8 @@ impl App {
                     pane.clipboard = ClipboardPermission::Denied;
                 }
             }
+            // The group's name is saved once its panel closes.
+            Some(Overlay::GroupPanel(_)) => self.save_layout(),
             // Copy mode's selection outlives its search bar.
             Some(Overlay::Search(state)) if state.copy.is_none() => {
                 if let Some(pane) = self.panes.get(&state.pane) {

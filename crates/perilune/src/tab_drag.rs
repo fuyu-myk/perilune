@@ -1,5 +1,8 @@
-//! Dragging a tab onto the panes of the tab in front splits the pane under the pointer
-//! and moves the dragged tab's pane into the new half.
+//! Dragging a tab along the tab bar moves it, into or out of groups; dragging it onto
+//! the panes of the tab in front splits the pane under the pointer and moves the dragged
+//! tab's pane into the new half. A click selects a tab, and a double click renames it.
+
+use std::time::{Duration, Instant};
 
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::renderer::{self, Quad};
@@ -17,6 +20,8 @@ use crate::workspace::{Edge, WindowState};
 
 /// How far the pointer moves before a press on a tab becomes a drag.
 const DRAG_THRESHOLD: f32 = 6.0;
+/// Two clicks on a tab this close together make a double click.
+const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 
 #[derive(Debug, Clone, Copy)]
 pub struct TabDrag {
@@ -26,6 +31,25 @@ pub struct TabDrag {
     start: Option<Point>,
     cursor: Option<Point>,
     dragging: bool,
+}
+
+/// A press and release on a tab that never became a drag.
+#[derive(Debug, Clone, Copy)]
+pub struct TabClick {
+    window: window::Id,
+    pane: PaneId,
+    at: Instant,
+}
+
+impl TabClick {
+    /// Whether this click follows `previous` on the same tab soon enough to double it.
+    fn doubles(&self, previous: Option<TabClick>) -> bool {
+        previous.is_some_and(|previous| {
+            previous.window == self.window
+                && previous.pane == self.pane
+                && self.at.saturating_duration_since(previous.at) <= DOUBLE_CLICK
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -57,18 +81,12 @@ impl App {
         Task::none()
     }
 
-    /// A release over the tab itself, seen in order with the press: a click selects it,
-    /// and a drag let go over the tab bar goes nowhere.
-    pub fn on_tab_released(&mut self, window: window::Id, tab: usize) -> Task<Message> {
-        let Some(drag) = self.tab_drag.take().filter(|drag| drag.window == window) else {
-            return Task::none();
-        };
-        if !drag.dragging
-            && let Some(state) = self.windows.get_mut(&window)
-        {
-            state.select(tab);
+    /// A release over a tab, seen in order with the press.
+    pub fn on_tab_released(&mut self, window: window::Id) -> Task<Message> {
+        match self.tab_drag.take().filter(|drag| drag.window == window) {
+            Some(drag) => self.finish_tab_drag(drag),
+            None => Task::none(),
         }
-        Task::none()
     }
 
     pub fn cancel_tab_drag(&mut self) -> bool {
@@ -88,23 +106,66 @@ impl App {
             TabPointer::Released => {
                 let drag = *drag;
                 self.tab_drag = None;
-                let target = self.drop_target(&drag);
-                let Some(state) = self.windows.get_mut(&window) else {
-                    return Task::none();
-                };
-                let Some(tab) = state.locate(drag.pane) else {
-                    return Task::none();
-                };
-                if !drag.dragging {
-                    state.select(tab);
-                } else if let Some(target) = target
-                    && state.move_tab_pane(tab, target.pane, target.edge)
-                {
-                    self.save_layout();
-                }
+                return self.finish_tab_drag(drag);
             }
         }
         Task::none()
+    }
+
+    /// A click selects the tab, or renames it when it doubles the last; a drag let go
+    /// over the tab bar moves the tab there, and over a pane splits that pane.
+    fn finish_tab_drag(&mut self, drag: TabDrag) -> Task<Message> {
+        let target = self.drop_target(&drag);
+        let slot = self.bar_drop(&drag).map(|(slot, _)| slot);
+        let Some(tab) = self
+            .windows
+            .get(&drag.window)
+            .and_then(|state| state.locate(drag.pane))
+        else {
+            return Task::none();
+        };
+        if !drag.dragging {
+            return self.tab_clicked(drag.window, drag.pane, tab);
+        }
+        let Some(state) = self.windows.get_mut(&drag.window) else {
+            return Task::none();
+        };
+        let moved = match (slot, target) {
+            (Some(slot), _) => state.drop_tab(tab, slot),
+            (None, Some(target)) => state.move_tab_pane(tab, target.pane, target.edge),
+            (None, None) => false,
+        };
+        if moved {
+            self.save_layout();
+        }
+        Task::none()
+    }
+
+    fn tab_clicked(&mut self, window: window::Id, pane: PaneId, tab: usize) -> Task<Message> {
+        let click = TabClick {
+            window,
+            pane,
+            at: Instant::now(),
+        };
+        if click.doubles(self.last_tab_click.take()) {
+            return self.rename_tab(window, tab);
+        }
+        self.last_tab_click = Some(click);
+        if let Some(state) = self.windows.get_mut(&window) {
+            state.select(tab);
+        }
+        Task::none()
+    }
+
+    /// The gap in the tab bar a drag in progress would land in, and where it is drawn.
+    fn bar_drop(&self, drag: &TabDrag) -> Option<(usize, f32)> {
+        let cursor = drag.cursor.filter(|_| drag.dragging)?;
+        let state = self.windows.get(&drag.window)?;
+        let band = crate::tab_bar::band(self, state)?;
+        band.contains(cursor).then(|| {
+            let placed = crate::tab_bar::placements(state, &crate::tab_bar::measure);
+            crate::tab_bar::drop_slot(state, &placed, cursor.x)
+        })
     }
 
     /// The pane and side a drag in progress would drop onto, if any.
@@ -267,17 +328,19 @@ pub fn moves(
     }
 }
 
-/// While a tab is dragged: the half it would land in, and its title by the pointer.
+/// While a tab is dragged: the half or the gap in the tab bar it would land in, and its
+/// title by the pointer.
 pub fn overlay<'a>(app: &App, window: window::Id) -> Option<Element<'a, Message>> {
     let drag = app
         .tab_drag
         .filter(|drag| drag.window == window && drag.dragging)?;
     let cursor = drag.cursor?;
     let accent = to_iced(app.palette.indexed[4]);
-    let label = app
-        .panes
-        .get(&drag.pane)
-        .map(crate::pane::Pane::label)
+    let state = app.windows.get(&window)?;
+    let label = state
+        .locate(drag.pane)
+        .and_then(|index| state.tabs.get(index))
+        .map(|tab| crate::tab_bar::title(app, tab))
         .unwrap_or_default();
     let surface = to_iced(mix(app.palette.background, app.palette.foreground, 0.08));
     let foreground = to_iced(app.palette.foreground);
@@ -303,7 +366,19 @@ pub fn overlay<'a>(app: &App, window: window::Id) -> Option<Element<'a, Message>
         left: cursor.x + 12.0,
         ..Padding::ZERO
     });
-    let highlight = app.drop_target(&drag).map(|target| target.highlight);
+    let gap = app.bar_drop(&drag).and_then(|(_, x)| {
+        let band = crate::tab_bar::band(app, state)?;
+        Some(Rectangle {
+            x: x - 1.0,
+            y: band.y + 4.0,
+            width: 2.0,
+            height: band.height - 8.0,
+        })
+    });
+    let highlight = app
+        .drop_target(&drag)
+        .map(|target| target.highlight)
+        .or(gap);
     Some(
         stack![
             Highlight {
@@ -393,6 +468,40 @@ mod tests {
         );
         assert_eq!(narrowed.y, plain.y + crate::search::BAR_HEIGHT);
         assert_eq!(narrowed.height, plain.height - crate::search::BAR_HEIGHT);
+    }
+
+    #[test]
+    fn only_a_second_click_on_the_same_tab_soon_after_doubles_it() {
+        let window = window::Id::unique();
+        let first = TabClick {
+            window,
+            pane: 1,
+            at: Instant::now(),
+        };
+        let soon = TabClick {
+            at: first.at + Duration::from_millis(250),
+            ..first
+        };
+        assert!(soon.doubles(Some(first)));
+        assert!(!first.doubles(None));
+        assert!(
+            !TabClick { pane: 2, ..soon }.doubles(Some(first)),
+            "another tab"
+        );
+        let other = window::Id::unique();
+        assert!(
+            !TabClick {
+                window: other,
+                ..soon
+            }
+            .doubles(Some(first)),
+            "another window"
+        );
+        let late = TabClick {
+            at: first.at + DOUBLE_CLICK + Duration::from_millis(1),
+            ..first
+        };
+        assert!(!late.doubles(Some(first)), "too slow");
     }
 
     #[test]

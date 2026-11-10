@@ -268,6 +268,9 @@ actions!(
         ResizeDown = "resize-down",
         MovePaneToTab = "move-pane-to-tab",
         MovePaneToWindow = "move-pane-to-window",
+        RenameTab = "rename-tab",
+        AddTabToNewGroup = "add-tab-to-new-group",
+        RemoveTabFromGroup = "remove-tab-from-group",
         Palette = "palette",
         Sessions = "sessions",
         Agents = "agents",
@@ -483,6 +486,19 @@ mod tests {
         let action = defaults[&"cmd-shift-x".parse().unwrap()];
         assert_eq!(action, AppAction::CopyMode);
         assert_eq!(action.id(), "copy-mode");
+    }
+
+    #[test]
+    fn tab_naming_and_grouping_actions_have_no_default_chord() {
+        let defaults = default_app_bindings();
+        for (action, id) in [
+            (AppAction::RenameTab, "rename-tab"),
+            (AppAction::AddTabToNewGroup, "add-tab-to-new-group"),
+            (AppAction::RemoveTabFromGroup, "remove-tab-from-group"),
+        ] {
+            assert_eq!(action.id(), id);
+            assert!(!defaults.values().any(|bound| *bound == action), "{id}");
+        }
     }
 
     #[test]

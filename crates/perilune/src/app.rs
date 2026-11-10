@@ -55,8 +55,9 @@ pub enum Message {
     Settings(crate::settings::SettingsMessage),
     TitlebarHeight(window::Id, f32),
     TabPressed(window::Id, usize),
-    TabReleased(window::Id, usize),
+    TabReleased(window::Id),
     TabPointer(window::Id, crate::tab_drag::TabPointer),
+    Tabs(window::Id, crate::tab_edit::TabMessage),
     LastOutput(window::Id, Result<Option<String>, String>),
     Blink,
     DismissNotice,
@@ -93,7 +94,7 @@ pub struct App {
     pub composing: Option<PaneId>,
     pub option_held: (bool, bool),
     pub pending_restore: VecDeque<SavedWindow>,
-    pub pending_adopt: VecDeque<PaneId>,
+    pub pending_adopt: VecDeque<crate::lifecycle::Adopted>,
     pub live_at_launch: Vec<SessionId>,
     pub last_notification: Option<std::time::Instant>,
     /// Secure Keyboard Entry, held on while the setting asks and a window is in front.
@@ -105,6 +106,10 @@ pub struct App {
     pub agents: crate::agents::AgentsState,
     pub last_focused: Option<window::Id>,
     pub tab_drag: Option<crate::tab_drag::TabDrag>,
+    /// The last click on a tab, which a second one soon after makes a double click.
+    pub last_tab_click: Option<crate::tab_drag::TabClick>,
+    /// The tab the tab menu now showing was opened for.
+    pub tab_menu_for: Option<crate::tab_menu::MenuFor>,
     /// The modifier keys held, for clicks that select in the files sidebar.
     pub modifiers: keyboard::Modifiers,
     pub file_icons: crate::files::icons::Icons,
@@ -178,6 +183,8 @@ pub fn boot() -> (App, Task<Message>) {
         menu: None,
         last_focused: None,
         tab_drag: None,
+        last_tab_click: None,
+        tab_menu_for: None,
         modifiers: keyboard::Modifiers::default(),
         file_icons,
         file_names: crate::files::icons::Associations::load(),
@@ -250,14 +257,12 @@ impl App {
         if self.is_settings_window(window) {
             return "Settings".to_owned();
         }
-        // The tab's pane, not the floating one over it.
+        // The tab's title, not the floating pane's over it.
         let label = self
             .windows
             .get(&window)
             .and_then(WindowState::active_tab)
-            .and_then(crate::workspace::Tab::focused_pane)
-            .and_then(|pane| self.panes.get(&pane))
-            .map(Pane::label);
+            .map(|tab| crate::tab_bar::title(self, tab));
         match label {
             Some(label) => format!("{label} · Perilune"),
             None => "Perilune".to_owned(),
@@ -332,6 +337,7 @@ impl App {
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
         let task = Task::batch([self.dispatch(message), self.follow_tuis()]);
+        self.drop_stale_popovers();
         // An open files sidebar follows its window's focused pane wherever that moved.
         if self.windows.values().any(|state| state.files.is_some()) || self.files_watcher.is_some()
         {
@@ -422,8 +428,9 @@ impl App {
                 Task::none()
             }
             Message::TabPressed(window, index) => self.on_tab_pressed(window, index),
-            Message::TabReleased(window, index) => self.on_tab_released(window, index),
+            Message::TabReleased(window) => self.on_tab_released(window),
             Message::TabPointer(window, pointer) => self.on_tab_pointer(window, pointer),
+            Message::Tabs(window, message) => self.on_tabs(window, message),
             Message::CloseTab(window, index) => self.close_tab(window, index),
             Message::Action(window, action) => self.perform(window, action),
             Message::GridResized {

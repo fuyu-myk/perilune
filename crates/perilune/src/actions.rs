@@ -31,6 +31,7 @@ fn floating_rule(action: AppAction) -> Floating {
         ClosePane | CloseTab | EndSession | MovePaneToTab | MovePaneToWindow | ZoomPane
         | FocusLeft | FocusRight | FocusUp | FocusDown | ResizeLeft | ResizeRight | ResizeUp
         | ResizeDown | PreviousPrompt | NextPrompt | CopyLastOutput => Floating::Close,
+        RenameTab | AddTabToNewGroup | RemoveTabFromGroup => Floating::CloseAndGo,
         _ => Floating::CloseAndGo,
     }
 }
@@ -140,6 +141,9 @@ impl App {
                     tab.nudge_divider(direction);
                 }
                 self.save_layout();
+            }
+            RenameTab | AddTabToNewGroup | RemoveTabFromGroup => {
+                return self.tab_action(window, action);
             }
             MovePaneToTab | MovePaneToWindow => {
                 return self.move_focused_pane(window, action == MovePaneToWindow);
@@ -298,7 +302,8 @@ impl App {
             return Task::none();
         }
         if to_window {
-            self.pending_adopt.push_back(pane);
+            self.pending_adopt
+                .push_back(crate::lifecycle::Adopted::Pane(pane));
             return self.open_window();
         }
         state.add_tab(pane);
@@ -309,7 +314,10 @@ impl App {
 
 /// The folder a new tab or split starts in: none, which means home, unless the settings
 /// say to follow the focused pane.
-fn start_dir(start_in: StartIn, focused: impl FnOnce() -> Option<String>) -> Option<String> {
+pub(crate) fn start_dir(
+    start_in: StartIn,
+    focused: impl FnOnce() -> Option<String>,
+) -> Option<String> {
     match start_in {
         StartIn::Home => None,
         StartIn::Current => focused(),
@@ -353,6 +361,13 @@ mod tests {
         assert_eq!(floating_rule(AppAction::ClosePane), Floating::Close);
         assert_eq!(floating_rule(AppAction::ZoomPane), Floating::Close);
         assert_eq!(floating_rule(AppAction::NewTab), Floating::CloseAndGo);
+        for tabs in [
+            AppAction::RenameTab,
+            AppAction::AddTabToNewGroup,
+            AppAction::RemoveTabFromGroup,
+        ] {
+            assert_eq!(floating_rule(tabs), Floating::CloseAndGo, "{tabs:?}");
+        }
         assert_eq!(floating_rule(AppAction::Find), Floating::CloseAndGo);
     }
 }

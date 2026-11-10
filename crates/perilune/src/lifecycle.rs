@@ -7,10 +7,11 @@ use perilune_proto::SessionId;
 
 use crate::app::{App, Message};
 use crate::events::AppEvent;
+use crate::groups::Group;
 use crate::layout::{PaneSeed, SavedLayout, SavedWindow, capture, into_tab};
 use crate::overlay::Overlay;
 use crate::pane::{ClipboardPermission, PaneId, PaneState};
-use crate::workspace::WindowState;
+use crate::workspace::{Tab, WindowState};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Closing {
@@ -18,12 +19,27 @@ pub enum Closing {
     End,
 }
 
+/// What a new window takes in, instead of restoring tabs or starting a session.
+pub enum Adopted {
+    /// A pane moved out of its tab, in a tab of its own.
+    Pane(PaneId),
+    /// A group moved out of its window, with its tabs.
+    Group(Group, Vec<Tab>),
+}
+
 impl App {
     pub fn restore_or_start(&mut self, window: window::Id) -> Task<Message> {
-        if let Some(pane) = self.pending_adopt.pop_front() {
+        if let Some(adopted) = self.pending_adopt.pop_front() {
             if let Some(state) = self.windows.get_mut(&window) {
-                state.tabs = vec![crate::workspace::Tab::new(pane)];
+                match adopted {
+                    Adopted::Pane(pane) => state.tabs = vec![Tab::new(pane)],
+                    Adopted::Group(group, tabs) => {
+                        state.tabs = tabs;
+                        state.groups = vec![group];
+                    }
+                }
                 state.active = 0;
+                state.settle_active();
             }
             self.save_layout();
             return Task::none();
@@ -65,7 +81,7 @@ impl App {
         }
         if tabs.is_empty() {
             let pane = self.new_session_pane(window, None);
-            tabs.push(crate::workspace::Tab::new(pane));
+            tabs.push(Tab::new(pane));
         }
         if let Some(state) = self.windows.get_mut(&window) {
             state.tabs = tabs;
@@ -302,6 +318,9 @@ impl App {
     fn on_menu(&mut self, id: &str) -> Task<Message> {
         if let Some(op) = crate::files::actions::MenuOp::from_id(id) {
             return self.on_files_menu(op);
+        }
+        if let Some(op) = crate::tab_menu::TabMenuOp::from_id(id) {
+            return self.on_tab_menu(op);
         }
         let Some(action) = crate::menu::action_for(id) else {
             return Task::none();

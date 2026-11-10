@@ -1,23 +1,21 @@
 //! Everything drawn around the terminal grids.
 
 use iced::widget::{
-    Column, Row, Space, Stack, button, center, column, container, pane_grid, row, scrollable,
-    stack, text,
+    Column, Row, Space, Stack, center, column, container, pane_grid, scrollable, stack, text,
 };
 use iced::{Background, Border, Color, Element, Fill, Length, Theme as IcedTheme, window};
-use perilune_config::{AppAction, TabBarPosition, Theme};
+use perilune_config::{TabBarPosition, Theme};
 use perilune_safety::text::{reveal, reveal_line};
 
 use crate::app::{App, Message};
 use crate::colors::{mix, to_iced};
 use crate::dialog::{Dialog, Tone};
 use crate::overlay::Overlay;
-use crate::pane::{Pane, PaneId, PaneState};
+use crate::pane::{PaneId, PaneState};
 use crate::terminal_view::TerminalView;
 use crate::workspace::WindowState;
 
 pub const TAB_BAR_HEIGHT: f32 = 32.0;
-const TAB_WIDTH: f32 = 190.0;
 const PREVIEW_LINES: usize = 8;
 const LINK_PREVIEW_CHARS: usize = 160;
 /// The 256-colour orange that marks the panes of a broadcasting tab, the one the agents
@@ -100,7 +98,7 @@ pub fn window_view(app: &App, window: window::Id) -> Element<'_, Message> {
     if state.titlebar > 0.0 || tabs_on_top {
         let mut header = Column::new().push(Space::new().height(state.titlebar));
         if tabs_on_top {
-            header = header.push(tab_bar(app, window, state));
+            header = header.push(crate::tab_bar::view(app, window, state));
         }
         layout = layout.push(bar_background(app, header));
     }
@@ -118,7 +116,10 @@ pub fn window_view(app: &App, window: window::Id) -> Element<'_, Message> {
     }
     layout = layout.push(middle);
     if tabs_below {
-        layout = layout.push(bar_background(app, tab_bar(app, window, state)));
+        layout = layout.push(bar_background(
+            app,
+            crate::tab_bar::view(app, window, state),
+        ));
     }
     // One tint under everything, so the window is the same shade from the title bar down.
     let tint =
@@ -337,11 +338,12 @@ fn pane_banner<'a>(app: &'a App, message: String) -> Element<'a, Message> {
     container(card).padding(16).width(Fill).into()
 }
 
-/// Whether the tab bar shows above the panes, and whether below them.
+/// Whether the tab bar shows above the panes, and whether below them. Left to itself,
+/// it shows for more than one tab, or for a group's chip.
 pub fn tab_bars(app: &App, state: &WindowState) -> (bool, bool) {
     let shown = match app.config.app.tab_bar {
         TabBarPosition::Top | TabBarPosition::Bottom => true,
-        TabBarPosition::Auto => state.tabs.len() > 1,
+        TabBarPosition::Auto => state.tabs.len() > 1 || !state.groups.is_empty(),
     };
     let below = app.config.app.tab_bar == TabBarPosition::Bottom;
     (shown && !below, shown && below)
@@ -357,78 +359,6 @@ fn bar_background<'a>(app: &App, content: impl Into<Element<'a, Message>>) -> El
             background: strip.map(Background::Color),
             ..container::Style::default()
         })
-        .into()
-}
-
-fn tab_bar<'a>(app: &'a App, window: window::Id, state: &WindowState) -> Element<'a, Message> {
-    let accent = to_iced(app.palette.indexed[4]);
-    let foreground = to_iced(app.palette.foreground);
-    let muted = to_iced(mix(app.palette.foreground, app.palette.background, 0.45));
-    let strip = to_iced(mix(app.palette.background, app.palette.foreground, 0.1));
-    let active_bg = to_iced(app.palette.background);
-
-    let mut tabs = Row::new().spacing(2).height(Length::Fill);
-    for (index, tab) in state.tabs.iter().enumerate() {
-        let label = tab
-            .focused_pane()
-            .and_then(|pane| app.panes.get(&pane))
-            .map(Pane::label)
-            .unwrap_or_else(|| "shell".into());
-        let active = index == state.active;
-        let close = button(text("×").size(13))
-            .padding([0, 4])
-            .on_press(Message::CloseTab(window, index))
-            .style(move |_, status| button::Style {
-                background: None,
-                text_color: if matches!(status, button::Status::Hovered) {
-                    foreground
-                } else {
-                    muted
-                },
-                ..button::Style::default()
-            });
-        let content = row![
-            text(truncate(&label, 28)).size(12),
-            Space::new().width(Fill),
-            close
-        ]
-        .spacing(6)
-        .align_y(iced::Center);
-        let pill = container(content)
-            .width(Length::Fixed(TAB_WIDTH))
-            .padding([5, 10])
-            .style(move |_| container::Style {
-                background: Some(Background::Color(if active { active_bg } else { strip })),
-                text_color: Some(if active { foreground } else { muted }),
-                border: Border {
-                    color: if active { accent } else { Color::TRANSPARENT },
-                    width: if active { 1.0 } else { 0.0 },
-                    radius: 6.0.into(),
-                },
-                ..container::Style::default()
-            });
-        let tab_button = iced::widget::mouse_area(pill)
-            .on_press(Message::TabPressed(window, index))
-            .on_release(Message::TabReleased(window, index))
-            .interaction(iced::mouse::Interaction::Pointer);
-        tabs = tabs.push(tab_button);
-    }
-    let add = button(text("+").size(14))
-        .padding([4, 10])
-        .on_press(Message::Action(window, AppAction::NewTab))
-        .style(move |_, status| button::Style {
-            background: None,
-            text_color: if matches!(status, button::Status::Hovered) {
-                foreground
-            } else {
-                muted
-            },
-            ..button::Style::default()
-        });
-    container(row![tabs, add].spacing(4).align_y(iced::Center))
-        .height(TAB_BAR_HEIGHT)
-        .padding([3, 6])
-        .width(Fill)
         .into()
 }
 
@@ -591,6 +521,28 @@ fn overlay_view<'a>(
         }
         Overlay::Palette(state) => {
             return crate::dialog::scrim(window, crate::palette::view(app, window, state));
+        }
+        Overlay::RenameTab(_) | Overlay::GroupPanel(_) => {
+            return crate::tab_popover::view(app, window, overlay);
+        }
+        Overlay::CloseGroup { group, count } => {
+            let name = app
+                .windows
+                .get(&window)
+                .and_then(|state| state.group(*group))
+                .and_then(|group| group.label().map(str::to_owned));
+            Dialog {
+                title: match name {
+                    Some(name) => format!("Close the {count} tabs in {name}?"),
+                    None => format!("Close the group's {count} tabs?"),
+                },
+                detail: "Their sessions keep running, as when closing a tab.".to_owned(),
+                preview: None,
+                confirm: "Close Tabs",
+                tone: Tone::Accent,
+                cancel: "Keep Them",
+                hint: "Return closes them · Esc keeps them",
+            }
         }
         Overlay::Search(_) | Overlay::Hints(_) => return Space::new().into(),
     };

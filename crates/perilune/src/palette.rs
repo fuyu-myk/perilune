@@ -144,17 +144,17 @@ fn command_items(app: &App, window: window::Id) -> Vec<PaletteItem> {
         })
         .collect();
     if let Some(state) = app.windows.get(&window) {
-        items.extend(state.tabs.iter().enumerate().map(|(index, tab)| {
-            PaletteItem {
-                label: format!("Go to tab {}", index + 1),
-                detail: tab
-                    .focused_pane()
-                    .and_then(|pane| app.panes.get(&pane))
-                    .map(Pane::label)
-                    .unwrap_or_default(),
-                choice: Choice::Tab(index),
-            }
-        }));
+        items.extend(
+            state
+                .tabs
+                .iter()
+                .enumerate()
+                .map(|(index, tab)| PaletteItem {
+                    label: format!("Go to tab {}", index + 1),
+                    detail: crate::tab_bar::title(app, tab),
+                    choice: Choice::Tab(index),
+                }),
+        );
     }
     items.extend(session_items(app, false));
     let layouts = perilune_config::layouts::layout_names(&app.paths).unwrap_or_default();
