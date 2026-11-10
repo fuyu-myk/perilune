@@ -126,13 +126,16 @@ pub fn list(paths: &Paths, ids_only: bool) -> Result<ExitCode> {
     }
     let current = current_session();
     println!(
-        "{:<10} {:<16} {:<9} {:<8} {:<12} DIRECTORY",
-        "ID", "NAME", "STATE", "AGE", "RUNNING"
+        "{:<10} {:<16} {:<9} {:<7} {:<8} {:<12} DIRECTORY",
+        "ID", "NAME", "STATE", "VIEWERS", "AGE", "RUNNING"
     );
     for info in &sessions {
         let marker = if Some(info.id) == current { "*" } else { " " };
+        let viewers = Connection::open(paths, info.id)
+            .and_then(|mut connection| connection.viewers())
+            .map(|viewers| viewers.count());
         println!(
-            "{marker}{:<9} {:<16} {:<9} {:<8} {:<12} {}",
+            "{marker}{:<9} {:<16} {:<9} {:<7} {:<8} {:<12} {}",
             info.id,
             truncate(
                 &reveal_line(info.name.as_ref().map_or("", |name| name.as_str())),
@@ -143,6 +146,7 @@ pub fn list(paths: &Paths, ids_only: bool) -> Result<ExitCode> {
             } else {
                 "detached"
             },
+            viewer_count(viewers.ok()),
             age(info.created_unix),
             truncate(&reveal_line(info.foreground.as_deref().unwrap_or("")), 12),
             reveal_line(&info.cwd.as_deref().map(shorten_home).unwrap_or_default()),
@@ -213,6 +217,11 @@ pub(crate) fn truncate(text: &str, width: usize) -> String {
     short
 }
 
+/// How many watch a session; a dash for hosts too old to say.
+fn viewer_count(count: Option<usize>) -> String {
+    count.map_or_else(|| "-".to_owned(), |count| count.to_string())
+}
+
 fn shorten_home(path: &str) -> String {
     match std::env::var("HOME") {
         Ok(home) if !home.is_empty() && path.starts_with(&home) => {
@@ -249,6 +258,13 @@ mod tests {
             "wide characters count twice"
         );
         assert_eq!(truncate("name", 0), "");
+    }
+
+    #[test]
+    fn viewer_counts_show_a_dash_for_hosts_that_cannot_say() {
+        assert_eq!(viewer_count(Some(2)), "2");
+        assert_eq!(viewer_count(Some(0)), "0");
+        assert_eq!(viewer_count(None), "-");
     }
 
     #[test]

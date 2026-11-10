@@ -87,6 +87,53 @@ fn positioned_screen(grid: &Grid<Cell>) -> String {
     out
 }
 
+/// The visible screen drawn row by row on a terminal of `columns` by `rows`: cut off where
+/// that terminal is smaller, blank beyond the screen where it is larger. The cursor shows
+/// only where the program shows it and it falls inside.
+pub fn viewport<L>(term: &Term<L>, columns: usize, rows: usize) -> Vec<u8> {
+    let grid = term.grid();
+    let mut out = String::from("\x1b[?25l\x1b[0m");
+    for line in 0..rows {
+        out.push_str(&format!("\x1b[{};1H\x1b[2K", line + 1));
+        if line < grid.screen_lines() {
+            let mut pen = Pen::default();
+            write_clipped_row(&mut out, grid, Line(line as i32), &mut pen, columns);
+            finish(&mut out, &mut pen);
+        }
+    }
+    let point = grid.cursor.point;
+    let inside = usize::try_from(point.line.0).is_ok_and(|line| line < rows)
+        && point.column.0 < columns;
+    if inside && term.mode().contains(TermMode::SHOW_CURSOR) {
+        place(&mut out, point.line.0, point.column.0, 0);
+        out.push_str("\x1b[?25h");
+    }
+    out.into_bytes()
+}
+
+/// A row's cells up to `columns`, leaving out a wide character that would cross the edge.
+fn write_clipped_row(out: &mut String, grid: &Grid<Cell>, line: Line, pen: &mut Pen, columns: usize) {
+    let row = &grid[line];
+    let end = (0..grid.columns())
+        .rev()
+        .find(|&col| !is_blank(&row[Column(col)]))
+        .map_or(0, |col| col + 1)
+        .min(columns);
+    for col in 0..end {
+        let cell = &row[Column(col)];
+        if cell
+            .flags
+            .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+        {
+            continue;
+        }
+        if cell.flags.contains(Flags::WIDE_CHAR) && col + 1 >= columns {
+            break;
+        }
+        write_cell(out, cell, pen);
+    }
+}
+
 fn row_wraps(grid: &Grid<Cell>, line: Line) -> bool {
     let last = Column(grid.columns() - 1);
     grid[line][last].flags.contains(Flags::WRAPLINE)
@@ -351,4 +398,61 @@ fn write_cursor_style(out: &mut String, style: CursorStyle) {
         "\x1b[{} q",
         if style.blinking { steady - 1 } else { steady }
     ));
+}
+
+#[cfg(test)]
+mod tests {
+    use alacritty_terminal::event::{Event, EventListener};
+    use alacritty_terminal::term::Config;
+
+    use super::*;
+    use crate::{Screen, TermSize};
+
+    #[derive(Clone)]
+    struct Quiet;
+
+    impl EventListener for Quiet {
+        fn send_event(&self, _: Event) {}
+    }
+
+    fn screen(columns: usize, rows: usize) -> Screen<Quiet> {
+        Screen::new(TermSize::new(columns, rows), Config::default(), Quiet)
+    }
+
+    fn lines(screen: &Screen<Quiet>) -> Vec<String> {
+        screen.visible_lines()
+    }
+
+    #[test]
+    fn a_smaller_terminal_sees_the_top_left_of_the_screen() {
+        let mut owner = screen(8, 3);
+        owner.feed(b"abcdefgh\r\n\x1b[31mred\x1b[0m\r\n\xe4\xb8\xad\xe6\x96\x87x", |_, _, _| {});
+        let mut viewer = screen(5, 2);
+        viewer.feed(&viewport(owner.term(), 5, 2), |_, _, _| {});
+        assert_eq!(lines(&viewer), ["abcde", "red"]);
+        let mut narrow = screen(3, 3);
+        narrow.feed(&viewport(owner.term(), 3, 3), |_, _, _| {});
+        assert_eq!(lines(&narrow), ["abc", "red", "中"], "a wide character never crosses the edge");
+    }
+
+    #[test]
+    fn a_larger_terminal_sees_blank_margins_and_the_cursor_in_place() {
+        let mut owner = screen(4, 2);
+        owner.feed(b"ab\r\ncd", |_, _, _| {});
+        let mut viewer = screen(6, 4);
+        viewer.feed(b"stale\r\nstale\r\nstale\r\nstale", |_, _, _| {});
+        viewer.feed(&viewport(owner.term(), 6, 4), |_, _, _| {});
+        assert_eq!(lines(&viewer), ["ab", "cd", "", ""]);
+        assert_eq!(viewer.term().grid().cursor.point, owner.term().grid().cursor.point);
+        assert!(viewer.term().mode().contains(TermMode::SHOW_CURSOR));
+    }
+
+    #[test]
+    fn a_cursor_outside_the_terminal_stays_hidden() {
+        let mut owner = screen(10, 4);
+        owner.feed(b"\r\n\r\n\r\n      x", |_, _, _| {});
+        let mut viewer = screen(4, 2);
+        viewer.feed(&viewport(owner.term(), 4, 2), |_, _, _| {});
+        assert!(!viewer.term().mode().contains(TermMode::SHOW_CURSOR));
+    }
 }

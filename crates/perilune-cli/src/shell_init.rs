@@ -56,7 +56,7 @@ fn modified_secs(path: &Path) -> Option<u64> {
 }
 
 /// Session ids for the commands that take one, which static completions cannot know.
-const FISH_SESSION_COMPLETIONS: &str = "complete -c peri -n '__fish_seen_subcommand_from attach kill rename last-output' -f -a '(peri list --ids 2>/dev/null)'\n";
+const FISH_SESSION_COMPLETIONS: &str = "complete -c peri -n '__fish_seen_subcommand_from attach view kill rename last-output' -f -a '(peri list --ids 2>/dev/null)'\n";
 
 pub fn completions(shell: clap_complete::Shell, mut cli: clap::Command) -> String {
     let mut out = Vec::new();

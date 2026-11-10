@@ -27,6 +27,7 @@ mod ssh_cmd;
 mod suggest;
 mod theme_import;
 mod trust;
+mod view;
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -53,6 +54,14 @@ enum Command {
     Attach {
         target: Option<String>,
         /// Replay the session's scrollback into this terminal.
+        #[arg(long)]
+        scrollback: bool,
+    },
+    /// Watch a session without taking it over: read-only, at its owner's size, until its
+    /// owner gives you control. The detach key leaves.
+    View {
+        target: String,
+        /// Replay the session's scrollback first.
         #[arg(long)]
         scrollback: bool,
     },
@@ -224,6 +233,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Attach { target, scrollback } => {
             attach::attach(&paths, target.as_deref(), scrollback)
         }
+        Command::View { target, scrollback } => view::view(&paths, &target, scrollback),
         Command::New {
             name,
             cwd,
