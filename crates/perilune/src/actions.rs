@@ -30,8 +30,8 @@ fn floating_rule(action: AppAction) -> Floating {
         | Unbound => Floating::Keep,
         ClosePane | CloseTab | EndSession | MovePaneToTab | MovePaneToWindow | ZoomPane
         | FocusLeft | FocusRight | FocusUp | FocusDown | ResizeLeft | ResizeRight | ResizeUp
-        | ResizeDown | PreviousPrompt | NextPrompt | CopyLastOutput | FoldBlock
-        | UnfoldAllBlocks => Floating::Close,
+        | ResizeDown | PreviousPrompt | NextPrompt | CopyLastOutput | SelectPreviousBlock
+        | SelectNextBlock | FoldBlock | UnfoldAllBlocks => Floating::Close,
         RenameTab | AddTabToNewGroup | RemoveTabFromGroup => Floating::CloseAndGo,
         _ => Floating::CloseAndGo,
     }
@@ -231,7 +231,7 @@ impl App {
                     pane.jump_to_prompt(action == PreviousPrompt);
                 }
             }
-            FoldBlock | UnfoldAllBlocks => {
+            SelectPreviousBlock | SelectNextBlock | FoldBlock | UnfoldAllBlocks => {
                 return self.block_action(window, action);
             }
             FontBigger => self.adjust_font(1.0),
@@ -378,7 +378,12 @@ mod tests {
 
     #[test]
     fn block_actions_behind_the_floating_list_only_close_it() {
-        for blocks in [AppAction::FoldBlock, AppAction::UnfoldAllBlocks] {
+        for blocks in [
+            AppAction::SelectPreviousBlock,
+            AppAction::SelectNextBlock,
+            AppAction::FoldBlock,
+            AppAction::UnfoldAllBlocks,
+        ] {
             assert_eq!(floating_rule(blocks), Floating::Close, "{blocks:?}");
         }
     }

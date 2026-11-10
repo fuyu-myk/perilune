@@ -173,6 +173,9 @@ impl App {
         if matches!(pointer.kind, PointerKind::Press(_)) {
             self.focus_pane(pane_id);
         }
+        if let Some(task) = self.block_pointer(pane_id, &pointer) {
+            return task;
+        }
         let Some(pane) = self.panes.get_mut(&pane_id) else {
             return Task::none();
         };

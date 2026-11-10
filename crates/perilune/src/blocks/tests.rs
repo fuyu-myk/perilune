@@ -3,6 +3,7 @@ use perilune_term::{Screen, TermSize};
 
 use super::*;
 use crate::folds::{Fold, Row};
+use crate::marks::BlockState;
 use crate::pane::PaneListener;
 
 const PROMPT: &str = "\x1b]133;A\x07$ \x1b]133;B\x07";
@@ -117,6 +118,7 @@ fn a_folded_block_draws_its_output_as_one_row() {
     );
     let shown = session.shown();
     let line = |absolute: i64| Line(i32::try_from(absolute - shown.history).unwrap());
+    assert_eq!(shown.block_at(1).map(|block| block.prompt), Some(0));
     assert_eq!(shown.point_at(1, 3), Point::new(line(1), Column(3)));
     assert_eq!(shown.place(line(2)), Placement::Folded(1));
     assert_eq!(shown.row_of(line(2)), None);
@@ -182,6 +184,116 @@ fn folds_come_only_from_finished_blocks_marked_folded() {
     assert_eq!(session.shown().space.folds(), [Fold { start: 1, end: 1 }]);
 }
 
+fn block(id: u64, prompt: i64) -> Block {
+    Block {
+        id,
+        prompt,
+        input: None,
+        output: Some(prompt + 1),
+        end: prompt + 2,
+        command: None,
+        state: BlockState::Finished,
+        folded: false,
+    }
+}
+
+#[test]
+fn the_block_to_select_is_the_neighbour_or_the_nearest_to_the_view() {
+    let all = [block(1, 0), block(2, 10), block(3, 20)];
+    let blocks: Vec<&Block> = all.iter().collect();
+    let id = |found: Option<&Block>| found.map(|block| block.id);
+    assert_eq!(
+        id(actions::neighbour(&blocks, Some(2), (0, 30), true)),
+        Some(1)
+    );
+    assert_eq!(
+        id(actions::neighbour(&blocks, Some(2), (0, 30), false)),
+        Some(3)
+    );
+    assert_eq!(
+        id(actions::neighbour(&blocks, Some(1), (0, 30), true)),
+        None
+    );
+    assert_eq!(
+        id(actions::neighbour(&blocks, Some(3), (0, 30), false)),
+        None
+    );
+    assert_eq!(
+        id(actions::neighbour(&blocks, None, (5, 15), true)),
+        Some(2)
+    );
+    assert_eq!(
+        id(actions::neighbour(&blocks, None, (5, 15), false)),
+        Some(2)
+    );
+    assert_eq!(id(actions::neighbour(&blocks, None, (21, 30), false)), None);
+}
+
+#[test]
+fn selecting_a_block_by_keyboard_opens_it_and_scrolls_it_into_view() {
+    let mut session = Session::new(20, 4, 100);
+    session.run("seq", &["1", "2", "3", "4", "5"]);
+    session.run("pwd", &["/x"]);
+    session.feed(PROMPT);
+    session.fold(0);
+    let Session { screen, marks } = &mut session;
+    assert!(actions::select(screen.term_mut(), marks, true));
+    assert_eq!(
+        screen.term().selection_to_string().as_deref(),
+        Some("$ pwd\n/x\n")
+    );
+    let Session { screen, marks } = &mut session;
+    assert!(actions::select(screen.term_mut(), marks, true));
+    assert!(!session.shown().blocks[0].folded, "opened");
+    assert_eq!(
+        session.top_row(),
+        "$ seq",
+        "taller than the pane: its start shows"
+    );
+    assert_eq!(
+        session.screen.term().selection_to_string().as_deref(),
+        Some("$ seq\n1\n2\n3\n4\n5\n")
+    );
+    let Session { screen, marks } = &mut session;
+    assert!(
+        !actions::select(screen.term_mut(), marks, true),
+        "nothing before it"
+    );
+    assert!(actions::select(screen.term_mut(), marks, false));
+    assert_eq!(
+        session.screen.term().selection_to_string().as_deref(),
+        Some("$ pwd\n/x\n")
+    );
+}
+
+#[test]
+fn fold_block_folds_the_selected_block_or_else_the_newest() {
+    let mut session = Session::new(20, 10, 100);
+    session.run("a", &["1"]);
+    session.run("b", &["2"]);
+    session.feed(PROMPT);
+    let folded = |session: &Session| -> Vec<bool> {
+        session
+            .shown()
+            .blocks
+            .iter()
+            .map(|block| block.folded)
+            .collect()
+    };
+    let Session { screen, marks } = &mut session;
+    actions::toggle_fold(screen.term(), marks);
+    assert_eq!(folded(&session), [false, true, false]);
+    let first = session.shown().blocks[0].clone();
+    let term = session.screen.term_mut();
+    term.selection = Some(text::selection(term, &first));
+    let Session { screen, marks } = &mut session;
+    actions::toggle_fold(screen.term(), marks);
+    assert_eq!(folded(&session), [true, true, false]);
+    let Session { screen, marks } = &mut session;
+    actions::toggle_fold(screen.term(), marks);
+    assert_eq!(folded(&session), [false, true, false], "again unfolds it");
+}
+
 #[test]
 fn a_selection_or_search_hit_reaching_into_a_fold_opens_it() {
     let mut session = Session::new(20, 10, 100);
@@ -244,26 +356,4 @@ fn the_line_being_written_is_never_folded_away() {
         "finished, with no prompt after it yet"
     );
     assert!(shown.space.folds().is_empty());
-}
-
-#[test]
-fn fold_block_folds_the_newest_finished_block_and_again_unfolds_it() {
-    let mut session = Session::new(20, 10, 100);
-    session.run("a", &["1"]);
-    session.run("b", &["2"]);
-    session.feed(PROMPT);
-    let folded = |session: &Session| -> Vec<bool> {
-        session
-            .shown()
-            .blocks
-            .iter()
-            .map(|block| block.folded)
-            .collect()
-    };
-    let Session { screen, marks } = &mut session;
-    actions::toggle_fold(screen.term(), marks);
-    assert_eq!(folded(&session), [false, true, false]);
-    let Session { screen, marks } = &mut session;
-    actions::toggle_fold(screen.term(), marks);
-    assert_eq!(folded(&session), [false, false, false]);
 }

@@ -1,6 +1,6 @@
-//! Command blocks: each prompt, the command typed at it and its output. A finished
-//! block's output can fold to one row. Every drawn row goes through [`Shown`], which
-//! knows the folds.
+//! Command blocks: each prompt, the command typed at it and its output. Clicking a
+//! block's prompt selects it, and a finished block's output can fold to one row. Every
+//! drawn row goes through [`Shown`], which knows the folds.
 
 mod actions;
 mod pointer;
@@ -14,7 +14,7 @@ use perilune_term::alacritty_terminal::term::TermMode;
 
 pub use pointer::{open_lines, open_selected};
 
-use crate::folds::{Placement, Space, View};
+use crate::folds::{Placement, Row, Space, View};
 use crate::marks::text::{cursor_point, history, total};
 use crate::marks::{Block, PromptMarks};
 
@@ -86,6 +86,20 @@ impl Shown {
             Placement::Row(row) => Some(row),
             Placement::Folded(_) | Placement::Off => None,
         }
+    }
+
+    /// The block a drawn row belongs to; a fold's row belongs to the folded block.
+    pub fn block_at(&self, row: usize) -> Option<&Block> {
+        let line = match self.view.row(row) {
+            Row::Line(line) => line,
+            Row::Fold(fold) => fold.start,
+            Row::Blank => return None,
+        };
+        self.blocks.iter().find(|block| block.contains(line))
+    }
+
+    pub fn block(&self, id: u64) -> Option<&Block> {
+        self.blocks.iter().find(|block| block.id == id)
     }
 }
 

@@ -215,6 +215,20 @@ impl Space {
         let target = (self.unit_of(line) + self.rows - 1).min(count - 1);
         self.last_line_of(target)
     }
+
+    /// The bottom line that brings lines `first..=last` into view with the least
+    /// movement; a range taller than the pane shows its start.
+    pub fn showing(&self, bottom: i64, first: i64, last: i64) -> i64 {
+        let (top, end) = self.window(bottom);
+        let (from, to) = (self.unit_of(first), self.unit_of(last));
+        if from >= top && to <= end {
+            return bottom;
+        }
+        if from < top || to - from + 1 > self.rows {
+            return self.with_top(first);
+        }
+        self.last_line_of(to)
+    }
 }
 
 #[cfg(test)]
@@ -328,6 +342,23 @@ mod tests {
             lines(&space.view(space.with_top(28))),
             ["26", "27", "28", "29"]
         );
+    }
+
+    #[test]
+    fn showing_a_range_moves_as_little_as_it_can() {
+        let space = Space::new([], 50, 5);
+        assert_eq!(space.showing(49, 46, 48), 49, "already in view");
+        assert_eq!(
+            space.showing(49, 30, 32),
+            34,
+            "above: its start goes to the top"
+        );
+        assert_eq!(
+            space.showing(20, 22, 24),
+            24,
+            "below: its end goes to the bottom"
+        );
+        assert_eq!(space.showing(49, 10, 30), 14, "too tall: its start shows");
     }
 
     #[test]

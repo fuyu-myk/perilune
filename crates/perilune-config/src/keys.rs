@@ -286,6 +286,8 @@ actions!(
         ClearScrollback = "clear-scrollback",
         PreviousPrompt = "previous-prompt",
         NextPrompt = "next-prompt",
+        SelectPreviousBlock = "select-previous-block",
+        SelectNextBlock = "select-next-block",
         FoldBlock = "fold-block",
         UnfoldAllBlocks = "unfold-all-blocks",
         FontBigger = "font-bigger",
@@ -408,6 +410,8 @@ pub fn default_app_bindings() -> BTreeMap<Chord, AppAction> {
         ("cmd-k", ClearScrollback),
         ("cmd-up", PreviousPrompt),
         ("cmd-down", NextPrompt),
+        ("cmd-shift-up", SelectPreviousBlock),
+        ("cmd-shift-down", SelectNextBlock),
         ("cmd-=", FontBigger),
         ("cmd-plus", FontBigger),
         ("cmd-minus", FontSmaller),
@@ -504,8 +508,31 @@ mod tests {
     }
 
     #[test]
-    fn blocks_are_folded_from_the_palette() {
+    fn blocks_are_selected_with_cmd_shift_arrows_and_folded_from_the_palette() {
         let defaults = default_app_bindings();
+        for (chord, action, id) in [
+            (
+                "cmd-shift-up",
+                AppAction::SelectPreviousBlock,
+                "select-previous-block",
+            ),
+            (
+                "cmd-shift-down",
+                AppAction::SelectNextBlock,
+                "select-next-block",
+            ),
+        ] {
+            assert_eq!(defaults[&chord.parse().unwrap()], action);
+            assert_eq!(action.id(), id);
+        }
+        assert_eq!(
+            defaults[&"cmd-up".parse().unwrap()],
+            AppAction::PreviousPrompt
+        );
+        assert_eq!(
+            defaults[&"cmd-down".parse().unwrap()],
+            AppAction::NextPrompt
+        );
         for (action, id) in [
             (AppAction::FoldBlock, "fold-block"),
             (AppAction::UnfoldAllBlocks, "unfold-all-blocks"),
