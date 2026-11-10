@@ -12,6 +12,9 @@ pub struct Tab {
     panel_zoom: Option<pane_grid::Pane>,
     /// Input typed in any pane goes to every pane of the tab. Never saved.
     pub broadcast: bool,
+    /// Shown instead of the focused pane's title, when given.
+    pub name: Option<String>,
+    pub group: Option<crate::groups::GroupId>,
 }
 
 /// The side of a pane something is dropped against.
@@ -31,6 +34,8 @@ impl Tab {
             focus,
             panel_zoom: None,
             broadcast: false,
+            name: None,
+            group: None,
         }
     }
 
@@ -42,6 +47,8 @@ impl Tab {
             focus,
             panel_zoom: None,
             broadcast: false,
+            name: None,
+            group: None,
         })
     }
 
@@ -177,6 +184,8 @@ pub struct WindowState {
     pub floating: Option<PaneId>,
     /// Sidebars put away while a full-screen program shows.
     pub tui: crate::tui::Tui,
+    /// The window's tab groups, each holding tabs that sit side by side.
+    pub groups: Vec<crate::groups::Group>,
 }
 
 /// The usual macOS title bar height, until the window reports its own.
@@ -196,6 +205,7 @@ impl WindowState {
             files: None,
             floating: None,
             tui: crate::tui::Tui::default(),
+            groups: Vec::new(),
         }
     }
 
@@ -250,9 +260,10 @@ impl WindowState {
         self.insert_tab(Tab::new(pane));
     }
 
-    /// Puts `tab` after the active tab and selects it; returns where it went.
+    /// Puts `tab` after the active tab, or after its group, and selects it; returns
+    /// where it went.
     pub fn insert_tab(&mut self, tab: Tab) -> usize {
-        let at = (self.active + 1).min(self.tabs.len());
+        let at = self.new_tab_place();
         self.tabs.insert(at, tab);
         self.active = at;
         at
@@ -266,6 +277,8 @@ impl WindowState {
             } else if index < self.active {
                 self.active -= 1;
             }
+            self.prune_groups();
+            self.settle_active();
             tab
         })
     }
@@ -302,20 +315,34 @@ impl WindowState {
         }
     }
 
+    /// Brings a tab to the front, unfolding its group.
     pub fn select(&mut self, index: usize) {
         if index < self.tabs.len() {
             self.active = index;
+            self.reveal_active();
         }
     }
 
+    /// The next or previous tab in sight, past tabs folded away in their group.
     pub fn cycle(&mut self, forward: bool) {
         let count = self.tabs.len();
-        if count > 1 {
-            self.active = if forward {
-                (self.active + 1) % count
+        if count < 2 {
+            return;
+        }
+        let step = |index: usize| {
+            if forward {
+                (index + 1) % count
             } else {
-                (self.active + count - 1) % count
-            };
+                (index + count - 1) % count
+            }
+        };
+        let mut next = step(self.active);
+        while next != self.active {
+            if self.shown(next) {
+                self.active = next;
+                return;
+            }
+            next = step(next);
         }
     }
 }

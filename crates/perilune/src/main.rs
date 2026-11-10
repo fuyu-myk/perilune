@@ -16,6 +16,7 @@ mod events;
 mod files;
 mod glass;
 mod grid;
+mod groups;
 mod hints;
 mod hotkey;
 mod identity;
