@@ -23,6 +23,8 @@ const LINK_PREVIEW_CHARS: usize = 160;
 /// The 256-colour orange that marks the panes of a broadcasting tab, the one the agents
 /// sidebar shows waiting agents in.
 const BROADCAST_COLOR: usize = 208;
+/// The theme's ANSI blue, the accent splits light up in, which marks a pane in copy mode.
+const COPY_COLOR: usize = 4;
 
 pub fn iced_theme(theme: &Theme) -> IcedTheme {
     let p = &theme.palette;
@@ -269,28 +271,42 @@ fn pane_body<'a>(
         (Some(message), _) => Some(pane_banner(app, message)),
         (None, link) => link,
     };
-    let badge = broadcast.then(|| broadcast_badge(app));
+    let badges = badges(app, pane.in_copy_mode(), broadcast);
     // Always a stack with the terminal first, so a banner or badge coming and going keeps
     // the terminal's own state.
-    Stack::with_children([Some(view.into()), over, badge].into_iter().flatten()).into()
+    Stack::with_children([Some(view.into()), over, badges].into_iter().flatten()).into()
 }
 
-/// "Broadcasting" in the top right corner of each pane of a broadcasting tab.
-fn broadcast_badge<'a>(app: &App) -> Element<'a, Message> {
-    let fill = to_iced(app.palette.indexed[BROADCAST_COLOR]);
+/// The top right corner of a pane: "COPY" while it is in copy mode, then "Broadcasting"
+/// while its tab broadcasts, side by side.
+fn badges<'a>(app: &App, copying: bool, broadcast: bool) -> Option<Element<'a, Message>> {
+    let shown: Vec<Element<'a, Message>> = [
+        copying.then(|| badge(app, "COPY", COPY_COLOR)),
+        broadcast.then(|| badge(app, "Broadcasting", BROADCAST_COLOR)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    (!shown.is_empty()).then(|| {
+        container(Row::with_children(shown).spacing(6))
+            .padding(6)
+            .width(Fill)
+            .align_right(Fill)
+            .into()
+    })
+}
+
+fn badge<'a>(app: &App, label: &'a str, color: usize) -> Element<'a, Message> {
+    let fill = to_iced(app.palette.indexed[color]);
     let ink = to_iced(app.palette.background);
-    let badge = container(text("Broadcasting").size(11))
+    container(text(label).size(11))
         .padding([2, 8])
         .style(move |_| container::Style {
             background: Some(Background::Color(fill)),
             text_color: Some(ink),
             border: Border::default().rounded(6),
             ..container::Style::default()
-        });
-    container(badge)
-        .padding(6)
-        .width(Fill)
-        .align_right(Fill)
+        })
         .into()
 }
 

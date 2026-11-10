@@ -2,7 +2,8 @@
 
 use perilune_term::alacritty_terminal::Term;
 use perilune_term::alacritty_terminal::event::EventListener;
-use perilune_term::alacritty_terminal::grid::Scroll;
+use perilune_term::alacritty_terminal::grid::{Dimensions, Scroll};
+use perilune_term::alacritty_terminal::index::Point;
 use perilune_term::alacritty_terminal::term::TermMode;
 
 /// Whether the terminal is in copy mode, which is alacritty's vi mode.
@@ -28,10 +29,23 @@ pub fn leave<T: EventListener>(term: &mut Term<T>) {
     term.scroll_display(Scroll::Bottom);
 }
 
+/// Output can take away the line the cursor is on, as a program switching to the
+/// alternate screen takes the history; the cursor moves to the nearest line left.
+pub fn clamp<T>(term: &mut Term<T>) {
+    if !is_on(term) {
+        return;
+    }
+    let point = term.vi_mode_cursor.point;
+    let line = point
+        .line
+        .clamp(term.topmost_line(), term.bottommost_line());
+    let column = point.column.min(term.last_column());
+    term.vi_mode_cursor.point = Point::new(line, column);
+}
+
 #[cfg(test)]
 mod tests {
-    use perilune_term::alacritty_terminal::grid::Dimensions;
-    use perilune_term::alacritty_terminal::index::{Column, Line, Point, Side};
+    use perilune_term::alacritty_terminal::index::{Column, Line, Side};
     use perilune_term::alacritty_terminal::selection::{Selection, SelectionType};
     use perilune_term::alacritty_terminal::term::Config;
     use perilune_term::alacritty_terminal::vi_mode::ViMotion;
@@ -89,5 +103,22 @@ mod tests {
         assert!(term.selection.is_none());
         assert_eq!(term.renderable_content().cursor.point, shell);
         assert!(term.history_size() > 0);
+    }
+
+    #[test]
+    fn a_cursor_whose_line_output_took_away_moves_to_the_nearest_left() {
+        let mut screen = scrollback();
+        enter(screen.term_mut());
+        screen.term_mut().vi_goto_point(at(-10, 7));
+        screen.feed(b"\x1b[?1049h", |_, _, _| {});
+        clamp(screen.term_mut());
+        let term = screen.term();
+        assert_eq!(
+            term.history_size(),
+            0,
+            "the alternate screen has no history"
+        );
+        assert_eq!(term.vi_mode_cursor.point, at(0, 7));
+        assert_eq!(term.renderable_content().cursor.point, at(0, 7));
     }
 }

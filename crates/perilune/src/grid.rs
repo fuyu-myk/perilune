@@ -18,6 +18,7 @@ use perilune_term::alacritty_terminal::vte::ansi::{
 use perilune_term::placeholder::{self, Slot};
 
 use crate::colors::{RenderPalette, dim};
+use crate::copy_mode;
 
 pub struct FrameOptions<'a> {
     pub palette: &'a RenderPalette,
@@ -254,14 +255,16 @@ fn style_of(
     }
 }
 
-/// The cursor's cell on screen while the program shows it, blinking or not.
+/// The cursor's cell on screen while the program shows it, blinking or not. In copy
+/// mode alacritty reports copy mode's own cursor, which always shows while on screen.
 fn cursor_cell<L>(
     term: &Term<L>,
     cursor: &perilune_term::alacritty_terminal::term::RenderableCursor,
     offset: i32,
 ) -> Option<(u16, u16)> {
     let row = cursor.point.line.0 + offset;
-    if row < 0 || row >= term.screen_lines() as i32 || cursor.shape == TermCursorShape::Hidden {
+    let hidden = cursor.shape == TermCursorShape::Hidden && !copy_mode::is_on(term);
+    if row < 0 || row >= term.screen_lines() as i32 || hidden {
         return None;
     }
     Some((row as u16, cursor.point.column.0 as u16))
@@ -275,11 +278,14 @@ fn cursor_frame<L>(
     overrides: &perilune_term::alacritty_terminal::term::color::Colors,
 ) -> Option<CursorFrame> {
     let (row, column) = cursor_cell(term, cursor, offset)?;
-    if options.focused && !options.cursor_visible {
+    let copying = copy_mode::is_on(term);
+    if options.focused && !options.cursor_visible && !copying {
         return None;
     }
     let shape = if !options.focused {
         CursorShape::HollowBlock
+    } else if copying {
+        CursorShape::Block
     } else {
         match cursor.shape {
             TermCursorShape::Beam => CursorShape::Beam,
@@ -362,6 +368,68 @@ mod tests {
         let off = frame_blinking(b"a->", false);
         assert!(off.cursor.is_none());
         assert_eq!(off.cursor_cell, Some((0, 3)), "ligatures stay split");
+    }
+
+    fn copy_frame(screen: &Screen<PaneListener>, focused: bool) -> GridFrame {
+        let palette = RenderPalette::from_theme(&Theme::default_dark());
+        let options = FrameOptions {
+            palette: &palette,
+            focused,
+            cursor_visible: false,
+            padding: 0.0,
+            opacity: 1.0,
+            search_matches: &[],
+            hint_labels: &[],
+        };
+        build_frame(screen.term(), screen.images(), &options)
+    }
+
+    #[test]
+    fn copy_mode_draws_a_steady_block_at_its_own_cursor() {
+        use perilune_term::alacritty_terminal::vi_mode::ViMotion;
+        let mut screen = Screen::new(
+            TermSize::new(10, 3),
+            Config::default(),
+            PaneListener::default(),
+        );
+        screen.feed(b"\x1b[6 qhi", |_, _, _| {});
+        crate::copy_mode::apply::enter(screen.term_mut());
+        screen.term_mut().vi_motion(ViMotion::Left);
+        let frame = copy_frame(&screen, true);
+        let cursor = frame.cursor.expect("drawn through a blink");
+        assert_eq!((cursor.row, cursor.column), (0, 1));
+        assert_eq!(cursor.shape, CursorShape::Block, "not the shell's beam");
+        assert_eq!(frame.cursor_cell, Some((0, 1)));
+        let unfocused = copy_frame(&screen, false).cursor.unwrap();
+        assert_eq!(unfocused.shape, CursorShape::HollowBlock);
+    }
+
+    #[test]
+    fn the_copy_cursor_moves_through_history_and_hides_off_screen() {
+        use perilune_term::alacritty_terminal::grid::Scroll;
+        use perilune_term::alacritty_terminal::index::{Column, Line};
+        let mut screen = Screen::new(
+            TermSize::new(10, 3),
+            Config::default(),
+            PaneListener::default(),
+        );
+        screen.feed(b"1\r\n2\r\n3\r\n4\r\n5\r\n6\r\n7", |_, _, _| {});
+        crate::copy_mode::apply::enter(screen.term_mut());
+        let term = screen.term_mut();
+        term.vi_goto_point(Point::new(Line(-3), Column(0)));
+        assert_eq!(term.grid().display_offset(), 3);
+        let cursor = copy_frame(&screen, true).cursor.unwrap();
+        assert_eq!(
+            (cursor.row, cursor.column),
+            (0, 0),
+            "line -3 is the top row"
+        );
+        let term = screen.term_mut();
+        term.scroll_display(Scroll::Bottom);
+        term.vi_mode_cursor.point = Point::new(Line(-2), Column(0));
+        let frame = copy_frame(&screen, true);
+        assert!(frame.cursor.is_none());
+        assert_eq!(frame.cursor_cell, None);
     }
 
     #[test]

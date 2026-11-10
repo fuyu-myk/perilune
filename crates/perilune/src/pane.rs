@@ -430,6 +430,7 @@ impl Reader {
             _ => {}
         });
         drop(marks);
+        crate::copy_mode::apply::clamp(screen.term_mut());
         let alternate = screen.term().mode().contains(TermMode::ALT_SCREEN);
         if self.tui.swap(alternate, Ordering::AcqRel) != alternate {
             events::send(AppEvent::Tui(self.id));
