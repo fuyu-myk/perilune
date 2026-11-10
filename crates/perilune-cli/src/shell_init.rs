@@ -36,7 +36,12 @@ pub fn run(
             zsh_init(&config),
             crate::hook_cmd::quoted(&hooks, false)
         ),
-        other => bail!("{other:?} is not supported; use fish or zsh"),
+        "bash" => println!(
+            "{}__perilune_hooks={}",
+            bash_init(&config),
+            crate::hook_cmd::quoted(&hooks, false)
+        ),
+        other => bail!("{other:?} is not supported; use fish, zsh or bash"),
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -60,8 +65,17 @@ pub fn completions(shell: clap_complete::Shell, mut cli: clap::Command) -> Strin
 }
 
 pub fn zsh_init(config: &Config) -> String {
+    posix_init(config, "typeset -g ")
+}
+
+/// The plugin evaluates these at the top level, where plain assignments are global.
+pub fn bash_init(config: &Config) -> String {
+    posix_init(config, "")
+}
+
+fn posix_init(config: &Config, declare: &str) -> String {
     format!(
-        "typeset -g __perilune_transient={}\ntypeset -g __perilune_safety={}\ntypeset -g __perilune_history={}\ntypeset -g __perilune_fetch={}\n",
+        "{declare}__perilune_transient={}\n{declare}__perilune_safety={}\n{declare}__perilune_history={}\n{declare}__perilune_fetch={}\n",
         flag(config.prompt.transient),
         flag(config.safety.enabled),
         flag(config.history.enabled),
@@ -184,6 +198,16 @@ mod tests {
         config.fetch.on_new_session = true;
         assert!(fish_init(&config, None).contains("set -g __perilune_fetch 1\n"));
         assert!(zsh_init(&config).contains("typeset -g __perilune_fetch=1\n"));
+    }
+
+    #[test]
+    fn bash_settings_are_plain_assignments() {
+        let mut config = Config::default();
+        config.safety.enabled = false;
+        let init = bash_init(&config);
+        assert!(init.contains("__perilune_safety=0\n"), "{init}");
+        assert!(init.contains("__perilune_transient=1\n"), "{init}");
+        assert!(!init.contains("typeset"), "{init}");
     }
 
     #[test]

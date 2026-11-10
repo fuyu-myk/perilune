@@ -19,7 +19,7 @@ use crate::workspace::WindowState;
 /// it to change into the folder the app asked for, leaving the typed line alone.
 const CD_KEY: &[u8] = b"\x1b[24;8~";
 /// Shells whose Perilune plugin binds `CD_KEY`.
-const PLUGIN_SHELLS: &[&str] = &["fish", "zsh"];
+const PLUGIN_SHELLS: &[&str] = &["fish", "zsh", "bash"];
 /// How long the shell has to take a cd request before it is withdrawn.
 const CD_PATIENCE: Duration = Duration::from_secs(2);
 
@@ -189,7 +189,9 @@ impl App {
             i32::try_from(shell_pid).map_err(|_| "The shell's process id is out of range.")?;
         let shell = perilune_pty::process_name(group).unwrap_or_default();
         if !PLUGIN_SHELLS.contains(&shell.trim_start_matches('-')) {
-            return Err("cd from the sidebar needs fish or zsh with Perilune's plugin.".into());
+            return Err(
+                "cd from the sidebar needs fish, zsh or bash with Perilune's plugin.".into(),
+            );
         }
         let asked = dir
             .to_str()

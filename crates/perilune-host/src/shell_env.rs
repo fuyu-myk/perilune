@@ -29,6 +29,8 @@ const STRIPPED: &[&str] = &[
     "PERILUNE_XDG_DATA_DIRS",
     "PERILUNE_ZDOTDIR",
     "PERILUNE_ZSH_PLUGIN",
+    "PERILUNE_BASH_PLUGIN",
+    "PERILUNE_BASH_LOGIN",
 ];
 
 pub fn shell_command(config: &HostConfig) -> Result<ShellCommand> {
@@ -60,6 +62,8 @@ pub fn shell_command(config: &HostConfig) -> Result<ShellCommand> {
         command = with_fish_integration(command, &config.paths)?;
     } else if is_shell(program, "zsh") {
         command = with_zsh_integration(command, &config.paths)?;
+    } else if is_shell(program, "bash") {
+        command = with_bash_integration(command, &config.paths)?;
     }
     Ok(command)
 }
@@ -137,6 +141,47 @@ fn with_zsh_integration(command: ShellCommand, paths: &Paths) -> Result<ShellCom
         .env("ZDOTDIR", zsh_dir))
 }
 
+/// Starts bash with Perilune's `bashrc`, which reads your own startup files and then loads
+/// the plugin. A login shell would ignore `--rcfile`, so a login session starts as an
+/// ordinary interactive shell that reads the login files itself. bash given anything more
+/// than `-i` or `-l`, such as a script, runs as it is.
+fn with_bash_integration(mut command: ShellCommand, paths: &Paths) -> Result<ShellCommand> {
+    let Some(login) = bash_login(&command.args) else {
+        return Ok(command);
+    };
+    let root = paths.shell_integration_dir();
+    install(
+        &root,
+        &format!("{}/bashrc", integration::BASH_DIR),
+        integration::BASH_RC,
+    )?;
+    install(
+        &root,
+        &format!("{}/perilune.bash", integration::BASH_DIR),
+        integration::BASH_PLUGIN,
+    )?;
+    let bash_dir = root.join(integration::BASH_DIR);
+    let login = login || command.login;
+    command.login = false;
+    command.args = vec!["--rcfile".into(), bash_dir.join("bashrc").into_os_string()];
+    command = command.env("PERILUNE_BASH_PLUGIN", bash_dir.join("perilune.bash"));
+    if login {
+        command = command.env("PERILUNE_BASH_LOGIN", "1");
+    }
+    Ok(command)
+}
+
+/// Whether bash's arguments ask for a login shell, or `None` when they ask for more than
+/// an interactive or login shell.
+fn bash_login(args: &[OsString]) -> Option<bool> {
+    args.iter()
+        .try_fold(false, |login, arg| match arg.to_str()? {
+            "-l" | "--login" => Some(true),
+            "-i" => Some(login),
+            _ => None,
+        })
+}
+
 fn install(root: &Path, relative: &str, contents: &str) -> Result<()> {
     ensure_private_dir(root)?;
     let target = root.join(relative);
@@ -185,6 +230,18 @@ mod tests {
         assert!(!is_shell(OsStr::new("/bin/zsh"), "fish"));
         assert!(is_shell(OsStr::new("/bin/zsh"), "zsh"));
         assert!(!is_shell(OsStr::new("/tmp/fishy"), "fish"));
+    }
+
+    #[test]
+    fn bash_takes_the_plugin_only_when_it_will_be_interactive() {
+        let args = |list: &[&str]| list.iter().map(OsString::from).collect::<Vec<_>>();
+        assert_eq!(bash_login(&args(&[])), Some(false));
+        assert_eq!(bash_login(&args(&["-i"])), Some(false));
+        assert_eq!(bash_login(&args(&["-l"])), Some(true));
+        assert_eq!(bash_login(&args(&["--login", "-i"])), Some(true));
+        assert_eq!(bash_login(&args(&["-c", "echo hi"])), None);
+        assert_eq!(bash_login(&args(&["script.sh"])), None);
+        assert_eq!(bash_login(&args(&["--norc"])), None);
     }
 
     #[test]

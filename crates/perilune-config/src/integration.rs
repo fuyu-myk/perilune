@@ -10,3 +10,9 @@ pub const ZSH_PLUGIN: &str = include_str!("../../../integration/zsh/perilune.zsh
 
 /// zsh reads `.zshenv` from `ZDOTDIR`, which points here while the plugin loads.
 pub const ZSH_DIR: &str = "zsh";
+
+pub const BASH_RC: &str = include_str!("../../../integration/bash/bashrc");
+pub const BASH_PLUGIN: &str = include_str!("../../../integration/bash/perilune.bash");
+
+/// bash starts with `--rcfile` pointing at this folder's `bashrc`.
+pub const BASH_DIR: &str = "bash";

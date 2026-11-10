@@ -21,6 +21,8 @@ use rustix::termios::{
 const RUN: u8 = 0;
 const CANCEL: u8 = 1;
 const TRASH: u8 = 3;
+/// What `--dry-run` reports for a line that would be previewed.
+const WOULD_PREVIEW: u8 = 1;
 
 #[derive(Debug, Args)]
 pub struct CheckArgs {
@@ -41,6 +43,9 @@ pub struct CheckArgs {
     /// uses POSIX quoting (zsh and similar) rather than fish's.
     #[arg(long)]
     unexpanded: bool,
+    /// Show nothing: exit 0 when the line would run as it is, 1 when it would be previewed.
+    #[arg(long)]
+    dry_run: bool,
     /// Every segment's expanded words, concatenated.
     #[arg(last = true)]
     words: Vec<String>,
@@ -163,6 +168,9 @@ pub fn run(paths: &Paths, args: CheckArgs) -> Result<ExitCode> {
     };
     if analysis.findings.is_empty() && !mismatch || level == RuleLevel::Off {
         return Ok(ExitCode::from(RUN));
+    }
+    if args.dry_run {
+        return Ok(ExitCode::from(WOULD_PREVIEW));
     }
 
     let mut tty = OpenOptions::new()

@@ -182,7 +182,7 @@ impl App {
             FilesMessage::CdUntaken(true) => {
                 self.notice = Some(
                     "The shell did not take the cd. Shells started before Perilune was \
-                     updated cannot; a new tab can."
+                     updated cannot, but a new tab can; bash older than 4.4 never can."
                         .into(),
                 );
             }

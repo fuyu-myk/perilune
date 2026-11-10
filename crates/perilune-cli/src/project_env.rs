@@ -15,6 +15,7 @@ use perilune_trust::{LocalConfig, TrustStore, validate_env_name};
 pub enum Shell {
     Fish,
     Zsh,
+    Bash,
 }
 
 pub fn run(paths: &Paths, shell: Shell, applied: &[String]) -> Result<ExitCode> {
@@ -53,6 +54,7 @@ fn script(shell: Shell, wanted: &BTreeMap<String, String>, applied: &[String]) -
     out.push_str(&match shell {
         Shell::Fish => format!("set -g __perilune_env_keys {}\n", keys.join(" ")),
         Shell::Zsh => format!("typeset -ga __perilune_env_keys=({})\n", keys.join(" ")),
+        Shell::Bash => format!("__perilune_env_keys=({})\n", keys.join(" ")),
     });
     out
 }
@@ -62,6 +64,9 @@ fn save(shell: Shell, key: &str) -> String {
         Shell::Fish => format!("set -q {key}; and set -g __perilune_saved_{key} ${key}\n"),
         Shell::Zsh => {
             format!("(( ${{+{key}}} )) && typeset -g __perilune_saved_{key}=\"${key}\"\n")
+        }
+        Shell::Bash => {
+            format!("[[ -n \"${{{key}+set}}\" ]] && __perilune_saved_{key}=\"${key}\"\n")
         }
     }
 }
@@ -74,13 +79,16 @@ fn restore(shell: Shell, key: &str) -> String {
         Shell::Zsh => format!(
             "if (( ${{+__perilune_saved_{key}}} )); then export {key}=\"$__perilune_saved_{key}\"; unset __perilune_saved_{key}; else unset {key}; fi\n"
         ),
+        Shell::Bash => format!(
+            "if [[ -n \"${{__perilune_saved_{key}+set}}\" ]]; then export {key}=\"$__perilune_saved_{key}\"; unset __perilune_saved_{key}; else unset {key}; fi\n"
+        ),
     }
 }
 
 fn assign(shell: Shell, key: &str, value: &str) -> String {
     match shell {
         Shell::Fish => format!("set -gx {key} {}\n", fish_quote(value)),
-        Shell::Zsh => format!("export {key}={}\n", posix_quote(value)),
+        Shell::Zsh | Shell::Bash => format!("export {key}={}\n", posix_quote(value)),
     }
 }
 
@@ -125,6 +133,21 @@ mod tests {
         assert!(out.contains("export NODE_ENV=\"$__perilune_saved_NODE_ENV\""));
         assert!(!out.contains("bad;name"));
         assert!(out.ends_with("typeset -ga __perilune_env_keys=()\n"));
+    }
+
+    #[test]
+    fn bash_saves_sets_and_restores_with_its_own_syntax() {
+        let entering = script(Shell::Bash, &env(&[("NODE_ENV", "it's")]), &[]);
+        assert!(
+            entering.contains(
+                "[[ -n \"${NODE_ENV+set}\" ]] && __perilune_saved_NODE_ENV=\"$NODE_ENV\"\n"
+            )
+        );
+        assert!(entering.contains("export NODE_ENV='it'\\''s'\n"));
+        assert!(entering.ends_with("__perilune_env_keys=(NODE_ENV)\n"));
+        let leaving = script(Shell::Bash, &BTreeMap::new(), &["NODE_ENV".to_owned()]);
+        assert!(leaving.contains("if [[ -n \"${__perilune_saved_NODE_ENV+set}\" ]]; then export NODE_ENV=\"$__perilune_saved_NODE_ENV\"; unset __perilune_saved_NODE_ENV; else unset NODE_ENV; fi\n"));
+        assert!(leaving.ends_with("__perilune_env_keys=()\n"));
     }
 
     #[test]
