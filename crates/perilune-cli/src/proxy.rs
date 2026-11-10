@@ -19,8 +19,8 @@ use perilune_client::{
 use perilune_config::Paths;
 use perilune_proto::{
     ClientMessage, MarkKey, PROTOCOL_VERSION, PROXY_EXIT_NO_OWNERS, PROXY_MAGIC, PROXY_VERSION,
-    ProxyHello, ProxyReply, ProxyRequest, RemoteSpawn, SessionId, SessionName, decode, read_frame,
-    read_payload, write_frame,
+    ProxyHello, ProxyReply, ProxyRequest, RemoteSpawn, SessionId, SessionName, decode_client,
+    read_frame, read_payload, write_frame,
 };
 
 /// Longest directory or command the app may ask a new session for.
@@ -97,13 +97,19 @@ struct Unseen {
 }
 
 impl Unseen {
-    /// Ends the session unless this app attached it, or another client has since.
+    /// Ends the session unless this app attached it, or another client has since, to own
+    /// it or to watch.
     fn end_unless_attached(&self) {
         if self.attached.load(Ordering::Acquire) || self.ended.swap(true, Ordering::AcqRel) {
             return;
         }
         let in_use = Connection::open(&self.paths, self.id)
-            .map(|connection| connection.info().attached)
+            .map(|mut connection| {
+                connection.info().attached
+                    || connection
+                        .viewers()
+                        .is_ok_and(|viewers| viewers.count() > 0)
+            })
             .unwrap_or(false);
         if !in_use {
             end_session(&self.paths, self.id);
@@ -328,7 +334,8 @@ fn forward_until_attach(
         let Some(payload) = read_payload(input)? else {
             return Ok(false);
         };
-        let message = decode(&payload);
+        // Read as the host reads it, so an attach from an app before roles still counts.
+        let message = decode_client(&payload);
         let owner = matches!(message, Ok(ClientMessage::AttachAs { .. }));
         let attaching = owner || matches!(message, Ok(ClientMessage::Attach(_)));
         if attaching && let Some(attached) = attached {
@@ -388,6 +395,7 @@ mod tests {
             size: WinSize::cells(80, 24),
             env: Vec::new(),
             replay_scrollback: false,
+            role: Some(perilune_proto::AttachRole::Owner),
         });
         let mut wire = Vec::new();
         for message in [ClientMessage::hello(), ClientMessage::QueryInfo, attach] {
@@ -415,12 +423,34 @@ mod tests {
     }
 
     #[test]
+    fn an_attach_from_an_app_before_roles_still_counts() {
+        // The attach as apps from before roles wrote it, after its tag: its size,
+        // environment and scrollback flag, and no role.
+        let old = (
+            WinSize::cells(80, 24),
+            Vec::<(String, String)>::new(),
+            false,
+        );
+        let mut payload = vec![1u8];
+        payload.extend(&encode(&old).unwrap()[4..]);
+        let mut wire = u32::try_from(payload.len()).unwrap().to_be_bytes().to_vec();
+        wire.extend(&payload);
+        let (attached, owner) = (AtomicBool::new(false), AtomicBool::new(false));
+        let mut passed = Vec::new();
+        let mut input = wire.as_slice();
+        assert!(forward_until_attach(&mut input, &mut passed, Some(&attached), &owner).unwrap());
+        assert!(attached.load(Ordering::Acquire));
+        assert_eq!(passed, wire);
+    }
+
+    #[test]
     fn an_owner_s_attach_is_passed_on_and_a_host_that_hangs_up_on_it_is_told() {
         let attach = ClientMessage::AttachAs {
             request: AttachRequest {
                 size: WinSize::cells(80, 24),
                 env: Vec::new(),
                 replay_scrollback: false,
+                role: Some(perilune_proto::AttachRole::Owner),
             },
             owner: perilune_proto::OwnerToken::random().unwrap(),
             take: false,

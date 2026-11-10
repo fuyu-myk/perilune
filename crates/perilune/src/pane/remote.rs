@@ -99,6 +99,7 @@ impl Reader {
             size: self.current_size(),
             env: hello.env,
             replay_scrollback,
+            role: Some(perilune_proto::AttachRole::Owner),
         };
         let (sender, receiver) = way.attach(connection, request)?;
         Ok(Attached {

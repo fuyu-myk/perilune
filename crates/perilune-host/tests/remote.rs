@@ -120,6 +120,7 @@ impl Remote {
                 size: size(),
                 env: hello.env,
                 replay_scrollback: false,
+                role: Some(perilune_proto::AttachRole::Owner),
             })
             .unwrap();
         (
@@ -141,6 +142,7 @@ impl Remote {
             size: size(),
             env: hello.env,
             replay_scrollback: false,
+            role: Some(perilune_proto::AttachRole::Owner),
         };
         let (sender, receiver) = connection.attach_as(request, owner, take)?;
         Ok(VirtualTerminal::over(&self.paths(), id, sender, receiver))
@@ -287,6 +289,7 @@ fn coming_back_over_ssh_never_takes_the_session_from_whoever_took_it_up() {
             size: size(),
             env: Vec::new(),
             replay_scrollback: false,
+            role: Some(perilune_proto::AttachRole::Owner),
         })
         .unwrap();
     assert!(matches!(
@@ -544,6 +547,7 @@ fn a_new_pane_opens_a_named_session_left_detached_but_never_one_in_use() {
         size: size(),
         env: Vec::new(),
         replay_scrollback: false,
+        role: Some(perilune_proto::AttachRole::Owner),
     };
     // A pane opens it, then its tab closes, leaving its token the last.
     let (connection, _) = remote.connect("devbox", open()).unwrap();
@@ -618,6 +622,7 @@ fn the_last_output_is_asked_for_over_the_link() {
             size: size(),
             env: hello.env,
             replay_scrollback: false,
+            role: Some(perilune_proto::AttachRole::Owner),
         })
         .unwrap();
     let (tx, answers) = std::sync::mpsc::channel();
@@ -692,6 +697,7 @@ fn a_stalled_proxy_is_declared_dead() {
             size: size(),
             env: hello.env,
             replay_scrollback: false,
+            role: Some(perilune_proto::AttachRole::Owner),
         })
         .unwrap();
     let timings = perilune_client::Timings {

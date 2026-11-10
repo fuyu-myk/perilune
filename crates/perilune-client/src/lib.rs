@@ -19,8 +19,9 @@ use std::time::Duration;
 
 use perilune_config::{PathError, Paths};
 use perilune_proto::{
-    AttachRequest, ClientMessage, FrameError, HostMessage, MarkKey, OwnerToken, PROTOCOL_VERSION,
-    REFRESHABLE_ENV, SessionId, SessionInfo, SessionName, WinSize, encode, read_frame, write_frame,
+    AttachRequest, AttachRole, ClientMessage, FrameError, HostMessage, MarkKey, OwnerToken,
+    PROTOCOL_VERSION, REFRESHABLE_ENV, SessionId, SessionInfo, SessionName, Viewers, WinSize,
+    encode, read_frame, write_frame,
 };
 
 pub use agents::{
@@ -56,6 +57,8 @@ pub enum ClientError {
     Spawn(String),
     #[error("the session host declined: {0}")]
     Refused(String),
+    #[error("this session's host is older than watching; restart the session to watch it")]
+    CannotWatch,
     #[error(transparent)]
     Remote(#[from] RemoteError),
     #[error(transparent)]
@@ -219,7 +222,38 @@ impl Connection {
         Ok(())
     }
 
-    /// Takes over the session, returning the halves used to drive it.
+    /// Who watches the session. Hosts older than viewers end the connection on the
+    /// question, which reads as `CannotWatch`.
+    pub fn viewers(&mut self) -> Result<Viewers> {
+        match self.request(&ClientMessage::QueryViewers) {
+            Ok(HostMessage::Viewers(viewers)) => Ok(viewers),
+            Ok(_) => Err(ClientError::UnexpectedReply),
+            Err(ClientError::Closed) => Err(ClientError::CannotWatch),
+            Err(err) => Err(err),
+        }
+    }
+
+    /// Watches the session at its owner's size without taking it over. `label` is how the
+    /// owner sees this viewer.
+    pub fn view(
+        mut self,
+        label: &str,
+        replay_scrollback: bool,
+    ) -> Result<(SessionSender, SessionReceiver)> {
+        // Hosts older than viewers would read the attach as an owner's, so ask first.
+        self.viewers()?;
+        self.attach(AttachRequest {
+            size: WinSize::cells(80, 24),
+            env: Vec::new(),
+            replay_scrollback,
+            role: Some(AttachRole::Viewer {
+                label: label.to_owned(),
+            }),
+        })
+    }
+
+    /// Takes over the session, returning the halves used to drive it, or watches it when
+    /// `request` says so.
     pub fn attach(mut self, request: AttachRequest) -> Result<(SessionSender, SessionReceiver)> {
         write_frame(&mut self.link, &ClientMessage::Attach(request))?;
         self.split()
@@ -462,6 +496,7 @@ mod tests {
             size: WinSize::cells(80, 24),
             env: Vec::new(),
             replay_scrollback: false,
+            role: Some(perilune_proto::AttachRole::Owner),
         };
         let attached = connection.attach_as(request, OwnerToken::random().unwrap(), false);
         drop(host.join().unwrap());

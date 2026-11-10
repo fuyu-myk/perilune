@@ -50,11 +50,12 @@ pub fn attach_id(paths: &Paths, id: SessionId, scrollback: bool) -> Result<ExitC
         size: terminal_size(),
         env: refreshable_env(),
         replay_scrollback: scrollback,
+        role: Some(perilune_proto::AttachRole::Owner),
     };
     let detach_key = DetachKey::from_config(paths);
     let (sender, mut receiver) = connection.attach(request)?;
     let guard = TerminalGuard::enter()?;
-    spawn_input_relay(sender.clone(), detach_key);
+    spawn_input_relay(sender.clone(), detach_key, || true);
     spawn_signal_relay(sender)?;
 
     let mut stdout = io::stdout().lock();
@@ -94,14 +95,14 @@ enum Outcome {
     Detached,
 }
 
-fn terminal_size() -> WinSize {
+pub(crate) fn terminal_size() -> WinSize {
     let (cols, rows) = crossterm::terminal::size().unwrap_or((80, 24));
     WinSize::cells(cols, rows)
 }
 
 /// The chord that detaches, as a terminal sends it in legacy and kitty keyboard modes.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct DetachKey {
+pub(crate) struct DetachKey {
     byte: u8,
     kitty: Vec<u8>,
 }
@@ -109,7 +110,7 @@ struct DetachKey {
 impl DetachKey {
     const DEFAULT: char = '\\';
 
-    fn from_config(paths: &Paths) -> Self {
+    pub(crate) fn from_config(paths: &Paths) -> Self {
         let configured = Config::load(paths)
             .ok()
             .map(|config| config.session.detach_key);
@@ -158,7 +159,12 @@ impl DetachKey {
     }
 }
 
-fn spawn_input_relay(sender: SessionSender, detach_key: DetachKey) {
+/// Sends what is typed while `passes` says so, until the detach key.
+pub(crate) fn spawn_input_relay(
+    sender: SessionSender,
+    detach_key: DetachKey,
+    passes: impl Fn() -> bool + Send + 'static,
+) {
     std::thread::spawn(move || {
         let mut stdin = io::stdin().lock();
         let mut buffer = [0u8; 8192];
@@ -171,12 +177,12 @@ fn spawn_input_relay(sender: SessionSender, detach_key: DetachKey) {
             };
             if let Some(index) = detach_key.position(read) {
                 let before = &read[..index];
-                if before.is_empty() || sender.input(before).is_ok() {
+                if before.is_empty() || !passes() || sender.input(before).is_ok() {
                     sender.detach().ok();
                 }
                 break;
             }
-            if sender.input(read).is_err() {
+            if passes() && sender.input(read).is_err() {
                 break;
             }
         }
@@ -204,10 +210,10 @@ fn spawn_signal_relay(sender: SessionSender) -> Result<()> {
 }
 
 /// Raw mode on the alternate screen for as long as the guard lives.
-struct TerminalGuard;
+pub(crate) struct TerminalGuard;
 
 impl TerminalGuard {
-    fn enter() -> Result<Self> {
+    pub(crate) fn enter() -> Result<Self> {
         crossterm::terminal::enable_raw_mode().context("switching the terminal to raw mode")?;
         let mut stdout = io::stdout();
         stdout.write_all(ENTER_SCREEN.as_bytes())?;
@@ -215,7 +221,7 @@ impl TerminalGuard {
         Ok(Self)
     }
 
-    fn restore() {
+    pub(crate) fn restore() {
         let mut stdout = io::stdout();
         if stdout
             .write_all(RESET_TERMINAL.as_bytes())

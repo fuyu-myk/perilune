@@ -193,6 +193,7 @@ impl Reader {
             size: self.current_size(),
             env: refreshable_env(),
             replay_scrollback,
+            role: Some(perilune_proto::AttachRole::Owner),
         })?;
         Ok(Attached {
             reattach: Some(info.id),

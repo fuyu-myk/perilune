@@ -28,10 +28,12 @@ use crate::socket;
 mod agents;
 mod owner;
 mod typed;
+mod viewers;
 
 use agents::AgentWatch;
 use owner::Owner;
 use typed::TypedCommand;
+use viewers::Audience;
 
 const SNAPSHOT_CHUNK: usize = 256 * 1024;
 const SLOW_CLIENT_GRACE: Duration = Duration::from_secs(2);
@@ -208,8 +210,12 @@ struct Session {
     pty_input: std_mpsc::Sender<Vec<u8>>,
     size: WinSize,
     clients: HashMap<ConnId, ClientHandle>,
+    /// The owner: it types, unless it lent control, and sets the size.
     attached: Option<ConnId>,
     owner: Owner,
+    /// Whether the owner attached with a role, and so can read news of viewers.
+    owner_hears: bool,
+    audience: Audience,
     cwd: Option<String>,
     title: Option<String>,
     running: Option<RunningCommand>,
@@ -266,6 +272,8 @@ impl Session {
             clients: HashMap::new(),
             attached: None,
             owner: Owner::default(),
+            owner_hears: false,
+            audience: Audience::default(),
             cwd: Some(config.cwd.display().to_string()),
             title: None,
             running: None,
@@ -308,6 +316,7 @@ impl Session {
                 if self.attached == Some(conn) {
                     self.became_detached();
                 }
+                self.viewer_left(conn);
             }
             Event::RestoreSize => self.apply_size(self.size),
             Event::ForceKill => self.signal_shell(Signal::KILL),
@@ -400,6 +409,7 @@ impl Session {
         self.schedule_sync_flush();
         self.handle_term_events();
         self.agents_after_output(notes, agent_ended);
+        self.send_viewers(&HostMessage::Output(bytes.clone()));
         self.send_attached(HostMessage::Output(bytes)).await;
         if let Some(record) = finished {
             if self.attached.is_none() {
@@ -414,9 +424,11 @@ impl Session {
         }
     }
 
-    /// Programs query the terminal; while nobody is attached the host answers from its model.
+    /// Programs query the terminal. The owner answers while it types; otherwise, with no
+    /// owner or with control lent to a viewer, the host answers from its model. Viewers
+    /// never answer, so each query gets one reply.
     fn handle_term_events(&mut self) {
-        let detached = self.attached.is_none();
+        let detached = self.attached.is_none() || self.audience.lent();
         for event in self.listener.drain() {
             match event {
                 TermEvent::Title(title) => {
@@ -447,40 +459,41 @@ impl Session {
     }
 
     async fn on_message(&mut self, conn: ConnId, message: ClientMessage) {
+        let viewer = self.audience.is_viewer(conn);
+        if viewer && self.refuse_viewer(conn, &message) {
+            return;
+        }
         let is_attached = self.attached == Some(conn);
+        // The owner's keys wait while a viewer types in its place.
+        let types = (is_attached && !self.audience.lent()) || viewer;
         match message {
             ClientMessage::Hello { .. } => {}
-            ClientMessage::Attach(request) => {
-                self.owner = Owner::Unnamed;
-                self.attach(conn, request).await;
-            }
+            ClientMessage::Attach(request) => self.attach_as(conn, None, request).await,
             ClientMessage::AttachAs {
                 owner,
                 take,
                 request,
-            } => {
-                if self.owner.admits(owner, take) {
-                    self.owner = Owner::Named(owner);
-                    self.reply(conn, HostMessage::Owned);
-                    self.attach(conn, request).await;
-                } else {
-                    self.reply(conn, HostMessage::Taken);
-                }
-            }
-            ClientMessage::Input(bytes) if is_attached => {
+            } => self.attach_as(conn, Some((owner, take)), request).await,
+            ClientMessage::Input(bytes) if types => {
                 self.write_pty(bytes);
                 self.agents_after_input();
             }
-            ClientMessage::Resize(size) if is_attached => {
-                self.size = size.clamped();
-                self.apply_size(self.size);
-            }
+            ClientMessage::Resize(size) if is_attached => self.set_size(size.clamped()),
             ClientMessage::Detach if is_attached => self.became_detached(),
+            ClientMessage::Detach if viewer => self.viewer_left(conn),
             ClientMessage::Input(_) | ClientMessage::Resize(_) | ClientMessage::Detach => {}
+            ClientMessage::QueryViewers => {
+                self.reply(conn, HostMessage::Viewers(self.audience.list()));
+            }
+            message @ (ClientMessage::GrantControl(_)
+            | ClientMessage::TakeControl
+            | ClientMessage::DisconnectViewer(_)) => self.on_owner_message(conn, message),
             ClientMessage::Type { group, bytes } => {
                 let holder = self.pty.foreground_group();
                 let reply = if group.is_some_and(|group| holder != Some(group)) {
                     HostMessage::Error("the agent no longer holds the terminal".into())
+                } else if is_attached && self.audience.lent() {
+                    HostMessage::Error("a viewer has control of the session".into())
                 } else {
                     self.write_pty(bytes);
                     self.agents_after_input();
@@ -516,38 +529,56 @@ impl Session {
         }
     }
 
+    /// Attaches `conn` as the owner, displacing the last one. Viewers stay, but control
+    /// lent by an owner that is gone comes back.
     async fn attach(&mut self, conn: ConnId, request: AttachRequest) {
+        if self.attached.is_some_and(|previous| previous != conn) {
+            self.take_back_control();
+        }
         if let Some(previous) = self.attached.filter(|&previous| previous != conn)
             && let Some(handle) = self.clients.remove(&previous)
         {
             handle.outbox.try_send(HostMessage::AttachedElsewhere).ok();
         }
+        self.viewer_left(conn);
         self.attached = Some(conn);
+        self.owner_hears = request.role.is_some();
         self.detached_at = None;
         self.write_env_file(&request.env);
         let size = request.size.clamped();
         if size != self.size {
-            self.size = size;
-            self.apply_size(size);
+            self.set_size(size);
         }
 
-        self.screen.flush_sync();
-        self.handle_term_events();
-        let mut snapshot = self.screen.snapshot(SnapshotOptions {
-            scrollback: request.replay_scrollback,
-        });
-        if let Some(title) = &self.title {
-            snapshot.extend_from_slice(format!("\x1b]2;{title}\x1b\\").as_bytes());
-        }
+        let snapshot = self.snapshot(request.replay_scrollback);
         for chunk in snapshot.chunks(SNAPSHOT_CHUNK) {
             self.send_attached(HostMessage::Snapshot(chunk.to_vec()))
                 .await;
         }
         self.send_attached(HostMessage::SnapshotDone).await;
+        self.tell_owner();
 
         if self.screen.term().mode().contains(TermMode::ALT_SCREEN) {
             self.nudge_repaint();
         }
+    }
+
+    /// The screen as escape sequences that redraw it, with the title.
+    fn snapshot(&mut self, scrollback: bool) -> Vec<u8> {
+        self.screen.flush_sync();
+        self.handle_term_events();
+        let mut snapshot = self.screen.snapshot(SnapshotOptions { scrollback });
+        if let Some(title) = &self.title {
+            snapshot.extend_from_slice(format!("\x1b]2;{title}\x1b\\").as_bytes());
+        }
+        snapshot
+    }
+
+    /// The owner's size, which viewers' screens keep too.
+    fn set_size(&mut self, size: WinSize) {
+        self.size = size;
+        self.apply_size(size);
+        self.tell_viewers_size(size);
     }
 
     /// Full-screen programs redraw themselves when the size changes, so shrink by
@@ -687,6 +718,8 @@ impl Session {
     /// Starts the optional countdown that ends sessions nobody comes back to. An
     /// ephemeral session ends as soon as the client it had leaves.
     fn became_detached(&mut self) {
+        self.take_back_control();
+        self.owner_hears = false;
         let had_client = self.attached.take().is_some();
         if self.ephemeral && had_client {
             self.kill();

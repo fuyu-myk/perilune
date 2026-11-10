@@ -84,6 +84,18 @@ where
     R: tokio::io::AsyncRead + Unpin,
     T: DeserializeOwned,
 {
+    match read_payload_async(reader).await? {
+        Some(payload) => decode(&payload).map(Some),
+        None => Ok(None),
+    }
+}
+
+/// Reads one frame's payload without decoding it, returning `None` on a clean end of stream.
+#[cfg(feature = "tokio")]
+pub async fn read_payload_async<R>(reader: &mut R) -> Result<Option<Vec<u8>>, FrameError>
+where
+    R: tokio::io::AsyncRead + Unpin,
+{
     use tokio::io::AsyncReadExt;
     let mut header = [0u8; 4];
     match reader.read_exact(&mut header).await {
@@ -93,7 +105,7 @@ where
     }
     let mut payload = vec![0u8; checked_len(header)?];
     reader.read_exact(&mut payload).await?;
-    decode(&payload).map(Some)
+    Ok(Some(payload))
 }
 
 #[cfg(test)]

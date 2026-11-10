@@ -77,6 +77,7 @@ impl VirtualTerminal {
             },
             env: Vec::new(),
             replay_scrollback: false,
+            role: Some(perilune_proto::AttachRole::Owner),
         };
         let (sender, receiver) = Connection::open(paths, id)
             .unwrap()

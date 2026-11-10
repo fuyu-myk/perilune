@@ -1,7 +1,10 @@
 //! Who attached a session last, so a client coming back after its link dropped takes the
 //! session only from that lost link, never from a client that attached since.
 
-use perilune_proto::OwnerToken;
+use perilune_proto::{AttachRequest, HostMessage, OwnerToken};
+
+use super::Session;
+use crate::connection::ConnId;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Owner {
@@ -18,6 +21,30 @@ impl Owner {
     /// or to one `owner` attached last.
     pub(super) fn admits(self, owner: OwnerToken, take: bool) -> bool {
         take || self == Owner::Nobody || self == Owner::Named(owner)
+    }
+}
+
+impl Session {
+    /// An owner's attach. A plain `Attach` names no owner; one with a token goes ahead only
+    /// as `admits` says, and one turned down changes nothing, its viewers included.
+    pub(super) async fn attach_owner(
+        &mut self,
+        conn: ConnId,
+        claim: Option<(OwnerToken, bool)>,
+        request: AttachRequest,
+    ) {
+        match claim {
+            None => self.owner = Owner::Unnamed,
+            Some((owner, take)) if self.owner.admits(owner, take) => {
+                self.owner = Owner::Named(owner);
+                self.reply(conn, HostMessage::Owned);
+            }
+            Some(_) => {
+                self.reply(conn, HostMessage::Taken);
+                return;
+            }
+        }
+        self.attach(conn, request).await;
     }
 }
 

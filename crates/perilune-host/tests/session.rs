@@ -69,6 +69,7 @@ impl Sandbox {
             size: WinSize::cells(80, 24),
             env: Vec::new(),
             replay_scrollback: false,
+            role: Some(perilune_proto::AttachRole::Owner),
         };
         let (sender, receiver) = Connection::open(&self.paths, id)
             .unwrap()
@@ -87,6 +88,7 @@ impl Sandbox {
             size: WinSize::cells(80, 24),
             env: Vec::new(),
             replay_scrollback: false,
+            role: Some(perilune_proto::AttachRole::Owner),
         };
         let (sender, receiver) =
             Connection::open(&self.paths, id)?.attach_as(request, owner, take)?;
@@ -250,6 +252,7 @@ fn an_ephemeral_session_ends_when_its_client_goes() {
         size: WinSize::cells(80, 24),
         env: Vec::new(),
         replay_scrollback: false,
+        role: Some(perilune_proto::AttachRole::Owner),
     };
     let halves = Connection::open(&sandbox.paths, dropped)
         .unwrap()

@@ -10,11 +10,12 @@ mod id;
 mod mark_key;
 mod owner;
 mod proxy;
+mod viewers;
 
 pub use agent::{AgentRun, AgentState, AgentStatus};
 pub use frame::{FrameError, MAX_FRAME_LEN, decode, encode, read_frame, read_payload, write_frame};
 #[cfg(feature = "tokio")]
-pub use frame::{read_frame_async, write_frame_async};
+pub use frame::{read_frame_async, read_payload_async, write_frame_async};
 pub use id::{HostAlias, InvalidHost, InvalidName, InvalidSessionId, SessionId, SessionName};
 pub use mark_key::{InvalidMarkKey, MarkKey};
 pub use owner::OwnerToken;
@@ -22,6 +23,7 @@ pub use proxy::{
     PROXY_EXIT_NO_OWNERS, PROXY_MAGIC, PROXY_VERSION, ProxyHello, ProxyReply, ProxyRequest,
     ProxyVersions, RemoteSpawn, SpawnColors,
 };
+pub use viewers::{AttachRole, MAX_VIEWER_LABEL, Viewer, ViewerId, Viewers, decode_client};
 
 use serde::{Deserialize, Serialize};
 
@@ -82,6 +84,9 @@ pub struct AttachRequest {
     pub size: WinSize,
     pub env: Vec<(String, String)>,
     pub replay_scrollback: bool,
+    /// Clients from before roles send none: they own the session and hear nothing about
+    /// viewers. Hosts from before roles ignore it.
+    pub role: Option<AttachRole>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -124,6 +129,15 @@ pub enum ClientMessage {
         take: bool,
         request: AttachRequest,
     },
+    /// Who watches the session, answered with `Viewers`. Hosts older than this end the
+    /// connection, which tells a viewer it cannot watch there.
+    QueryViewers,
+    /// The owner lets a viewer type in its place.
+    GrantControl(ViewerId),
+    /// The owner types again.
+    TakeControl,
+    /// The owner stops a viewer watching.
+    DisconnectViewer(ViewerId),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -158,6 +172,15 @@ pub enum HostMessage {
     Owned,
     /// An `AttachAs` was turned down, as another client attached since.
     Taken,
+    /// Who watches, sent to an owner that attached with a role whenever it changes.
+    Viewers(Viewers),
+    /// The owner's size, which a viewer's screen keeps; sent before the snapshot and on
+    /// every resize.
+    SessionSize(WinSize),
+    /// Whether this viewer may type.
+    Control(bool),
+    /// The owner stopped this viewer watching.
+    Dismissed,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -262,6 +285,7 @@ mod tests {
                 size: WinSize::cells(80, 24),
                 env: Vec::new(),
                 replay_scrollback: true,
+                role: Some(AttachRole::Owner),
             },
         };
         let wire = encode(&attach).unwrap();

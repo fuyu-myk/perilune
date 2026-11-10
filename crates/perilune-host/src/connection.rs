@@ -1,7 +1,8 @@
 use std::time::Duration;
 
 use perilune_proto::{
-    ClientMessage, HostMessage, MAGIC, PROTOCOL_VERSION, read_frame_async, write_frame_async,
+    ClientMessage, HostMessage, MAGIC, PROTOCOL_VERSION, decode_client, read_frame_async,
+    read_payload_async, write_frame_async,
 };
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{mpsc, oneshot};
@@ -13,6 +14,18 @@ const OUTBOX_CAPACITY: usize = 256;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ConnId(u64);
+
+impl ConnId {
+    #[cfg(test)]
+    pub fn new(number: u64) -> Self {
+        Self(number)
+    }
+
+    /// Unique for the life of the host, so it names a viewer to its owner.
+    pub fn number(self) -> u64 {
+        self.0
+    }
+}
 
 /// The session's handle on one connected client.
 pub struct ClientHandle {
@@ -79,7 +92,7 @@ async fn serve(conn: ConnId, stream: UnixStream, events: mpsc::Sender<Event>) {
         return;
     }
 
-    let writer_task = tokio::spawn(async move {
+    let mut writer_task = tokio::spawn(async move {
         while let Some(message) = outgoing.recv().await {
             if write_frame_async(&mut writer, &message).await.is_err() {
                 break;
@@ -93,11 +106,26 @@ async fn serve(conn: ConnId, stream: UnixStream, events: mpsc::Sender<Event>) {
         flush_done.send(()).ok();
     });
 
-    while let Ok(Some(message)) = read_frame_async::<_, ClientMessage>(&mut reader).await {
-        if events.send(Event::Message { conn, message }).await.is_err() {
-            break;
+    // Once the session lets a client go, as when it is displaced or sent away, its
+    // queue is flushed and nothing more it sends is read.
+    let mut writing = true;
+    loop {
+        tokio::select! {
+            read = read_payload_async(&mut reader) => {
+                let Ok(Some(payload)) = read else { break };
+                let Ok(message) = decode_client(&payload) else { break };
+                if events.send(Event::Message { conn, message }).await.is_err() {
+                    break;
+                }
+            }
+            _ = &mut writer_task, if writing => {
+                writing = false;
+                break;
+            }
         }
     }
     events.send(Event::Disconnected { conn }).await.ok();
-    writer_task.await.ok();
+    if writing {
+        writer_task.await.ok();
+    }
 }
