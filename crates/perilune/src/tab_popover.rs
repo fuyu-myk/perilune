@@ -11,7 +11,7 @@ use crate::chrome::card_style;
 use crate::colors::{mix, to_iced};
 use crate::groups::{Group, GroupColor, GroupId};
 use crate::overlay::Overlay;
-use crate::tab_bar::{Item, band, group_fill, left_of, measure, placements};
+use crate::tab_bar::{Item, TAB_RADIUS, band, group_fill, left_of, measure, placements};
 use crate::tab_edit::{GROUP_NAME_INPUT, RENAME_INPUT, Renaming, TabMessage};
 
 const RENAME_WIDTH: f32 = 240.0;
@@ -92,7 +92,8 @@ fn rename_box<'a>(app: &App, window: window::Id, renaming: &'a Renaming) -> Elem
         .on_input(move |name| Message::Tabs(window, TabMessage::RenameInput(name)))
         .on_submit(Message::Tabs(window, TabMessage::Submit))
         .padding(6)
-        .size(13);
+        .size(13)
+        .style(rounded_field);
     column![
         input,
         hint(
@@ -111,7 +112,8 @@ fn group_panel<'a>(app: &App, window: window::Id, group: &'a Group) -> Element<'
         .on_input(move |name| Message::Tabs(window, TabMessage::GroupName(id, name)))
         .on_submit(Message::Tabs(window, TabMessage::Submit))
         .padding(6)
-        .size(13);
+        .size(13)
+        .style(rounded_field);
     let dots = Row::with_children(
         GroupColor::ALL.map(|color| dot(app, window, id, color, color == group.color)),
     )
@@ -144,6 +146,15 @@ fn group_panel<'a>(app: &App, window: window::Id, group: &'a Group) -> Element<'
     ]
     .spacing(6)
     .into()
+}
+
+/// A name field, its corners rounded like the tabs'.
+fn rounded_field(theme: &iced::Theme, status: text_input::Status) -> text_input::Style {
+    let style = text_input::default(theme, status);
+    text_input::Style {
+        border: style.border.rounded(TAB_RADIUS),
+        ..style
+    }
 }
 
 /// One colour to choose, ringed when it is the group's.
@@ -197,4 +208,21 @@ fn choice<'a>(
             ..button::Style::default()
         })
         .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn name_fields_are_rounded_like_the_tabs() {
+        let theme = iced::Theme::Dark;
+        for status in [
+            text_input::Status::Active,
+            text_input::Status::Focused { is_hovered: false },
+        ] {
+            let style = rounded_field(&theme, status);
+            assert_eq!(style.border.radius, TAB_RADIUS.into());
+        }
+    }
 }
