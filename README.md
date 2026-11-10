@@ -116,6 +116,18 @@ It holds tabs and splits like any window, and its sessions are ordinary ones: `p
 
 The shortcut names keys rather than the characters they type, so write `ctrl-shift-1` rather than `ctrl-!`, and it needs ctrl, alt or cmd unless it is F1 to F12. While set, it is taken from every other app. On Linux it needs X11, and drops down on the first screen.
 
+## Remote tabs
+
+New Remote Tab, in the palette or the menu bar, asks for a host as you would type it after `ssh` and opens a tab whose session runs there. Perilune runs your system ssh in batch mode, so the host must accept your keys or agent without a password, and starts `peri proxy` on it, so Perilune must be installed there too, with `peri` and `perilune-host` side by side in `~/.local/bin` or on its PATH. Closing a remote tab detaches, and its session keeps running on that host, where `peri` reaches it.
+
+```toml
+[remote]
+ssh = "/opt/homebrew/bin/ssh"     # the ssh to run; /usr/bin/ssh by default
+
+[remote.hosts.devbox]
+peri = "~/apps/perilune/peri"     # where peri is on devbox, when Perilune does not find it
+```
+
 ## Layouts
 
 A layout opens a set of tabs and splits, each pane starting in a folder and running a command. Layouts are files in `~/.config/perilune/layouts/`, named after the file:
