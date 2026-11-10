@@ -1,0 +1,226 @@
+//! Frames for ssh, written by a thread of their own so a stalled link never blocks the
+//! caller.
+
+use std::collections::VecDeque;
+use std::io::Write;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
+use std::time::Duration;
+
+use super::RemoteError;
+use super::link::LinkState;
+use crate::{ClientError, Result};
+
+/// Typing and resizes waiting for a slow link, at most.
+const MAX_QUEUED: usize = 4 * 1024 * 1024;
+/// How long ssh has to leave on its own once all that was queued is written and its input
+/// closed.
+const GRACE: Duration = Duration::from_secs(2);
+/// How long a link that stopped taking what was queued is kept once closed.
+const BACKSTOP: Duration = Duration::from_secs(30);
+
+/// Closing it, or dropping the last handle, sends what is queued and then closes ssh's
+/// input, so the proxy on the other side ends.
+pub(crate) struct Outbox {
+    queue: Arc<Queue>,
+    link: Arc<LinkState>,
+}
+
+#[derive(Default)]
+struct Queue {
+    state: Mutex<QueueState>,
+    ready: Condvar,
+}
+
+#[derive(Default)]
+struct QueueState {
+    frames: VecDeque<Vec<u8>>,
+    bytes: usize,
+    closed: bool,
+}
+
+impl Queue {
+    fn state(&self) -> MutexGuard<'_, QueueState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// True when this call closed it.
+    fn close(&self) -> bool {
+        let mut state = self.state();
+        let was_open = !state.closed;
+        state.closed = true;
+        self.ready.notify_all();
+        was_open
+    }
+
+    /// Closes it, dropping what was waiting.
+    fn abandon(&self) {
+        let mut state = self.state();
+        state.closed = true;
+        state.frames.clear();
+        state.bytes = 0;
+        self.ready.notify_all();
+    }
+
+    fn next(&self) -> Option<Vec<u8>> {
+        let mut state = self.state();
+        loop {
+            if let Some(frame) = state.frames.pop_front() {
+                state.bytes -= frame.len();
+                return Some(frame);
+            }
+            if state.closed {
+                return None;
+            }
+            state = self
+                .ready
+                .wait(state)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    /// Writes frames in order until closed and empty, then closes ssh's input and gives ssh
+    /// its grace, counted from there, so a kill queued behind a lot of typing still goes.
+    fn write_out(&self, mut writer: impl Write, link: Weak<LinkState>) {
+        while let Some(frame) = self.next() {
+            if writer
+                .write_all(&frame)
+                .and_then(|()| writer.flush())
+                .is_err()
+            {
+                // The link is gone; the reader sees it end and says why.
+                self.abandon();
+                return;
+            }
+        }
+        drop(writer);
+        if let Some(link) = link.upgrade() {
+            link.process().stop_after(GRACE);
+        }
+    }
+}
+
+impl Outbox {
+    pub(crate) fn start(writer: impl Write + Send + 'static, link: Arc<LinkState>) -> Self {
+        let queue = Arc::new(Queue::default());
+        let writing = Arc::clone(&queue);
+        let watched = Arc::downgrade(&link);
+        std::thread::spawn(move || writing.write_out(writer, watched));
+        Self { queue, link }
+    }
+
+    pub(crate) fn send(&self, frame: Vec<u8>) -> Result<()> {
+        let mut state = self.queue.state();
+        if state.closed {
+            return Err(ClientError::Closed);
+        }
+        if state.bytes + frame.len() > MAX_QUEUED {
+            // Sending on after dropping this would leave a gap in what was typed, so the
+            // link ends instead, and says why.
+            drop(state);
+            self.queue.abandon();
+            self.link.fell_behind();
+            return Err(RemoteError::Backlog.into());
+        }
+        state.bytes += frame.len();
+        state.frames.push_back(frame);
+        self.queue.ready.notify_one();
+        Ok(())
+    }
+
+    /// Sends what is queued, then closes ssh's input. A link that has stopped taking what
+    /// is queued is ended after a while all the same.
+    pub(crate) fn finish(&self) {
+        if self.queue.close() {
+            self.link.process().stop_after(BACKSTOP);
+        }
+    }
+}
+
+impl Drop for Outbox {
+    fn drop(&mut self) {
+        self.finish();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Read;
+    use std::os::unix::process::CommandExt;
+    use std::process::{ChildStdin, ChildStdout, Command, Stdio};
+    use std::time::Instant;
+
+    use super::*;
+
+    fn piped(program: &str, args: &[&str]) -> (Arc<LinkState>, ChildStdin, ChildStdout) {
+        let mut child = Command::new(program)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let stdin = child.stdin.take().unwrap();
+        let stdout = child.stdout.take().unwrap();
+        (LinkState::for_test(child), stdin, stdout)
+    }
+
+    #[test]
+    fn frames_go_out_in_order_and_finishing_closes_the_input() {
+        let (link, stdin, mut stdout) = piped("cat", &[]);
+        let outbox = Outbox::start(stdin, Arc::clone(&link));
+        for frame in [b"one ".to_vec(), b"two ".to_vec(), b"three".to_vec()] {
+            outbox.send(frame).unwrap();
+        }
+        outbox.finish();
+        assert!(matches!(
+            outbox.send(b"late".to_vec()),
+            Err(ClientError::Closed)
+        ));
+        let mut seen = String::new();
+        stdout.read_to_string(&mut seen).unwrap();
+        assert_eq!(seen, "one two three");
+        assert_eq!(link.process().exit_code(GRACE), Some(0));
+    }
+
+    #[test]
+    fn a_stalled_link_ends_once_its_queue_is_full_instead_of_blocking() {
+        let (link, stdin, _stdout) = piped("sleep", &["30"]);
+        let outbox = Outbox::start(stdin, Arc::clone(&link));
+        let chunk = vec![0u8; 64 * 1024];
+        let started = Instant::now();
+        let refused = (0..200).find_map(|_| outbox.send(chunk.clone()).err());
+        assert!(matches!(
+            refused,
+            Some(ClientError::Remote(RemoteError::Backlog))
+        ));
+        assert!(started.elapsed() < Duration::from_secs(5));
+        // Nothing after a gap may go out, or a command could run with part of it missing.
+        assert!(matches!(
+            outbox.send(b"\r".to_vec()),
+            Err(ClientError::Closed)
+        ));
+        assert_eq!(link.process().exit_code(GRACE * 2), None);
+        assert!(link.process().has_exited());
+        let why = link.explain(ClientError::Closed);
+        assert!(
+            matches!(why, ClientError::Remote(RemoteError::Backlog)),
+            "{why:?}"
+        );
+    }
+
+    #[test]
+    fn the_grace_counts_from_when_the_queue_has_gone_out() {
+        // Takes its input only after longer than the grace, as a slow link does.
+        let (link, stdin, mut stdout) = piped("/bin/sh", &["-c", "sleep 3; cat"]);
+        let outbox = Outbox::start(stdin, Arc::clone(&link));
+        let typing = vec![b'x'; 1024 * 1024];
+        outbox.send(typing.clone()).unwrap();
+        outbox.send(b"end".to_vec()).unwrap();
+        outbox.finish();
+        let mut seen = Vec::new();
+        stdout.read_to_end(&mut seen).unwrap();
+        assert_eq!(seen.len(), typing.len() + 3);
+        assert!(seen.ends_with(b"end"), "the last frame went out too");
+        assert_eq!(link.process().exit_code(GRACE), Some(0));
+    }
+}

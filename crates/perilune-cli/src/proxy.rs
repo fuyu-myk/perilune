@@ -3,18 +3,20 @@
 //! socket until either side ends.
 
 use std::fs::File;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use anyhow::{Context, Result};
-use perilune_client::{SpawnOptions, default_shell, host_binary, refreshable_env, spawn_host};
+use perilune_client::{
+    Connection, SpawnOptions, default_shell, host_binary, refreshable_env, spawn_host,
+};
 use perilune_config::Paths;
 use perilune_proto::{
-    PROTOCOL_VERSION, PROXY_MAGIC, PROXY_VERSION, ProxyHello, ProxyReply, ProxyRequest,
-    RemoteSpawn, SessionId, read_frame, write_frame,
+    ClientMessage, MarkKey, PROTOCOL_VERSION, PROXY_MAGIC, PROXY_VERSION, ProxyHello, ProxyReply,
+    ProxyRequest, RemoteSpawn, SessionId, decode, read_frame, read_payload, write_frame,
 };
 
 /// Longest directory or command the app may ask a new session for.
@@ -29,15 +31,50 @@ pub fn run(paths: &Paths) -> Result<ExitCode> {
     write_frame(&mut output, &hello(paths))?;
     let request: ProxyRequest =
         read_frame(&mut input)?.context("the app left before asking for a session")?;
-    let (reply, socket) = match answer(paths, request) {
-        Ok(Some((id, socket))) => (ProxyReply::Ready { id }, Some(socket)),
+    let (reply, found) = match answer(paths, request) {
+        Ok(Some(found)) => {
+            let mark_key = mark_key(paths, found.id);
+            let ready = ProxyReply::Ready {
+                id: found.id,
+                mark_key,
+            };
+            (ready, Some(found))
+        }
         Ok(None) => (ProxyReply::NoSession, None),
         Err(err) => (ProxyReply::Error(format!("{err:#}")), None),
     };
-    write_frame(&mut output, &reply)?;
-    match socket {
-        Some(socket) => relay(input, output, socket),
+    if let Err(err) = write_frame(&mut output, &reply) {
+        if let Some(found) = found.filter(|found| found.started) {
+            end_session(paths, found.id);
+        }
+        return Err(err.into());
+    }
+    match found {
+        Some(found) => relay(input, output, found, paths),
         None => Ok(ExitCode::FAILURE),
+    }
+}
+
+/// The session a request named or started, connected.
+struct Found {
+    id: SessionId,
+    socket: UnixStream,
+    /// Started for this request, so nobody else has seen it.
+    started: bool,
+}
+
+/// Asked on a connection of its own, so a host older than mark keys, which ends the
+/// connection on the question, ends only that one.
+fn mark_key(paths: &Paths, id: SessionId) -> Option<MarkKey> {
+    Connection::open(paths, id)
+        .and_then(|mut connection| connection.mark_key())
+        .ok()
+        .flatten()
+}
+
+fn end_session(paths: &Paths, id: SessionId) {
+    if let Err(err) = Connection::open(paths, id).and_then(Connection::kill) {
+        eprintln!("peri proxy: could not end session {id}: {err}");
     }
 }
 
@@ -59,10 +96,14 @@ fn hello(paths: &Paths) -> ProxyHello {
 }
 
 /// The session the request names, connected; `None` when it is not running.
-fn answer(paths: &Paths, request: ProxyRequest) -> Result<Option<(SessionId, UnixStream)>> {
+fn answer(paths: &Paths, request: ProxyRequest) -> Result<Option<Found>> {
     match request {
         ProxyRequest::Attach { id, or_spawn } => match (connect(paths, id)?, or_spawn) {
-            (Some(socket), _) => Ok(Some((id, socket))),
+            (Some(socket), _) => Ok(Some(Found {
+                id,
+                socket,
+                started: false,
+            })),
             (None, Some(spawn)) => start(paths, spawn),
             (None, None) => Ok(None),
         },
@@ -70,13 +111,19 @@ fn answer(paths: &Paths, request: ProxyRequest) -> Result<Option<(SessionId, Uni
     }
 }
 
-fn start(paths: &Paths, spawn: RemoteSpawn) -> Result<Option<(SessionId, UnixStream)>> {
+fn start(paths: &Paths, spawn: RemoteSpawn) -> Result<Option<Found>> {
     let id = spawn_host(paths, &spawn_options(spawn)?)?;
-    Ok(connect(paths, id)?.map(|socket| (id, socket)))
+    Ok(connect(paths, id)?.map(|socket| Found {
+        id,
+        socket,
+        started: true,
+    }))
 }
 
+/// Connects only within the private sessions directory, which must be the user's own.
 fn connect(paths: &Paths, id: SessionId) -> Result<Option<UnixStream>> {
-    match UnixStream::connect(paths.socket_path(id.as_str())) {
+    let socket = paths.private_run_dir()?.join(format!("{id}.sock"));
+    match UnixStream::connect(socket) {
         Ok(socket) => Ok(Some(socket)),
         Err(err) if is_gone(&err) => Ok(None),
         Err(err) => Err(err).with_context(|| format!("could not reach session {id}")),
@@ -114,23 +161,56 @@ fn hex([r, g, b]: [u8; 3]) -> String {
     format!("#{r:02x}{g:02x}{b:02x}")
 }
 
-/// Copies both ways until either side ends.
-fn relay(mut input: File, mut output: File, socket: UnixStream) -> Result<ExitCode> {
-    let mut upstream = socket.try_clone()?;
+/// Copies both ways until either side ends. A session started for the app is ended if the
+/// app goes before attaching it, as then nobody has seen it.
+fn relay(mut input: File, mut output: File, found: Found, paths: &Paths) -> Result<ExitCode> {
+    let mut upstream = found.socket.try_clone()?;
+    let unseen = found.started.then(|| (paths.clone(), found.id));
     std::thread::spawn(move || {
-        if let Err(err) = io::copy(&mut input, &mut upstream) {
-            eprintln!("peri proxy: reading from ssh failed: {err}");
+        match forward_until_attach(&mut input, &mut upstream) {
+            Ok(true) => {
+                if let Err(err) = io::copy(&mut input, &mut upstream) {
+                    eprintln!("peri proxy: reading from ssh failed: {err}");
+                }
+            }
+            Ok(false) => {
+                if let Some((paths, id)) = &unseen {
+                    end_session(paths, *id);
+                }
+            }
+            Err(err) => {
+                eprintln!("peri proxy: reading from ssh failed: {err}");
+                if let Some((paths, id)) = &unseen {
+                    end_session(paths, *id);
+                }
+            }
         }
         // The app is gone; ending the socket ends the copy below, then the proxy.
         if let Err(err) = upstream.shutdown(std::net::Shutdown::Both) {
             eprintln!("peri proxy: {err}");
         }
     });
-    let mut downstream = socket;
+    let mut downstream = found.socket;
     match io::copy(&mut downstream, &mut output) {
         Ok(_) => Ok(ExitCode::SUCCESS),
         Err(err) if err.kind() == io::ErrorKind::BrokenPipe => Ok(ExitCode::SUCCESS),
         Err(err) => Err(err).context("writing to ssh failed"),
+    }
+}
+
+/// Passes the app's frames on unchanged until one attaches; false when the link ends
+/// first.
+fn forward_until_attach(input: &mut impl Read, upstream: &mut impl Write) -> Result<bool> {
+    loop {
+        let Some(payload) = read_payload(input)? else {
+            return Ok(false);
+        };
+        let len = u32::try_from(payload.len()).context("a frame too long to pass on")?;
+        upstream.write_all(&len.to_be_bytes())?;
+        upstream.write_all(&payload)?;
+        if matches!(decode(&payload), Ok(ClientMessage::Attach(_))) {
+            return Ok(true);
+        }
     }
 }
 
@@ -144,7 +224,31 @@ fn is_gone(err: &io::Error) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use perilune_proto::{SpawnColors, WinSize};
+    use perilune_proto::{AttachRequest, SpawnColors, WinSize, encode};
+
+    #[test]
+    fn frames_pass_on_unchanged_until_one_attaches() {
+        let attach = ClientMessage::Attach(AttachRequest {
+            size: WinSize::cells(80, 24),
+            env: Vec::new(),
+            replay_scrollback: false,
+        });
+        let mut wire = Vec::new();
+        for message in [ClientMessage::hello(), ClientMessage::QueryInfo, attach] {
+            wire.extend(encode(&message).unwrap());
+        }
+        wire.extend(b"raw bytes after attaching");
+        let mut input = wire.as_slice();
+        let mut passed = Vec::new();
+        assert!(forward_until_attach(&mut input, &mut passed).unwrap());
+        assert_eq!(passed, wire[..wire.len() - 25]);
+        assert_eq!(input, b"raw bytes after attaching");
+
+        let hello = encode(&ClientMessage::hello()).unwrap();
+        let mut passed = Vec::new();
+        assert!(!forward_until_attach(&mut hello.as_slice(), &mut passed).unwrap());
+        assert_eq!(passed, hello);
+    }
 
     fn spawn() -> RemoteSpawn {
         RemoteSpawn {

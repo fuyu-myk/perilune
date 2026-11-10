@@ -5,6 +5,8 @@
 
 mod error;
 mod link;
+mod outbox;
+mod process;
 mod ssh;
 
 use perilune_proto::{
@@ -13,7 +15,8 @@ use perilune_proto::{
 };
 
 pub use error::RemoteError;
-pub(crate) use link::{Outbox, SshLink, SshReader};
+pub(crate) use link::{SshLink, SshReader};
+pub(crate) use outbox::Outbox;
 pub use ssh::SshSettings;
 
 use crate::{ClientError, Connection, Link, Result, welcome};
@@ -47,8 +50,11 @@ impl Connection {
             .map_err(ClientError::from)
             .and_then(|()| read_frame(&mut link)?.ok_or(ClientError::Closed))
             .map_err(|err| link.explain(err))?;
-        match reply {
-            ProxyReply::Ready { id } if wanted.is_none_or(|wanted| wanted == id) => {}
+        let ready = match reply {
+            ProxyReply::Ready { id, mark_key } if wanted.is_none_or(|wanted| wanted == id) => {
+                link.set_mark_key(mark_key);
+                id
+            }
             ProxyReply::Ready { .. } => return Err(ClientError::UnexpectedReply),
             ProxyReply::NoSession => {
                 return Err(match wanted {
@@ -67,12 +73,16 @@ impl Connection {
                 }
                 .into());
             }
-        }
+        };
         let mut link = Link::Ssh(Box::new(link));
         let info = welcome(&mut link).map_err(|err| match &link {
             Link::Ssh(ssh) => ssh.explain(err),
             Link::Unix(_) => err,
         })?;
+        // The host behind the proxy must be the session the proxy named.
+        if info.id != ready {
+            return Err(ClientError::UnexpectedReply);
+        }
         Ok((Connection { link, info }, hello))
     }
 }

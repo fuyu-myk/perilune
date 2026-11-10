@@ -6,14 +6,14 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{SessionId, SessionName, WinSize};
+use crate::{MarkKey, SessionId, SessionName, WinSize};
 
 /// Starts the proxy's output. Text a shell's startup files print comes before it, and the
 /// leading NUL never appears in such text.
 pub const PROXY_MAGIC: [u8; 8] = *b"\0PERIPXY";
 
 /// The shape of the messages in this module. Both ends must agree exactly.
-pub const PROXY_VERSION: u16 = 3;
+pub const PROXY_VERSION: u16 = 4;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProxyHello {
@@ -75,8 +75,11 @@ pub struct SpawnColors {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ProxyReply {
     /// The link now carries this session's frames, starting with the client's `Hello`.
+    /// The proxy asks the session's mark key on a connection of its own, since a host older
+    /// than keys ends the connection on the question.
     Ready {
         id: SessionId,
+        mark_key: Option<MarkKey>,
     },
     NoSession,
     Error(String),
@@ -124,17 +127,15 @@ mod tests {
         let mut wire = Vec::new();
         write_frame(&mut wire, &hello()).unwrap();
         write_frame(&mut wire, &request).unwrap();
-        write_frame(&mut wire, &ProxyReply::Ready { id }).unwrap();
+        let ready = ProxyReply::Ready { id, mark_key: None };
+        write_frame(&mut wire, &ready).unwrap();
         let mut reader = wire.as_slice();
         assert_eq!(
             read_frame::<_, ProxyHello>(&mut reader).unwrap(),
             Some(hello())
         );
         assert_eq!(read_frame(&mut reader).unwrap(), Some(request));
-        assert_eq!(
-            read_frame(&mut reader).unwrap(),
-            Some(ProxyReply::Ready { id })
-        );
+        assert_eq!(read_frame(&mut reader).unwrap(), Some(ready));
     }
 
     #[test]

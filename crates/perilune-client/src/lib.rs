@@ -162,6 +162,11 @@ impl Connection {
     /// The key the session's shell plugin marks its commands with. Hosts older than this
     /// end the connection, so this goes on a connection of its own.
     pub fn mark_key(&mut self) -> Result<Option<MarkKey>> {
+        // A remote session's proxy asked for it on a connection of its own, so a host that
+        // ends the connection on the question cannot end the link.
+        if let Link::Ssh(ssh) = &self.link {
+            return Ok(ssh.mark_key().cloned());
+        }
         match self.request(&ClientMessage::QueryMarkKey)? {
             HostMessage::MarkKey(key) => Ok(key),
             _ => Err(ClientError::UnexpectedReply),
@@ -289,23 +294,18 @@ enum Source {
     Ssh(remote::SshReader),
 }
 
-impl Read for Source {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        match self {
-            Source::Unix(stream) => stream.read(buf),
-            Source::Ssh(reader) => reader.read(buf),
-        }
-    }
-}
-
 impl SessionReceiver {
     pub fn info(&self) -> &SessionInfo {
         &self.info
     }
 
     /// Blocks for the next message; `None` once the host closes the connection.
+    /// A remote link that ends is an error instead, saying why it ended.
     pub fn recv(&mut self) -> Result<Option<HostMessage>> {
-        Ok(read_frame(&mut self.source)?)
+        match &mut self.source {
+            Source::Unix(stream) => Ok(read_frame(stream)?),
+            Source::Ssh(reader) => reader.recv(),
+        }
     }
 }
 

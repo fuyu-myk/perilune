@@ -8,7 +8,8 @@ use perilune_proto::HostAlias;
 
 /// Keys and the agent only, so a host wanting a password fails instead of prompting; no
 /// terminal, escape character, forwarded ports or local command, which would get in the
-/// way of the bytes.
+/// way of the bytes. An existing master connection is shared, but this ssh never becomes
+/// one, since stopping it would cut the user's other sessions.
 const OPTIONS: &[&str] = &[
     "-T",
     "-e",
@@ -25,13 +26,16 @@ const OPTIONS: &[&str] = &[
     "ClearAllForwardings=yes",
     "-o",
     "PermitLocalCommand=no",
+    "-o",
+    "ControlMaster=no",
 ];
 
-/// Where peri usually is, when the remote's PATH for commands run over ssh lacks it.
-const SEARCH: &str = concat!(
-    "\"$HOME/.local/bin/peri\" \"$HOME/.cargo/bin/peri\" /opt/homebrew/bin/peri ",
-    "/usr/local/bin/peri /home/linuxbrew/.linuxbrew/bin/peri \"$(command -v peri)\"",
-);
+/// Where the user's own peri is, then PATH's, tried before asking a login shell.
+const OWN: &str = "\"$HOME/.local/bin/peri\" \"$HOME/.cargo/bin/peri\" \"$(command -v peri)\"";
+/// Folders other users may write to on some machines, so tried only after everything the
+/// user set up has failed.
+const SHARED: &str =
+    "/opt/homebrew/bin/peri /usr/local/bin/peri /home/linuxbrew/.linuxbrew/bin/peri";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SshSettings {
@@ -62,10 +66,11 @@ impl SshSettings {
     }
 }
 
-/// Runs the first peri found as the proxy. Last of all it asks the user's shell for the
-/// PATH its profile sets, reading only the final line, so whatever the profile prints is
-/// skipped. The remote's login shell reads this, so it is one line with no `'`, `\` or
-/// `!`, which bash, zsh, fish and tcsh all leave alone inside single quotes.
+/// Runs the first peri found as the proxy: the user's own path for the host, their home's,
+/// PATH's, then the one their login shell's profile puts on PATH, reading only the final
+/// line so whatever the profile prints is skipped, and only then the shared folders. The
+/// remote's login shell reads this, so it is one line with no `'`, `\` or `!`, which
+/// bash, zsh, fish and tcsh all leave alone inside single quotes.
 fn remote_command(peri: Option<&PeriPath>) -> String {
     let first = peri.map_or_else(String::new, |path| match path.as_str().strip_prefix("~/") {
         Some(rest) => format!("\"$HOME/{rest}\" "),
@@ -73,9 +78,10 @@ fn remote_command(peri: Option<&PeriPath>) -> String {
     });
     let run = "if [ -f \"$p\" ] && [ -x \"$p\" ]; then exec \"$p\" proxy; fi";
     format!(
-        "sh -c 'for p in {first}{SEARCH}; do {run}; done; \
+        "sh -c 'for p in {first}{OWN}; do {run}; done; \
          p=\"$(\"${{SHELL:-sh}}\" -lc \"command -v peri\" </dev/null 2>/dev/null | tail -n1)\"; \
-         {run}; echo \"perilune-missing $(uname -s) $(uname -m)\" >&2; exit 127'"
+         {run}; for p in {SHARED}; do {run}; done; \
+         echo \"perilune-missing $(uname -s) $(uname -m)\" >&2; exit 127'"
     )
 }
 
@@ -95,7 +101,7 @@ mod tests {
         let host: HostAlias = "me@devbox".parse().unwrap();
         let arguments = settings(None).arguments(&host);
         assert_eq!(
-            arguments[..17],
+            arguments[..19],
             [
                 "-T",
                 "-e",
@@ -112,12 +118,14 @@ mod tests {
                 "ClearAllForwardings=yes",
                 "-o",
                 "PermitLocalCommand=no",
+                "-o",
+                "ControlMaster=no",
                 "--",
                 "me@devbox",
             ]
         );
-        assert_eq!(arguments.len(), 18);
-        assert!(arguments[17].starts_with("sh -c 'for p in \"$HOME/.local/bin/peri\" "));
+        assert_eq!(arguments.len(), 20);
+        assert!(arguments[19].starts_with("sh -c 'for p in \"$HOME/.local/bin/peri\" "));
         assert!(
             !arguments
                 .iter()
@@ -144,7 +152,7 @@ mod tests {
     /// asking `$SHELL` for a login PATH, then with no peri anywhere.
     #[test]
     fn the_script_finds_peri_through_a_login_shell_and_says_when_it_cannot() {
-        let usual = SEARCH.split(' ').filter(|path| path.starts_with('/'));
+        let usual = SHARED.split(' ');
         if usual.clone().any(|path| Path::new(path).exists()) {
             eprintln!("skipping: peri is installed where the script looks first");
             return;
@@ -197,6 +205,16 @@ mod tests {
             let said = String::from_utf8_lossy(&missing.stderr);
             assert!(said.starts_with("perilune-missing "), "{shell}: {said}");
         }
+    }
+
+    #[test]
+    fn shared_folders_are_tried_only_after_the_user_s_own_and_path() {
+        let command = remote_command(None);
+        let at = |needle: &str| command.find(needle).unwrap();
+        assert!(at("$HOME/.local/bin/peri") < at("$(command -v peri)"));
+        assert!(at("$(command -v peri)") < at("-lc"));
+        assert!(at("-lc") < at("/opt/homebrew/bin/peri"));
+        assert!(at("/home/linuxbrew/.linuxbrew/bin/peri") < at("perilune-missing"));
     }
 
     #[test]

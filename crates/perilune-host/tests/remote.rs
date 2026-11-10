@@ -291,7 +291,7 @@ fn hostile_requests_leave_the_ssh_command_line_alone() {
     );
     assert!(lines[0].starts_with(
         "[-T][-e][none][-o][BatchMode=yes][-o][ConnectTimeout=15][-o][ServerAliveInterval=15]\
-         [-o][ServerAliveCountMax=3][-o][ClearAllForwardings=yes][-o][PermitLocalCommand=no]\
+         [-o][ServerAliveCountMax=3][-o][ClearAllForwardings=yes][-o][PermitLocalCommand=no][-o][ControlMaster=no]\
          [--][devbox][sh -c '"
     ));
     for needle in ["pwned", "evil", "`id`", "$(id)", "a;b"] {
@@ -459,4 +459,43 @@ fn the_last_output_is_asked_for_over_the_link() {
             Err(_) => panic!("the host never answered over the link"),
         }
     }
+}
+
+#[test]
+fn a_session_started_for_an_app_that_never_attached_is_ended() {
+    let Some(remote) = Remote::new() else {
+        return;
+    };
+    let (connection, _) = remote
+        .connect("devbox", ProxyRequest::Spawn(spawn()))
+        .unwrap();
+    let id = connection.info().id;
+    assert!(remote.paths().socket_path(id.as_str()).exists());
+    drop(connection);
+    let deadline = Instant::now() + WAIT;
+    while Connection::open(&remote.paths(), id).is_ok() {
+        assert!(
+            Instant::now() < deadline,
+            "the unseen session is still running"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn the_proxy_asks_the_mark_key_so_the_link_never_does() {
+    let Some(remote) = Remote::new() else {
+        return;
+    };
+    let (mut connection, _) = remote
+        .connect("devbox", ProxyRequest::Spawn(spawn()))
+        .unwrap();
+    let id = connection.info().id;
+    let over_link = connection.mark_key().unwrap();
+    let here = Connection::open(&remote.paths(), id)
+        .unwrap()
+        .mark_key()
+        .unwrap();
+    assert!(here.is_some());
+    assert_eq!(over_link, here);
 }

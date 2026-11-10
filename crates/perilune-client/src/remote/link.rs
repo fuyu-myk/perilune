@@ -1,105 +1,29 @@
-//! One ssh process carrying one session: its pipes, what it said on stderr, and its end.
+//! One ssh process carrying one session: its pipes, what it said on stderr, and why it
+//! ended.
 
 use std::collections::VecDeque;
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
+use std::os::unix::process::CommandExt;
+use std::process::{ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::time::Duration;
 
-use perilune_proto::{HostAlias, PROXY_MAGIC};
+use perilune_proto::{FrameError, HostAlias, HostMessage, MarkKey, PROXY_MAGIC, read_frame};
 
+use super::outbox::Outbox;
+use super::process::Process;
 use super::{RemoteError, SshSettings};
 use crate::{ClientError, Result};
 
-/// ssh is killed if the proxy has not answered and the session been attached by then.
+/// ssh is stopped if the proxy has not answered and the session been attached by then.
 const HANDSHAKE_DEADLINE: Duration = Duration::from_secs(20);
 /// Text a remote's startup files print before the proxy's greeting, at most.
 const MAX_SKIPPED: usize = 64 * 1024;
 const STDERR_KEPT: usize = 8 * 1024;
-/// Typing and resizes waiting for a slow link, at most.
-const MAX_QUEUED: usize = 4 * 1024 * 1024;
 /// How long ssh has to leave on its own once its input is closed.
 const GRACE: Duration = Duration::from_secs(2);
-
-/// The ssh child, killed and reaped once nothing holds it.
-pub(crate) struct Process {
-    child: Mutex<Option<Child>>,
-}
-
-impl Process {
-    fn new(child: Child) -> Self {
-        Self {
-            child: Mutex::new(Some(child)),
-        }
-    }
-
-    fn child(&self) -> MutexGuard<'_, Option<Child>> {
-        self.child.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    fn kill(&self) {
-        if let Some(child) = self.child().as_mut() {
-            kill(child);
-        }
-    }
-
-    fn has_exited(&self) -> bool {
-        self.child()
-            .as_mut()
-            .is_none_or(|child| matches!(child.try_wait(), Ok(Some(_))))
-    }
-
-    /// The exit code, waiting up to `patience` for ssh to leave.
-    fn exit_code(&self, patience: Duration) -> Option<i32> {
-        let deadline = Instant::now() + patience;
-        loop {
-            if let Some(child) = self.child().as_mut()
-                && let Ok(Some(status)) = child.try_wait()
-            {
-                return status.code();
-            }
-            if Instant::now() >= deadline {
-                return None;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-    }
-
-    /// Gives ssh `GRACE` to leave once its input is closed, then kills it.
-    fn end_soon(self: &Arc<Self>) {
-        let process = Arc::clone(self);
-        std::thread::spawn(move || {
-            let deadline = Instant::now() + GRACE;
-            while !process.has_exited() && Instant::now() < deadline {
-                std::thread::sleep(Duration::from_millis(50));
-            }
-            process.kill();
-        });
-    }
-}
-
-impl Drop for Process {
-    fn drop(&mut self) {
-        let slot = self.child.get_mut().unwrap_or_else(PoisonError::into_inner);
-        if let Some(mut child) = slot.take() {
-            kill(&mut child);
-            // Reaped off this thread, which may be the UI's.
-            std::thread::spawn(move || {
-                if let Err(err) = child.wait() {
-                    eprintln!("perilune: could not reap ssh: {err}");
-                }
-            });
-        }
-    }
-}
-
-fn kill(child: &mut Child) {
-    if let Err(err) = child.kill() {
-        eprintln!("perilune: could not stop ssh: {err}");
-    }
-}
 
 /// The last of what ssh wrote to stderr, where it explains failures.
 #[derive(Clone, Default)]
@@ -141,17 +65,93 @@ impl StderrTail {
     }
 }
 
-/// A started ssh before its session is attached: reads and writes go straight to its pipes.
-pub(crate) struct SshLink {
+/// What a link's halves share: the ssh process, and what tells why the link ended, both
+/// before the session is attached and after.
+pub(crate) struct LinkState {
     host: HostAlias,
     process: Arc<Process>,
+    stderr: StderrTail,
+    stderr_closed: Mutex<mpsc::Receiver<()>>,
+    timed_out: AtomicBool,
+    backlogged: AtomicBool,
+}
+
+impl LinkState {
+    pub(crate) fn process(&self) -> &Arc<Process> {
+        &self.process
+    }
+
+    /// Too much waited to go out, so the link is ended rather than sent with a gap.
+    pub(crate) fn fell_behind(&self) {
+        self.backlogged.store(true, Ordering::Release);
+        self.process.stop();
+    }
+
+    /// Turns a failed read or write into what went wrong with ssh, where that is known.
+    pub(crate) fn explain(&self, err: ClientError) -> ClientError {
+        let host = self.host.clone();
+        if self.timed_out.load(Ordering::Acquire) {
+            return RemoteError::Timeout { host }.into();
+        }
+        if self.backlogged.load(Ordering::Acquire) {
+            return RemoteError::Backlog.into();
+        }
+        if !is_link_end(&err) {
+            return err;
+        }
+        let code = self.process.exit_code(GRACE);
+        // What ssh said last, once it has said all of it.
+        let closed = self
+            .stderr_closed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .recv_timeout(GRACE / 4);
+        if closed == Err(RecvTimeoutError::Timeout) {
+            eprintln!("perilune: ssh to {host} left stderr open");
+        }
+        RemoteError::ended(host, code, &self.stderr.text()).into()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_test(child: std::process::Child) -> Arc<Self> {
+        let (_, closed) = mpsc::channel();
+        Arc::new(Self {
+            host: "test".parse().expect("a valid host"),
+            process: Arc::new(Process::new(child)),
+            stderr: StderrTail::default(),
+            stderr_closed: Mutex::new(closed),
+            timed_out: AtomicBool::new(false),
+            backlogged: AtomicBool::new(false),
+        })
+    }
+}
+
+/// A started ssh before its session is attached: reads and writes go straight to its pipes.
+pub(crate) struct SshLink {
+    state: Arc<LinkState>,
     reader: BufReader<ChildStdout>,
     writer: Option<ChildStdin>,
-    stderr: StderrTail,
-    stderr_closed: mpsc::Receiver<()>,
     /// Dropped to call off the deadline.
     deadline: Option<mpsc::Sender<()>>,
-    timed_out: Arc<AtomicBool>,
+    /// The session's mark key, which the proxy asked its host for.
+    mark_key: Option<MarkKey>,
+    /// Last, so it acts once the input above has closed.
+    closer: Closer,
+}
+
+/// Ends ssh gently when a link goes before its session is attached: with its input closed
+/// the proxy can end a session nobody saw, and only then is ssh stopped if it lingers.
+struct Closer {
+    state: Arc<LinkState>,
+    armed: bool,
+}
+
+impl Drop for Closer {
+    fn drop(&mut self) {
+        if self.armed {
+            self.state.process.stop_after(GRACE);
+        }
+    }
 }
 
 impl SshLink {
@@ -161,6 +161,7 @@ impl SshLink {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
+            .process_group(0)
             .spawn()
             .map_err(|source| RemoteError::Spawn {
                 program: settings.program().display().to_string(),
@@ -172,22 +173,38 @@ impl SshLink {
             return Err(ClientError::Spawn("ssh started without its pipes".into()));
         };
         let (stderr, stderr_closed) = StderrTail::keep(stderr);
-        let timed_out = Arc::new(AtomicBool::new(false));
-        let deadline = arm_deadline(Arc::downgrade(&process), Arc::clone(&timed_out));
-        Ok(Self {
+        let state = Arc::new(LinkState {
             host: host.clone(),
             process,
+            stderr,
+            stderr_closed: Mutex::new(stderr_closed),
+            timed_out: AtomicBool::new(false),
+            backlogged: AtomicBool::new(false),
+        });
+        let deadline = arm_deadline(Arc::downgrade(&state));
+        Ok(Self {
+            closer: Closer {
+                state: Arc::clone(&state),
+                armed: true,
+            },
+            state,
             reader: BufReader::new(stdout),
             writer: Some(writer),
-            stderr,
-            stderr_closed,
             deadline: Some(deadline),
-            timed_out,
+            mark_key: None,
         })
     }
 
     pub(crate) fn host(&self) -> &HostAlias {
-        &self.host
+        &self.state.host
+    }
+
+    pub(crate) fn mark_key(&self) -> Option<&MarkKey> {
+        self.mark_key.as_ref()
+    }
+
+    pub(crate) fn set_mark_key(&mut self, key: Option<MarkKey>) {
+        self.mark_key = key;
     }
 
     /// Skips what the remote's startup files printed, up to the proxy's greeting.
@@ -195,46 +212,34 @@ impl SshLink {
         match find_magic(&mut self.reader, MAX_SKIPPED) {
             Ok(true) => Ok(()),
             Ok(false) => Err(RemoteError::NoGreeting {
-                host: self.host.clone(),
+                host: self.host().clone(),
             }
             .into()),
             Err(err) => Err(self.explain(err.into())),
         }
     }
 
-    /// Turns a failed read or write into what went wrong with ssh, where that is known.
     pub(crate) fn explain(&self, err: ClientError) -> ClientError {
-        if self.timed_out.load(Ordering::Acquire) {
-            return RemoteError::Timeout {
-                host: self.host.clone(),
-            }
-            .into();
-        }
-        if !is_link_end(&err) {
-            return err;
-        }
-        let code = self.process.exit_code(GRACE);
-        // What ssh said last, once it has said all of it.
-        if self.stderr_closed.recv_timeout(GRACE / 4).is_err() {
-            eprintln!("perilune: ssh to {} left stderr open", self.host);
-        }
-        RemoteError::ended(self.host.clone(), code, &self.stderr.text()).into()
+        self.state.explain(err)
     }
 
-    /// Closes ssh's input, so the proxy ends, and kills ssh if it lingers.
+    /// Closes ssh's input, so the proxy ends, and stops ssh if it lingers.
     pub(crate) fn close(&mut self) {
         self.writer = None;
-        self.process.end_soon();
+        self.closer.armed = false;
+        self.state.process.stop_after(GRACE);
     }
 
     /// The halves an attached session uses; the deadline is called off.
     pub(crate) fn split(mut self) -> Result<(Outbox, SshReader)> {
         self.deadline = None;
         let writer = self.writer.take().ok_or(ClientError::Closed)?;
-        let outbox = Outbox::start(writer, Arc::clone(&self.process));
+        // The outbox ends ssh from here on, once what it was given has gone out.
+        self.closer.armed = false;
+        let outbox = Outbox::start(writer, Arc::clone(&self.state));
         let reader = SshReader {
             reader: self.reader,
-            _process: self.process,
+            state: self.state,
         };
         Ok((outbox, reader))
     }
@@ -262,23 +267,39 @@ impl Write for SshLink {
     }
 }
 
+/// The receiving half of an attached remote session, which says why its link ended.
+pub(crate) struct SshReader {
+    reader: BufReader<ChildStdout>,
+    state: Arc<LinkState>,
+}
+
+impl SshReader {
+    /// The next message. The link ending is always an error, saying why it ended.
+    pub(crate) fn recv(&mut self) -> Result<Option<HostMessage>> {
+        match read_frame(&mut self.reader) {
+            Ok(Some(message)) => Ok(Some(message)),
+            Ok(None) => Err(self.state.explain(ClientError::Closed)),
+            Err(err) => Err(self.state.explain(err.into())),
+        }
+    }
+}
+
 fn is_link_end(err: &ClientError) -> bool {
-    use perilune_proto::FrameError;
     matches!(
         err,
         ClientError::Closed | ClientError::Io(_) | ClientError::Frame(FrameError::Io(_))
     )
 }
 
-/// Kills ssh unless the sender is dropped first.
-fn arm_deadline(process: Weak<Process>, timed_out: Arc<AtomicBool>) -> mpsc::Sender<()> {
+/// Stops ssh unless the sender is dropped first.
+fn arm_deadline(state: Weak<LinkState>) -> mpsc::Sender<()> {
     let (disarm, disarmed) = mpsc::channel::<()>();
     std::thread::spawn(move || {
         if disarmed.recv_timeout(HANDSHAKE_DEADLINE) == Err(RecvTimeoutError::Timeout)
-            && let Some(process) = process.upgrade()
+            && let Some(state) = state.upgrade()
         {
-            timed_out.store(true, Ordering::Release);
-            process.kill();
+            state.timed_out.store(true, Ordering::Release);
+            state.process.stop();
         }
     });
     disarm
@@ -324,132 +345,6 @@ fn find_magic(reader: &mut impl BufRead, limit: usize) -> io::Result<bool> {
     }
 }
 
-/// The receiving half of an attached remote session.
-pub(crate) struct SshReader {
-    reader: BufReader<ChildStdout>,
-    _process: Arc<Process>,
-}
-
-impl Read for SshReader {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        self.reader.read(buf)
-    }
-}
-
-/// Frames for ssh, written by a thread of their own so a stalled link never blocks the
-/// caller. Closing it, or dropping the last handle, closes ssh's input.
-pub(crate) struct Outbox {
-    queue: Arc<Queue>,
-    process: Arc<Process>,
-}
-
-#[derive(Default)]
-struct Queue {
-    state: Mutex<QueueState>,
-    ready: Condvar,
-}
-
-#[derive(Default)]
-struct QueueState {
-    frames: VecDeque<Vec<u8>>,
-    bytes: usize,
-    closed: bool,
-}
-
-impl Queue {
-    fn state(&self) -> MutexGuard<'_, QueueState> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// True when this call closed it.
-    fn close(&self) -> bool {
-        let mut state = self.state();
-        let was_open = !state.closed;
-        state.closed = true;
-        self.ready.notify_all();
-        was_open
-    }
-
-    fn next(&self) -> Option<Vec<u8>> {
-        let mut state = self.state();
-        loop {
-            if let Some(frame) = state.frames.pop_front() {
-                state.bytes -= frame.len();
-                return Some(frame);
-            }
-            if state.closed {
-                return None;
-            }
-            state = self
-                .ready
-                .wait(state)
-                .unwrap_or_else(PoisonError::into_inner);
-        }
-    }
-
-    /// Writes frames in order until closed and empty, or until ssh stops taking them.
-    fn write_out(&self, mut writer: impl Write) {
-        while let Some(frame) = self.next() {
-            if writer
-                .write_all(&frame)
-                .and_then(|()| writer.flush())
-                .is_err()
-            {
-                // The link is gone; the reader sees it end and reports it.
-                let mut state = self.state();
-                state.closed = true;
-                state.frames.clear();
-                state.bytes = 0;
-                return;
-            }
-        }
-    }
-}
-
-impl Outbox {
-    fn start(writer: impl Write + Send + 'static, process: Arc<Process>) -> Self {
-        let queue = Arc::new(Queue::default());
-        let writing = Arc::clone(&queue);
-        std::thread::spawn(move || writing.write_out(writer));
-        Self { queue, process }
-    }
-
-    pub(crate) fn send(&self, frame: Vec<u8>) -> Result<()> {
-        let mut state = self.queue.state();
-        if state.closed {
-            return Err(ClientError::Closed);
-        }
-        if state.bytes + frame.len() > MAX_QUEUED {
-            // Sending on after dropping this would leave a gap in what was typed, so the
-            // link ends instead.
-            state.closed = true;
-            state.frames.clear();
-            state.bytes = 0;
-            self.queue.ready.notify_all();
-            drop(state);
-            self.process.kill();
-            return Err(RemoteError::Backlog.into());
-        }
-        state.bytes += frame.len();
-        state.frames.push_back(frame);
-        self.queue.ready.notify_one();
-        Ok(())
-    }
-
-    /// Sends what is queued, then closes ssh's input and ends ssh soon after.
-    pub(crate) fn finish(&self) {
-        if self.queue.close() {
-            self.process.end_soon();
-        }
-    }
-}
-
-impl Drop for Outbox {
-    fn drop(&mut self) {
-        self.finish();
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -486,65 +381,37 @@ mod tests {
         assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
     }
 
-    fn piped(program: &str, args: &[&str]) -> (Arc<Process>, ChildStdin, ChildStdout) {
-        let mut child = Command::new(program)
-            .args(args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let stdin = child.stdin.take().unwrap();
-        let stdout = child.stdout.take().unwrap();
-        (Arc::new(Process::new(child)), stdin, stdout)
+    /// A wrapper set as `remote.ssh` that runs ssh without exec, so both hold the link.
+    fn wrapper_settings(dir: &std::path::Path) -> SshSettings {
+        let script = dir.join("ssh");
+        std::fs::write(&script, "#!/bin/sh\necho 'what it said' >&2\nsleep 60\n").unwrap();
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+        std::fs::set_permissions(&script, mode).unwrap();
+        let config = perilune_config::RemoteConfig {
+            ssh: script,
+            ..perilune_config::RemoteConfig::default()
+        };
+        SshSettings::new(&config, &"devbox".parse().unwrap())
     }
 
     #[test]
-    fn frames_go_out_in_order_and_finishing_closes_the_input() {
-        let (process, stdin, mut stdout) = piped("cat", &[]);
-        let outbox = Outbox::start(stdin, Arc::clone(&process));
-        for frame in [b"one ".to_vec(), b"two ".to_vec(), b"three".to_vec()] {
-            outbox.send(frame).unwrap();
+    fn an_ended_link_says_why_after_the_session_is_attached() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = wrapper_settings(dir.path());
+        let link = SshLink::start(&settings, &"devbox".parse().unwrap()).unwrap();
+        let (outbox, mut reader) = link.split().unwrap();
+        let said = std::time::Instant::now() + Duration::from_secs(10);
+        while reader.state.stderr.text().is_empty() {
+            assert!(std::time::Instant::now() < said, "the wrapper never spoke");
+            std::thread::sleep(Duration::from_millis(20));
         }
-        outbox.finish();
-        assert!(matches!(
-            outbox.send(b"late".to_vec()),
-            Err(ClientError::Closed)
-        ));
-        let mut seen = String::new();
-        stdout.read_to_string(&mut seen).unwrap();
-        assert_eq!(seen, "one two three");
-        assert_eq!(process.exit_code(GRACE), Some(0));
-    }
-
-    #[test]
-    fn a_stalled_link_ends_once_its_queue_is_full_instead_of_blocking() {
-        let (process, stdin, _stdout) = piped("sleep", &["30"]);
-        let outbox = Outbox::start(stdin, Arc::clone(&process));
-        let chunk = vec![0u8; 64 * 1024];
-        let started = Instant::now();
-        let refused = (0..200).find_map(|_| outbox.send(chunk.clone()).err());
-        assert!(matches!(
-            refused,
-            Some(ClientError::Remote(RemoteError::Backlog))
-        ));
-        assert!(started.elapsed() < Duration::from_secs(5));
-        // Nothing after a gap may go out, or a command could run with part of it missing.
-        assert!(matches!(
-            outbox.send(b"\r".to_vec()),
-            Err(ClientError::Closed)
-        ));
-        assert!(process.exit_code(GRACE * 2).is_none_or(|code| code != 0));
-        assert!(process.has_exited());
-    }
-
-    #[test]
-    fn the_last_handle_kills_the_child() {
-        let (process, stdin, mut stdout) = piped("sleep", &["30"]);
-        drop(stdin);
-        let started = Instant::now();
-        drop(process);
-        let mut rest = Vec::new();
-        stdout.read_to_end(&mut rest).unwrap();
-        assert!(started.elapsed() < Duration::from_secs(5));
+        // Stopping reaches the wrapper's child too, which otherwise holds the link open.
+        reader.state.process().stop();
+        let err = reader.recv().unwrap_err();
+        let ClientError::Remote(RemoteError::Ended { stderr, .. }) = err else {
+            panic!("{err:?}");
+        };
+        assert!(stderr.contains("what it said"), "{stderr}");
+        drop(outbox);
     }
 }

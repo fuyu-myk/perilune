@@ -1,0 +1,178 @@
+//! The ssh child and whatever it starts, in a process group of their own. Stopping sends
+//! the whole group SIGTERM, then SIGKILL to what is left, so a wrapper set as `remote.ssh`
+//! cannot leave a child holding the link open. The child is reaped only once nothing holds
+//! it, so until then its group id cannot pass to another process.
+
+use std::process::Child;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, waitid};
+
+/// How long the group has between SIGTERM and SIGKILL.
+const STOP_GRACE: Duration = Duration::from_secs(1);
+const POLL: Duration = Duration::from_millis(20);
+
+pub(crate) struct Process {
+    /// Taken only to be reaped, when the last holder lets go.
+    child: Mutex<Option<Child>>,
+    group: Pid,
+}
+
+impl Process {
+    /// `child` must lead its own process group, as `process_group(0)` makes it.
+    pub(crate) fn new(child: Child) -> Self {
+        Self {
+            group: Pid::from_child(&child),
+            child: Mutex::new(Some(child)),
+        }
+    }
+
+    /// Whether ssh has exited. It is not reaped, so its group stays ours to signal.
+    pub(crate) fn has_exited(&self) -> bool {
+        exit_of(self.group).is_some()
+    }
+
+    /// The exit code, waiting up to `patience` for ssh to leave.
+    pub(crate) fn exit_code(&self, patience: Duration) -> Option<i32> {
+        let deadline = Instant::now() + patience;
+        loop {
+            if let Some(code) = exit_of(self.group) {
+                return code;
+            }
+            if Instant::now() >= deadline {
+                return None;
+            }
+            std::thread::sleep(POLL);
+        }
+    }
+
+    /// SIGTERM to the group now, and SIGKILL to whatever is left a moment later.
+    pub(crate) fn stop(self: &Arc<Self>) {
+        signal(self.group, Signal::TERM);
+        let process = Arc::clone(self);
+        std::thread::spawn(move || {
+            std::thread::sleep(STOP_GRACE);
+            signal(process.group, Signal::KILL);
+        });
+    }
+
+    /// Stops ssh unless it leaves on its own within `patience`.
+    pub(crate) fn stop_after(self: &Arc<Self>, patience: Duration) {
+        let process = Arc::clone(self);
+        std::thread::spawn(move || {
+            let deadline = Instant::now() + patience;
+            while Instant::now() < deadline {
+                if process.has_exited() {
+                    return;
+                }
+                std::thread::sleep(POLL * 2);
+            }
+            process.stop();
+        });
+    }
+}
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        let slot = self.child.get_mut().unwrap_or_else(PoisonError::into_inner);
+        let Some(mut child) = slot.take() else {
+            return;
+        };
+        let group = self.group;
+        signal(group, Signal::TERM);
+        // Stopped and reaped off this thread, which may be the UI's.
+        std::thread::spawn(move || {
+            let deadline = Instant::now() + STOP_GRACE;
+            while exit_of(group).is_none() && Instant::now() < deadline {
+                std::thread::sleep(POLL);
+            }
+            signal(group, Signal::KILL);
+            if let Err(err) = child.wait() {
+                eprintln!("perilune: could not reap ssh: {err}");
+            }
+        });
+    }
+}
+
+/// `Some` once the leader has exited, with its code if it had one; it is left unreaped.
+fn exit_of(leader: Pid) -> Option<Option<i32>> {
+    let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
+    match waitid(WaitId::Pid(leader), options) {
+        Ok(Some(status)) => Some(status.exit_status()),
+        Ok(None) => None,
+        // Only a child that is already reaped has no status, which never happens before drop.
+        Err(_) => Some(None),
+    }
+}
+
+/// Signals every process in the group. One that has emptied is not an error.
+fn signal(group: Pid, signal: Signal) {
+    match kill_process_group(group, signal) {
+        Ok(()) | Err(rustix::io::Errno::SRCH) => {}
+        Err(err) => eprintln!("perilune: could not signal ssh: {err}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Read;
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+
+    use super::*;
+
+    /// A wrapper that runs its child without exec, both holding stdout, as a script set as
+    /// `remote.ssh` might.
+    fn wrapper() -> (Arc<Process>, std::process::ChildStdout) {
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", "sleep 30; echo late"])
+            .stdout(Stdio::piped())
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let stdout = child.stdout.take().unwrap();
+        (Arc::new(Process::new(child)), stdout)
+    }
+
+    #[test]
+    fn stopping_ends_the_whole_group_and_frees_the_pipe() {
+        let (process, mut stdout) = wrapper();
+        assert!(!process.has_exited());
+        let started = Instant::now();
+        process.stop();
+        let mut rest = String::new();
+        stdout.read_to_string(&mut rest).unwrap();
+        assert_eq!(rest, "", "nothing in the group lived to write");
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(process.has_exited());
+        assert_eq!(process.exit_code(Duration::ZERO), None, "ended by a signal");
+    }
+
+    #[test]
+    fn the_last_holder_ends_the_group() {
+        let (process, mut stdout) = wrapper();
+        let started = Instant::now();
+        drop(process);
+        let mut rest = String::new();
+        stdout.read_to_string(&mut rest).unwrap();
+        assert_eq!(rest, "");
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn an_exit_code_is_read_without_reaping() {
+        let child = Command::new("/bin/sh")
+            .args(["-c", "exit 3"])
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let process = Process::new(child);
+        assert_eq!(process.exit_code(Duration::from_secs(5)), Some(3));
+        assert_eq!(
+            process.exit_code(Duration::ZERO),
+            Some(3),
+            "still there to read"
+        );
+    }
+}
