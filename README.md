@@ -53,7 +53,8 @@ ln -sf "$PWD/target/release/peri" ~/.local/bin/peri
 | `peri` | Attach, offering a picker when sessions are running, or start a new one |
 | `peri new [--name NAME] [-d]` | Start a session, attached or in the background |
 | `peri attach TARGET` | Attach by id, name or id prefix; the previous client is told |
-| `peri list` | Running sessions, their state, directory and current job |
+| `peri view TARGET` | Watch a session without taking it over (see [Watching sessions](#watching-sessions)) |
+| `peri list` | Running sessions, their state, viewers, directory and current job |
 | `peri layout NAME` | Open a named layout's tabs and splits (see [Layouts](#layouts)) |
 | `peri ssh HOST` | Open a tab in Perilune whose session runs on HOST (see [Remote tabs](#remote-tabs)) |
 | `peri rename TARGET NAME`, `peri kill TARGET`, `peri prune` | Manage sessions and clean up after crashes |
@@ -172,6 +173,12 @@ A pane with `host = "devbox"` runs on that machine, as a [remote tab](#remote-ta
 `peri layout` lists layouts and `peri layout --check [NAME]` validates them; errors name the pane at fault, such as `tab 1, pane 2.1`. `peri layout --save NAME` writes the current window as a layout, with each pane's folder and session name, and each remote pane's host and folder there, ready for commands to be added. `peri config layout-schema` prints a JSON Schema for editor completion.
 
 A pane can run a [mykflow](https://github.com/fuyu-myk/mykflow) workflow, as `mkf rust/check core` does above, and a workflow run in a Perilune pane can open a layout with `run peri layout dev` (not under `mkf -q`, which captures the output that carries the request).
+
+## Watching sessions
+
+A session has one owner, the window or terminal attached to it, and any number of viewers that watch without taking over. Watch Session, in the palette or the menu bar, opens a viewer pane for any running session on this machine, one shown in another window included; `peri view TARGET` does the same in a terminal, here or over ssh, and Ctrl-\ leaves. Sessions on other machines are not listed yet, so run `peri view` there over ssh; a remote tab is an owner like any other, and shows who watches it when its host runs the same version.
+
+Viewers are read-only and see the owner's size: a smaller pane draws the screen with a smaller font, a larger one leaves margins, and `peri view` cuts it off or pads it. The owner's tab shows an eye with the number watching, a notification says when someone starts, and the tab's right-click menu or the palette hands control to one viewer, takes it back, or disconnects viewers. While a viewer has control its keys reach the session and the owner's do not; there is always one typist, and control returns to the owner when that viewer leaves. Viewer panes colour trigger matches but leave notifications and tab marks to the owner, and come back as viewers when Perilune restarts.
 
 ## Shell integration
 
