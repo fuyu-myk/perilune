@@ -203,6 +203,7 @@ impl App {
             AppEvent::ClipboardWrite { pane, text } => return self.on_clipboard_write(pane, text),
             AppEvent::Bell(pane) => return self.attention_for(pane),
             AppEvent::OpenSession { pane, session } => return self.open_session(pane, session),
+            AppEvent::OpenLayout { pane, tabs } => return self.open_sent_layout(pane, tabs),
             AppEvent::AgentsPanel(pane) => {
                 self.hide_agents_sidebar(pane);
                 self.panel_opened(pane);

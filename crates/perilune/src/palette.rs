@@ -29,6 +29,7 @@ pub enum Choice {
     NewSession,
     Attach(SessionId),
     NewTabIn(String),
+    OpenLayout(String),
 }
 
 #[derive(Debug, Clone)]
@@ -156,6 +157,12 @@ fn command_items(app: &App, window: window::Id) -> Vec<PaletteItem> {
         }));
     }
     items.extend(session_items(app, false));
+    let layouts = perilune_config::layouts::layout_names(&app.paths).unwrap_or_default();
+    items.extend(layouts.into_iter().map(|name| PaletteItem {
+        label: format!("Open layout: {name}"),
+        detail: String::new(),
+        choice: Choice::OpenLayout(name),
+    }));
     let mut directories: Vec<String> = app
         .panes
         .values()
@@ -275,6 +282,7 @@ impl App {
                 self.save_layout();
                 Task::none()
             }
+            Choice::OpenLayout(name) => self.open_named_layout(window, &name),
             Choice::NewTabIn(dir) => {
                 let pane = self.new_session_pane(window, Some(dir));
                 if let Some(state) = self.windows.get_mut(&window) {

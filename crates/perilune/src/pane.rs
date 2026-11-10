@@ -92,6 +92,8 @@ pub struct Pane {
     pub cwd: Option<String>,
     /// The machine `cwd` is on, when the shell reported one other than this.
     pub remote: Option<String>,
+    /// The session this pane was started to attach, known before the host answers.
+    attaching: Option<SessionId>,
     pub size: WinSize,
     pub clipboard: ClipboardPermission,
     pub scroll_remainder: f32,
@@ -126,6 +128,10 @@ impl Pane {
         let marks = Arc::new(Mutex::new(PromptMarks::default()));
         let released = Arc::new(AtomicBool::new(false));
         let new_session = matches!(origin, Origin::New(_));
+        let attaching = match &origin {
+            Origin::Attach(id) => Some(*id),
+            Origin::New(_) => None,
+        };
         let reported_size = Arc::new(Mutex::new(size));
         let running = Arc::new(AtomicBool::new(false));
         let tui = Arc::new(AtomicBool::new(false));
@@ -156,6 +162,7 @@ impl Pane {
             title: None,
             cwd: None,
             remote: None,
+            attaching,
             running,
             tui,
             size,
@@ -248,6 +255,11 @@ impl Pane {
 
     pub fn session_id(&self) -> Option<SessionId> {
         self.info.as_ref().map(|info| info.id)
+    }
+
+    /// Whether this pane shows `session`, or is still attaching to it.
+    pub fn shows(&self, session: SessionId) -> bool {
+        self.session_id().or(self.attaching) == Some(session)
     }
 
     /// Titles, names and directories come from the session, so hidden characters are removed.
@@ -398,6 +410,7 @@ impl Reader {
     fn feed(&self, bytes: &[u8]) {
         let mut cwd = None;
         let mut opens = Vec::new();
+        let mut layouts = Vec::new();
         let mut panels = Vec::new();
         let mut screen = self
             .screen
@@ -419,6 +432,7 @@ impl Reader {
             Some(Marker::CommandEnd { .. }) => self.running.store(false, Ordering::Release),
             Some(Marker::InputStart) => marks.input_started(term),
             Some(Marker::OpenSession(id)) => opens.extend(id.parse::<SessionId>().ok()),
+            Some(Marker::OpenLayout(tabs)) => layouts.push(tabs.clone()),
             Some(Marker::AgentsPanel) => panels.push(AppEvent::AgentsPanel(self.id)),
             Some(Marker::LogPanel) => panels.push(AppEvent::LogPanel(self.id)),
             Some(Marker::PanelClosed) => panels.push(AppEvent::PanelClosed(self.id)),
@@ -436,6 +450,12 @@ impl Reader {
             events::send(AppEvent::OpenSession {
                 pane: self.id,
                 session,
+            });
+        }
+        for tabs in layouts {
+            events::send(AppEvent::OpenLayout {
+                pane: self.id,
+                tabs,
             });
         }
         screen.flush_expired_sync();
