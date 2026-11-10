@@ -3,8 +3,11 @@
 use perilune_term::alacritty_terminal::Term;
 use perilune_term::alacritty_terminal::event::EventListener;
 use perilune_term::alacritty_terminal::grid::{Dimensions, Scroll};
-use perilune_term::alacritty_terminal::index::Point;
+use perilune_term::alacritty_terminal::index::{Column, Point, Side};
+use perilune_term::alacritty_terminal::selection::{Selection, SelectionType};
 use perilune_term::alacritty_terminal::term::TermMode;
+
+use super::keys::{Command, Page};
 
 /// Whether the terminal is in copy mode, which is alacritty's vi mode.
 pub fn is_on<T>(term: &Term<T>) -> bool {
@@ -43,10 +46,89 @@ pub fn clamp<T>(term: &mut Term<T>) {
     term.vi_mode_cursor.point = Point::new(line, column);
 }
 
+/// What a command leaves for the app once the terminal has had its part.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Stay,
+    /// Copy the text, then leave copy mode.
+    Copy(String),
+    Leave,
+}
+
+pub fn apply<T: EventListener>(term: &mut Term<T>, command: Command) -> Outcome {
+    match command {
+        Command::Motion(motion) => term.vi_motion(motion),
+        Command::Page(page) => turn_page(term, page),
+        Command::Top => term.vi_goto_point(Point::new(term.topmost_line(), Column(0))),
+        Command::Bottom => term.vi_goto_point(Point::new(term.bottommost_line(), Column(0))),
+        Command::Select(kind) => select(term, kind),
+        Command::ClearSelection => term.selection = None,
+        Command::Copy => return copied(term).map_or(Outcome::Leave, Outcome::Copy),
+        Command::Leave => return Outcome::Leave,
+        Command::G | Command::Nothing => {}
+    }
+    Outcome::Stay
+}
+
+/// Whether a selection shows; a click leaves an empty one behind.
+pub fn selecting<T>(term: &Term<T>) -> bool {
+    term.selection
+        .as_ref()
+        .is_some_and(|selection| !selection.is_empty())
+}
+
+/// The cursor moves with the text, onto the first word of its new line, as in vi.
+fn turn_page<T: EventListener>(term: &mut Term<T>, page: Page) {
+    let screen = term.screen_lines() as i32;
+    let lines = match page {
+        Page::HalfUp => screen / 2,
+        Page::HalfDown => -(screen / 2),
+        Page::Up => screen,
+        Page::Down => -screen,
+    };
+    term.vi_mode_cursor = term.vi_mode_cursor.scroll(term, lines);
+    term.scroll_display(Scroll::Delta(lines));
+}
+
+/// Selections start and end on whole cells, so a fresh one already holds the cursor's.
+fn select<T: EventListener>(term: &mut Term<T>, kind: SelectionType) {
+    let cursor = term.vi_mode_cursor.point;
+    match term
+        .selection
+        .take()
+        .filter(|selection| !selection.is_empty())
+    {
+        Some(selection) if selection.ty == kind => {}
+        Some(mut selection) => {
+            selection.ty = kind;
+            selection.include_all();
+            term.selection = Some(selection);
+        }
+        None => {
+            let mut selection = Selection::new(kind, cursor, Side::Left);
+            selection.include_all();
+            term.selection = Some(selection);
+        }
+    }
+}
+
+/// The selection's text or, without one, the line under the cursor across its wraps.
+fn copied<T>(term: &Term<T>) -> Option<String> {
+    let text = if selecting(term) {
+        term.selection_to_string()?
+    } else {
+        let cursor = term.vi_mode_cursor.point;
+        term.bounds_to_string(
+            term.line_search_left(cursor),
+            term.line_search_right(cursor),
+        )
+    };
+    (!text.is_empty()).then_some(text)
+}
+
 #[cfg(test)]
 mod tests {
-    use perilune_term::alacritty_terminal::index::{Column, Line, Side};
-    use perilune_term::alacritty_terminal::selection::{Selection, SelectionType};
+    use perilune_term::alacritty_terminal::index::Line;
     use perilune_term::alacritty_terminal::term::Config;
     use perilune_term::alacritty_terminal::vi_mode::ViMotion;
     use perilune_term::{Screen, TermSize};
@@ -103,6 +185,80 @@ mod tests {
         assert!(term.selection.is_none());
         assert_eq!(term.renderable_content().cursor.point, shell);
         assert!(term.history_size() > 0);
+    }
+
+    fn cursor(screen: &PaneScreen) -> (Point, usize) {
+        let term = screen.term();
+        (term.vi_mode_cursor.point, term.grid().display_offset())
+    }
+
+    #[test]
+    fn moving_takes_the_view_along_through_the_scrollback() {
+        let mut screen = scrollback();
+        let term = screen.term_mut();
+        enter(term);
+        let top = term.topmost_line();
+        assert_eq!(apply(term, Command::Motion(ViMotion::Up)), Outcome::Stay);
+        assert_eq!(cursor(&screen), (at(3, 2), 0));
+        let term = screen.term_mut();
+        apply(term, Command::Top);
+        assert_eq!(cursor(&screen), (Point::new(top, Column(0)), 16));
+        apply(screen.term_mut(), Command::Bottom);
+        assert_eq!(cursor(&screen), (at(4, 0), 0));
+        apply(screen.term_mut(), Command::Page(Page::HalfUp));
+        assert_eq!(cursor(&screen), (at(2, 0), 2));
+        apply(screen.term_mut(), Command::Page(Page::Up));
+        assert_eq!(cursor(&screen), (at(-3, 0), 7));
+        apply(screen.term_mut(), Command::Page(Page::Down));
+        assert_eq!(cursor(&screen), (at(2, 0), 2));
+        apply(screen.term_mut(), Command::Page(Page::HalfDown));
+        assert_eq!(cursor(&screen), (at(4, 0), 0));
+    }
+
+    #[test]
+    fn v_selects_from_the_cursor_as_it_moves_and_again_clears() {
+        let mut screen = screen_with(20, 3, b"hello world\r\nnext line");
+        let term = screen.term_mut();
+        enter(term);
+        term.vi_goto_point(at(0, 0));
+        apply(term, Command::Select(SelectionType::Simple));
+        apply(term, Command::Motion(ViMotion::SemanticRightEnd));
+        assert_eq!(copied(term).as_deref(), Some("hello"));
+        apply(term, Command::Select(SelectionType::Lines));
+        assert_eq!(copied(term).as_deref(), Some("hello world\n"), "now lines");
+        apply(term, Command::Motion(ViMotion::Down));
+        assert_eq!(copied(term).as_deref(), Some("hello world\nnext line\n"));
+        apply(term, Command::Select(SelectionType::Lines));
+        assert!(term.selection.is_none(), "the same key again clears it");
+        term.vi_goto_point(at(1, 1));
+        apply(term, Command::Select(SelectionType::Block));
+        apply(term, Command::Motion(ViMotion::Up));
+        apply(term, Command::Motion(ViMotion::Right));
+        assert_eq!(copied(term).as_deref(), Some("el\nex"));
+        assert_eq!(apply(term, Command::ClearSelection), Outcome::Stay);
+        assert!(term.selection.is_none());
+        assert!(is_on(term), "clearing the selection stays in copy mode");
+    }
+
+    #[test]
+    fn y_copies_the_selection_or_the_whole_line_under_the_cursor_and_leaves() {
+        let mut screen = screen_with(10, 4, b"abcdefghijKLM\r\n\r\nlast");
+        let term = screen.term_mut();
+        enter(term);
+        term.vi_goto_point(at(1, 1));
+        assert_eq!(
+            apply(term, Command::Copy),
+            Outcome::Copy("abcdefghijKLM".to_owned()),
+            "a wrapped line is one line"
+        );
+        term.vi_goto_point(at(2, 0));
+        assert_eq!(apply(term, Command::Copy), Outcome::Leave, "a blank line");
+        term.vi_goto_point(at(3, 0));
+        apply(term, Command::Select(SelectionType::Simple));
+        apply(term, Command::Motion(ViMotion::Right));
+        assert_eq!(apply(term, Command::Copy), Outcome::Copy("la".to_owned()));
+        assert_eq!(apply(term, Command::Leave), Outcome::Leave);
+        assert_eq!(apply(term, Command::Nothing), Outcome::Stay);
     }
 
     #[test]

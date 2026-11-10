@@ -29,6 +29,7 @@ impl App {
         match event {
             keyboard::Event::KeyPressed {
                 key,
+                modified_key,
                 modifiers,
                 text,
                 repeat,
@@ -56,6 +57,9 @@ impl App {
                 }
                 if self.files_focused(window) {
                     return self.files_key(window, &key, text.as_deref());
+                }
+                if let Some(task) = self.copy_key(window, &modified_key, modifiers) {
+                    return task;
                 }
                 self.type_key(window, &key, text.as_deref(), modifiers, repeat);
             }

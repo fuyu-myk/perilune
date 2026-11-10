@@ -96,6 +96,7 @@ pub struct Pane {
     pub clipboard: ClipboardPermission,
     pub scroll_remainder: f32,
     pub selection_anchor: Option<SelectionAnchor>,
+    pub copy: crate::copy_mode::CopyState,
     pub new_session: bool,
     released: Arc<AtomicBool>,
     /// A command is running: the shell marked one started and no prompt since.
@@ -162,6 +163,7 @@ impl Pane {
             clipboard: ClipboardPermission::Ask,
             scroll_remainder: 0.0,
             selection_anchor: None,
+            copy: crate::copy_mode::CopyState::default(),
             new_session,
             released,
             reported_size,
