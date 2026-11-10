@@ -1,3 +1,4 @@
+use perilune_term::alacritty_terminal::index::Line;
 use perilune_term::alacritty_terminal::term::Config;
 use perilune_term::{Screen, TermSize};
 
@@ -11,7 +12,7 @@ fn hints(columns: usize, text: &str) -> Vec<Hint> {
         PaneListener::default(),
     );
     screen.feed(text.as_bytes(), |_, _, _| {});
-    find(screen.term())
+    find(screen.term(), &crate::blocks::Shown::plain(screen.term()))
 }
 
 fn texts(hints: &[Hint]) -> Vec<(&str, Kind)> {

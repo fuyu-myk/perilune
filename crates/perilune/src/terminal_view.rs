@@ -13,6 +13,7 @@ use perilune_render::{FontSpec, TerminalPrimitive};
 use perilune_term::alacritty_terminal::index::Point as GridPoint;
 
 use crate::app::Message;
+use crate::blocks::Shown;
 use crate::colors::RenderPalette;
 use crate::grid::{FrameOptions, build_frame};
 use crate::pane::Pane;
@@ -148,7 +149,11 @@ impl TerminalView<'_> {
         if crate::copy_mode::is_on(screen.term()) {
             return InputMethod::Disabled;
         }
-        let (row, column) = screen.term().grid().cursor.point.into_cursor_cell();
+        let point = screen.term().grid().cursor.point;
+        let row = Shown::of(screen.term(), &self.pane.marks())
+            .row_of(point.line)
+            .unwrap_or_else(|| point.into_cursor_cell().0);
+        let column = point.column.0;
         drop(screen);
         InputMethod::Enabled {
             cursor: Rectangle::new(
@@ -364,6 +369,9 @@ impl Widget<Message, iced::Theme, iced::Renderer> for TerminalView<'_> {
         _cursor: mouse::Cursor,
         _viewport: &Rectangle,
     ) {
+        let screen = self.pane.screen();
+        // Folds are read under the same lock as the grid, so rows and lines agree.
+        let shown = Shown::of(screen.term(), &self.pane.marks());
         let options = FrameOptions {
             palette: self.palette,
             focused: self.focused,
@@ -372,8 +380,8 @@ impl Widget<Message, iced::Theme, iced::Renderer> for TerminalView<'_> {
             opacity: self.opacity,
             search_matches: &self.search_matches,
             hint_labels: &self.hint_labels,
+            shown: Some(&shown),
         };
-        let screen = self.pane.screen();
         let frame = build_frame(screen.term(), screen.images(), &options);
         drop(screen);
         let primitive = TerminalPrimitive {

@@ -7,11 +7,12 @@ use perilune_config::{AppAction, Chord, OptionAsAlt};
 use perilune_safety::paste::{analyze_paste, bracketed_payload};
 use perilune_safety::text::reveal_line;
 use perilune_term::alacritty_terminal::grid::{Dimensions, Scroll};
-use perilune_term::alacritty_terminal::index::{Column, Line, Point, Side};
+use perilune_term::alacritty_terminal::index::{Point, Side};
 use perilune_term::alacritty_terminal::selection::{Selection, SelectionType};
 use perilune_term::alacritty_terminal::term::{Term, TermMode};
 
 use crate::app::{App, Message};
+use crate::blocks::Shown;
 use crate::keys::{KeyPress, encode};
 use crate::mouse;
 use crate::overlay::Overlay;
@@ -200,7 +201,11 @@ impl App {
         let copying = mode.contains(TermMode::VI);
         let reporting = mouse::wants_reports(mode) && !pointer.modifiers.shift() && !copying;
         let offset = screen.term().grid().display_offset() as i32;
-        let point = Point::new(Line(pointer.row as i32 - offset), Column(pointer.column));
+        let point = Shown::of(screen.term(), &pane.marks()).point_at(pointer.row, pointer.column);
+        // Programs hear the row the terminal itself would show the line on.
+        let report_row = usize::try_from(point.line.0 + offset)
+            .unwrap_or(0)
+            .min(screen.term().screen_lines().saturating_sub(1));
         let hovered = matches!(pointer.kind, PointerKind::Move)
             .then(|| link_at(screen.term(), point))
             .flatten();
@@ -230,7 +235,7 @@ impl App {
                                 button,
                                 mouse::Action::Press,
                                 pointer.column,
-                                pointer.row,
+                                report_row,
                                 mods,
                                 mode,
                             )
@@ -249,9 +254,7 @@ impl App {
                     };
                     outgoing.extend(arrow.repeat(steps));
                 } else {
-                    screen
-                        .term_mut()
-                        .scroll_display(Scroll::Delta(whole as i32));
+                    crate::blocks::scroll_rows(screen.term_mut(), &pane.marks(), whole as i32);
                 }
             }
             kind if reporting => {
@@ -262,7 +265,7 @@ impl App {
                     _ => (mouse::Button::Hover, mouse::Action::Motion),
                 };
                 outgoing.extend(
-                    mouse::encode(button, action, pointer.column, pointer.row, mods, mode)
+                    mouse::encode(button, action, pointer.column, report_row, mods, mode)
                         .unwrap_or_default(),
                 );
             }
@@ -328,6 +331,9 @@ impl App {
                 }
             }
             _ => {}
+        }
+        if !reporting && matches!(pointer.kind, PointerKind::Press(_) | PointerKind::Drag(_)) {
+            crate::blocks::open_selected(screen.term(), &mut pane.marks());
         }
         drop(screen);
         if let Some(anchor) = new_anchor {
@@ -592,6 +598,8 @@ fn named_key(named: Named) -> Option<&'static str> {
 
 #[cfg(test)]
 mod tests {
+    use perilune_term::alacritty_terminal::index::{Column, Line};
+
     use super::*;
 
     #[test]

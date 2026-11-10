@@ -286,6 +286,8 @@ actions!(
         ClearScrollback = "clear-scrollback",
         PreviousPrompt = "previous-prompt",
         NextPrompt = "next-prompt",
+        FoldBlock = "fold-block",
+        UnfoldAllBlocks = "unfold-all-blocks",
         FontBigger = "font-bigger",
         FontSmaller = "font-smaller",
         FontReset = "font-reset",
@@ -495,6 +497,18 @@ mod tests {
             (AppAction::RenameTab, "rename-tab"),
             (AppAction::AddTabToNewGroup, "add-tab-to-new-group"),
             (AppAction::RemoveTabFromGroup, "remove-tab-from-group"),
+        ] {
+            assert_eq!(action.id(), id);
+            assert!(!defaults.values().any(|bound| *bound == action), "{id}");
+        }
+    }
+
+    #[test]
+    fn blocks_are_folded_from_the_palette() {
+        let defaults = default_app_bindings();
+        for (action, id) in [
+            (AppAction::FoldBlock, "fold-block"),
+            (AppAction::UnfoldAllBlocks, "unfold-all-blocks"),
         ] {
             assert_eq!(action.id(), id);
             assert!(!defaults.values().any(|bound| *bound == action), "{id}");

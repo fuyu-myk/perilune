@@ -10,15 +10,17 @@ use perilune_term::ImageStore;
 use perilune_term::alacritty_terminal::Term;
 use perilune_term::alacritty_terminal::event::EventListener;
 use perilune_term::alacritty_terminal::grid::Dimensions;
-use perilune_term::alacritty_terminal::index::Point;
+use perilune_term::alacritty_terminal::index::{Column, Line, Point};
 use perilune_term::alacritty_terminal::term::cell::{Cell, Flags};
 use perilune_term::alacritty_terminal::vte::ansi::{
     Color, CursorShape as TermCursorShape, NamedColor,
 };
 use perilune_term::placeholder::{self, Slot};
 
+use crate::blocks::Shown;
 use crate::colors::{RenderPalette, dim};
 use crate::copy_mode;
+use crate::folds::{Fold, Row};
 
 pub struct FrameOptions<'a> {
     pub palette: &'a RenderPalette,
@@ -29,6 +31,8 @@ pub struct FrameOptions<'a> {
     pub search_matches: &'a [(Point, Point)],
     /// Labels drawn over the cells they start on, for hints.
     pub hint_labels: &'a [(Point, String)],
+    /// The rows to draw, with folds; every line in the terminal's viewport when absent.
+    pub shown: Option<&'a Shown>,
 }
 
 pub fn build_frame<L: EventListener>(
@@ -38,68 +42,150 @@ pub fn build_frame<L: EventListener>(
 ) -> GridFrame {
     let content = term.renderable_content();
     let palette = options.palette;
-    let offset = content.display_offset as i32;
-    let selection = content.selection;
+    let plain;
+    let shown = match options.shown {
+        Some(shown) => shown,
+        None => {
+            plain = Shown::plain(term);
+            &plain
+        }
+    };
     let mut cells = Vec::with_capacity(term.columns() * term.screen_lines() / 2);
     let mut spans = ImageSpans::default();
+    let drawing = Drawing {
+        options,
+        selection: content.selection,
+        colors: content.colors,
+    };
 
-    for indexed in content.display_iter {
-        let cell = &indexed.cell;
-        if spans.add(indexed.point.line.0 + offset, indexed.point.column.0, cell) {
-            continue;
+    for (row, drawn) in shown.view.rows().iter().enumerate() {
+        match drawn {
+            Row::Line(_) => {
+                let line = shown.line_at(row);
+                if let Ok(row) = u16::try_from(row) {
+                    drawing.line(term, line, row, &mut cells, &mut spans);
+                }
+            }
+            Row::Fold(fold) => summary(&mut cells, row, *fold, palette, term.columns()),
+            Row::Blank => {}
         }
-        if cell
-            .flags
-            .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
-        {
-            continue;
-        }
-        let row = indexed.point.line.0 + offset;
-        if row < 0 {
-            continue;
-        }
-        let selected = selection.is_some_and(|range| range.contains(indexed.point));
-        let matched = options
-            .search_matches
-            .iter()
-            .any(|(start, end)| *start <= indexed.point && indexed.point <= *end);
-        let style = style_of(cell, palette, content.colors, selected, matched);
-        let blank = cell.c == ' ' || cell.c == '\0';
-        let decorated = style.underline != Underline::None || style.strikethrough;
-        if blank && style.bg.is_none() && !decorated && cell.zerowidth().is_none() {
-            continue;
-        }
-        cells.push(FrameCell {
-            row: row as u16,
-            column: indexed.point.column.0 as u16,
-            ch: if blank || cell.flags.contains(Flags::HIDDEN) {
-                ' '
-            } else {
-                cell.c
-            },
-            combining: cell
-                .zerowidth()
-                .map(|chars| chars.iter().collect::<String>().into_boxed_str()),
-            style,
-        });
     }
 
-    label(&mut cells, options, offset, term.columns());
+    label(&mut cells, options, shown, term.columns());
     GridFrame {
         columns: term.columns() as u16,
         rows: term.screen_lines() as u16,
         background: palette.resolve(Color::Named(NamedColor::Background), content.colors),
         opacity: options.opacity,
         padding: options.padding,
-        cursor: cursor_frame(term, &content.cursor, offset, options, content.colors),
-        cursor_cell: cursor_cell(term, &content.cursor, offset),
+        cursor: cursor_frame(term, &content.cursor, shown, options, content.colors),
+        cursor_cell: cursor_cell(term, &content.cursor, shown),
         cells,
         images: spans.into_images(images),
     }
 }
 
+/// What every cell drawn in one frame shares.
+struct Drawing<'a> {
+    options: &'a FrameOptions<'a>,
+    selection: Option<perilune_term::alacritty_terminal::selection::SelectionRange>,
+    colors: &'a perilune_term::alacritty_terminal::term::color::Colors,
+}
+
+impl Drawing<'_> {
+    /// The cells of terminal line `line`, drawn on `row`.
+    fn line<L>(
+        &self,
+        term: &Term<L>,
+        line: Line,
+        row: u16,
+        cells: &mut Vec<FrameCell>,
+        spans: &mut ImageSpans,
+    ) {
+        let grid_row = &term.grid()[line];
+        for column in 0..term.columns() {
+            let point = Point::new(line, Column(column));
+            let cell = &grid_row[Column(column)];
+            if spans.add(i32::from(row), column, cell) {
+                continue;
+            }
+            if cell
+                .flags
+                .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+            {
+                continue;
+            }
+            let selected = self.selection.is_some_and(|range| range.contains(point));
+            let matched = self
+                .options
+                .search_matches
+                .iter()
+                .any(|(start, end)| *start <= point && point <= *end);
+            let style = style_of(cell, self.options.palette, self.colors, selected, matched);
+            let blank = cell.c == ' ' || cell.c == '\0';
+            let decorated = style.underline != Underline::None || style.strikethrough;
+            if blank && style.bg.is_none() && !decorated && cell.zerowidth().is_none() {
+                continue;
+            }
+            cells.push(FrameCell {
+                row,
+                column: column as u16,
+                ch: if blank || cell.flags.contains(Flags::HIDDEN) {
+                    ' '
+                } else {
+                    cell.c
+                },
+                combining: cell
+                    .zerowidth()
+                    .map(|chars| chars.iter().collect::<String>().into_boxed_str()),
+                style,
+            });
+        }
+    }
+}
+
+/// A fold's one row: how many lines it hides, dimmed.
+fn summary(
+    cells: &mut Vec<FrameCell>,
+    row: usize,
+    fold: Fold,
+    palette: &RenderPalette,
+    columns: usize,
+) {
+    let Ok(row) = u16::try_from(row) else {
+        return;
+    };
+    let lines = fold.lines();
+    let text = format!("… {lines} {}", if lines == 1 { "line" } else { "lines" });
+    let style = CellStyle {
+        fg: dim(palette.foreground),
+        bg: None,
+        bold: false,
+        italic: false,
+        underline: Underline::None,
+        underline_color: None,
+        strikethrough: false,
+        wide: false,
+    };
+    cells.extend(
+        text.chars()
+            .take(columns)
+            .enumerate()
+            .filter(|(_, ch)| *ch != ' ')
+            .filter_map(|(column, ch)| {
+                Some(FrameCell {
+                    row,
+                    column: u16::try_from(column).ok()?,
+                    ch,
+                    combining: None,
+                    style,
+                })
+            }),
+    );
+}
+
 /// Hint labels over the cells they start on, in colours that stand out from any text.
-fn label(cells: &mut Vec<FrameCell>, options: &FrameOptions<'_>, offset: i32, columns: usize) {
+fn label(cells: &mut Vec<FrameCell>, options: &FrameOptions<'_>, shown: &Shown, columns: usize) {
     let palette = options.palette;
     let style = CellStyle {
         fg: palette.background,
@@ -112,8 +198,7 @@ fn label(cells: &mut Vec<FrameCell>, options: &FrameOptions<'_>, offset: i32, co
         wide: false,
     };
     for (start, text) in options.hint_labels {
-        let row = start.line.0 + offset;
-        let Ok(row) = u16::try_from(row) else {
+        let Some(Ok(row)) = shown.row_of(start.line).map(u16::try_from) else {
             continue;
         };
         for (index, ch) in text.chars().enumerate() {
@@ -260,24 +345,21 @@ fn style_of(
 fn cursor_cell<L>(
     term: &Term<L>,
     cursor: &perilune_term::alacritty_terminal::term::RenderableCursor,
-    offset: i32,
+    shown: &Shown,
 ) -> Option<(u16, u16)> {
-    let row = cursor.point.line.0 + offset;
     let hidden = cursor.shape == TermCursorShape::Hidden && !copy_mode::is_on(term);
-    if row < 0 || row >= term.screen_lines() as i32 || hidden {
-        return None;
-    }
-    Some((row as u16, cursor.point.column.0 as u16))
+    let row = shown.row_of(cursor.point.line).filter(|_| !hidden)?;
+    Some((u16::try_from(row).ok()?, cursor.point.column.0 as u16))
 }
 
 fn cursor_frame<L>(
     term: &Term<L>,
     cursor: &perilune_term::alacritty_terminal::term::RenderableCursor,
-    offset: i32,
+    shown: &Shown,
     options: &FrameOptions<'_>,
     overrides: &perilune_term::alacritty_terminal::term::color::Colors,
 ) -> Option<CursorFrame> {
-    let (row, column) = cursor_cell(term, cursor, offset)?;
+    let (row, column) = cursor_cell(term, cursor, shown)?;
     let copying = copy_mode::is_on(term);
     if options.focused && !options.cursor_visible && !copying {
         return None;
@@ -337,6 +419,7 @@ mod tests {
             opacity: 1.0,
             search_matches: &[],
             hint_labels: &[],
+            shown: None,
         };
         build_frame(screen.term(), screen.images(), &options)
     }
@@ -380,6 +463,7 @@ mod tests {
             opacity: 1.0,
             search_matches: &[],
             hint_labels: &[],
+            shown: None,
         };
         build_frame(screen.term(), screen.images(), &options)
     }
@@ -433,6 +517,53 @@ mod tests {
     }
 
     #[test]
+    fn a_fold_draws_as_one_dim_row_saying_how_many_lines_it_hides() {
+        let mut screen = Screen::new(
+            TermSize::new(20, 4),
+            Config::default(),
+            PaneListener::default(),
+        );
+        let mut marks = crate::marks::PromptMarks::default();
+        let session = "\x1b]133;A\x07$ \x1b]133;B\x07ls\r\n\x1b]133;C;cmdline_url=ls\x07a\r\nb\r\n\x1b]133;D;0\x07\x1b]133;A\x07$ \x1b]133;B\x07";
+        screen.feed(session.as_bytes(), |term, _, marker| {
+            marks.observe(term, marker)
+        });
+        let id = crate::blocks::Shown::of(screen.term(), &marks).blocks[0].id;
+        marks.set_folded(id, true);
+        let shown = crate::blocks::Shown::of(screen.term(), &marks);
+        let palette = RenderPalette::from_theme(&Theme::default_dark());
+        let options = FrameOptions {
+            palette: &palette,
+            focused: true,
+            cursor_visible: true,
+            padding: 0.0,
+            opacity: 1.0,
+            search_matches: &[],
+            hint_labels: &[],
+            shown: Some(&shown),
+        };
+        let frame = build_frame(screen.term(), screen.images(), &options);
+        let row = |row: u16| -> String {
+            frame
+                .cells
+                .iter()
+                .filter(|cell| cell.row == row)
+                .map(|cell| cell.ch)
+                .collect()
+        };
+        assert_eq!(row(0), "$ls");
+        assert_eq!(row(1), "…2lines");
+        assert_eq!(row(2), "$");
+        let summary = frame.cells.iter().find(|cell| cell.row == 1).unwrap();
+        assert_eq!(summary.style.fg, dim(palette.foreground));
+        assert_eq!(
+            frame.cursor_cell,
+            Some((2, 2)),
+            "the cursor moves up with the fold"
+        );
+    }
+
+    #[test]
     fn hint_labels_cover_the_text_they_start_on() {
         let mut screen = Screen::new(
             TermSize::new(10, 3),
@@ -451,6 +582,7 @@ mod tests {
             opacity: 1.0,
             search_matches: &[],
             hint_labels: &labels,
+            shown: None,
         };
         let frame = build_frame(screen.term(), screen.images(), &options);
         let at = |column: u16| {

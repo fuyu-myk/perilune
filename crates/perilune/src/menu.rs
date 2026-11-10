@@ -89,6 +89,8 @@ mod native {
         Some(("Copy Mode", AppAction::CopyMode)),
         Some(("Previous Prompt", AppAction::PreviousPrompt)),
         Some(("Next Prompt", AppAction::NextPrompt)),
+        Some(("Fold Block", AppAction::FoldBlock)),
+        Some(("Unfold All Blocks", AppAction::UnfoldAllBlocks)),
         None,
         Some(("Reload Settings", AppAction::ReloadConfig)),
     ];

@@ -154,6 +154,12 @@ impl App {
         };
         state.missing = found.is_none() && state.current.is_none();
         if let Some(found) = found {
+            crate::blocks::open_lines(
+                term,
+                &mut pane.marks(),
+                found.start().line,
+                found.end().line,
+            );
             highlight(term, &found);
             state.current = Some(found);
         }

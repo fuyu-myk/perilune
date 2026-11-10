@@ -1,0 +1,360 @@
+use perilune_term::alacritty_terminal::term::Config;
+use perilune_term::{Screen, TermSize};
+
+use super::*;
+use crate::pane::PaneListener;
+
+const PROMPT: &str = "\x1b]133;A\x07$ \x1b]133;B\x07";
+
+fn screen(columns: usize, lines: usize, history: usize) -> Screen<PaneListener> {
+    Screen::new(
+        TermSize::new(columns, lines),
+        Config {
+            scrolling_history: history,
+            ..Config::default()
+        },
+        PaneListener::default(),
+    )
+}
+
+fn feed(screen: &mut Screen<PaneListener>, marks: &mut PromptMarks, bytes: &str) {
+    screen.feed(bytes.as_bytes(), |term, _, marker| {
+        marks.observe(term, marker)
+    });
+}
+
+/// A prompt, a command typed at it, its output and its end.
+fn command(name: &str, output: &[&str]) -> String {
+    let mut text = format!("{PROMPT}{name}\r\n\x1b]133;C;cmdline_url={name}\x07");
+    for line in output {
+        text.push_str(line);
+        text.push_str("\r\n");
+    }
+    text.push_str("\x1b]133;D;0\x07");
+    text
+}
+
+fn bottom(screen: &Screen<PaneListener>) -> i64 {
+    text::cursor_point(screen.term()).0
+}
+
+fn blocks(screen: &Screen<PaneListener>, marks: &PromptMarks) -> Vec<Block> {
+    marks.blocks(bottom(screen))
+}
+
+fn line_text(screen: &Screen<PaneListener>, line: i64) -> String {
+    text::logical_text(screen.term(), line, 80).unwrap_or_default()
+}
+
+#[test]
+fn blocks_run_from_one_prompt_to_the_next() {
+    let (mut screen, mut marks) = (screen(20, 10, 100), PromptMarks::default());
+    let session = format!(
+        "{}{}{PROMPT}",
+        command("ls", &["a", "b"]),
+        command("pwd", &["/x"])
+    );
+    feed(&mut screen, &mut marks, &session);
+    let blocks = blocks(&screen, &marks);
+    assert_eq!(blocks.len(), 3);
+    let ls = &blocks[0];
+    assert_eq!(
+        (ls.prompt, ls.input, ls.output, ls.end),
+        (0, Some((0, 2)), Some(1), 2)
+    );
+    assert_eq!(ls.command.as_deref(), Some("ls"));
+    assert_eq!(ls.state, BlockState::Finished);
+    assert_eq!(ls.head(), (0, 0));
+    let pwd = &blocks[1];
+    assert_eq!(
+        (pwd.prompt, pwd.output_lines(), pwd.end),
+        (3, Some((4, 4)), 4)
+    );
+    let waiting = &blocks[2];
+    assert_eq!((waiting.prompt, waiting.state), (5, BlockState::Prompt));
+    assert_eq!(waiting.input, Some((5, 2)));
+}
+
+#[test]
+fn a_command_runs_until_it_ends_or_the_next_prompt_starts() {
+    let (mut screen, mut marks) = (screen(20, 10, 100), PromptMarks::default());
+    feed(
+        &mut screen,
+        &mut marks,
+        &format!("{PROMPT}sleep\r\n\x1b]133;C\x07zz\r\n"),
+    );
+    let running = &blocks(&screen, &marks)[0];
+    assert_eq!(running.state, BlockState::Running);
+    assert_eq!(running.command, None, "the shell did not say");
+    assert_eq!(running.output_lines(), Some((1, 2)), "down to the cursor");
+    feed(&mut screen, &mut marks, PROMPT);
+    assert_eq!(blocks(&screen, &marks)[0].state, BlockState::Finished);
+}
+
+#[test]
+fn return_on_an_empty_line_leaves_a_prompt_and_a_redrawn_prompt_replaces_itself() {
+    let (mut screen, mut marks) = (screen(20, 10, 100), PromptMarks::default());
+    feed(&mut screen, &mut marks, &format!("{PROMPT}\r\n{PROMPT}"));
+    assert_eq!(blocks(&screen, &marks).len(), 2);
+    feed(&mut screen, &mut marks, &format!("\r\x1b[K{PROMPT}"));
+    let blocks = blocks(&screen, &marks);
+    assert_eq!(blocks.len(), 2, "drawn again on the same line");
+    assert!(blocks.iter().all(|block| block.state == BlockState::Prompt));
+}
+
+#[test]
+fn markers_from_full_screen_programs_are_not_the_shells() {
+    let (mut screen, mut marks) = (screen(20, 10, 100), PromptMarks::default());
+    feed(
+        &mut screen,
+        &mut marks,
+        &format!("\x1b[?1049h{}\x1b[?1049l", command("vim", &["x"])),
+    );
+    assert!(blocks(&screen, &marks).is_empty());
+}
+
+#[test]
+fn folds_follow_their_block_as_history_rotates_and_go_with_it() {
+    let (mut screen, mut marks) = (screen(20, 4, 12), PromptMarks::default());
+    for index in 0..3 {
+        feed(
+            &mut screen,
+            &mut marks,
+            &command(&format!("cmd{index}"), &["out", "more"]),
+        );
+    }
+    let folded = blocks(&screen, &marks)[1].id;
+    marks.set_folded(folded, true);
+    for index in 3..6 {
+        feed(
+            &mut screen,
+            &mut marks,
+            &command(&format!("cmd{index}"), &["out", "more"]),
+        );
+    }
+    let blocks = blocks(&screen, &marks);
+    let block = blocks.iter().find(|block| block.id == folded).unwrap();
+    assert_eq!(line_text(&screen, block.prompt), "$ cmd1");
+    assert_eq!(line_text(&screen, block.output.unwrap()), "out");
+    assert!(block.fold().is_some(), "still folded");
+    for block in &blocks {
+        assert_eq!(
+            line_text(&screen, block.prompt),
+            format!("$ {}", block.command.as_deref().unwrap())
+        );
+    }
+    for index in 6..12 {
+        feed(
+            &mut screen,
+            &mut marks,
+            &command(&format!("cmd{index}"), &["out", "more"]),
+        );
+    }
+    let blocks = super::tests::blocks(&screen, &marks);
+    assert!(blocks.iter().all(|block| block.id != folded), "rotated out");
+    assert!(blocks.iter().all(|block| !block.folded));
+    let last = blocks.last().unwrap();
+    assert_eq!(line_text(&screen, last.prompt), "$ cmd11");
+}
+
+#[test]
+fn clearing_the_scrollback_forgets_the_blocks_it_held() {
+    let (mut screen, mut marks) = (screen(20, 4, 100), PromptMarks::default());
+    for index in 0..4 {
+        feed(
+            &mut screen,
+            &mut marks,
+            &command(&format!("cmd{index}"), &["out"]),
+        );
+    }
+    feed(
+        &mut screen,
+        &mut marks,
+        &format!("\x1b[H\x1b[2J\x1b[3J{PROMPT}"),
+    );
+    let blocks = blocks(&screen, &marks);
+    assert_eq!(blocks.len(), 1);
+    assert_eq!(blocks[0].state, BlockState::Prompt);
+}
+
+#[test]
+fn a_width_change_finds_each_block_again_and_clears_folds() {
+    let (mut screen, mut marks) = (screen(10, 6, 100), PromptMarks::default());
+    feed(
+        &mut screen,
+        &mut marks,
+        &command("ls", &["abcdefghijklmnop", "x"]),
+    );
+    feed(
+        &mut screen,
+        &mut marks,
+        &command("pwd", &["/a/very/long/path/name"]),
+    );
+    feed(&mut screen, &mut marks, PROMPT);
+    marks.set_folded(blocks(&screen, &marks)[0].id, true);
+    screen.resize(TermSize::new(5, 6));
+    marks.resized(screen.term(), true);
+    let blocks = blocks(&screen, &marks);
+    assert_eq!(
+        blocks.len(),
+        2,
+        "the waiting prompt is drawn again by the shell"
+    );
+    assert_eq!(line_text(&screen, blocks[0].prompt), "$ ls");
+    assert_eq!(
+        line_text(&screen, blocks[0].output.unwrap()),
+        "abcdefghijklmnop"
+    );
+    assert_eq!(line_text(&screen, blocks[1].prompt), "$ pwd");
+    assert_eq!(blocks[1].input, Some((blocks[1].prompt, 2)));
+    assert!(blocks.iter().all(|block| !block.folded));
+    screen.resize(TermSize::new(30, 6));
+    marks.resized(screen.term(), true);
+    let wider = super::tests::blocks(&screen, &marks);
+    assert_eq!(
+        line_text(&screen, wider[1].output.unwrap()),
+        "/a/very/long/path/name"
+    );
+}
+
+#[test]
+fn unfolding_lines_opens_only_the_folds_holding_them() {
+    let (mut screen, mut marks) = (screen(20, 20, 100), PromptMarks::default());
+    feed(&mut screen, &mut marks, &command("a", &["1", "2"]));
+    feed(&mut screen, &mut marks, &command("b", &["3", "4"]));
+    feed(&mut screen, &mut marks, PROMPT);
+    let ids: Vec<u64> = blocks(&screen, &marks)
+        .iter()
+        .map(|block| block.id)
+        .collect();
+    marks.set_folded(ids[0], true);
+    marks.set_folded(ids[1], true);
+    marks.unfold_lines(5, 5, bottom(&screen));
+    let folded: Vec<bool> = blocks(&screen, &marks)
+        .iter()
+        .map(|block| block.folded)
+        .collect();
+    assert_eq!(folded, [true, false, false]);
+    marks.unfold_all();
+    assert!(blocks(&screen, &marks).iter().all(|block| !block.folded));
+}
+
+#[test]
+fn a_burst_that_moves_lines_further_than_a_screenful_keeps_the_blocks() {
+    let (mut screen, mut marks) = (screen(20, 4, 9000), PromptMarks::default());
+    let filler: String = (0..9000).map(|n| format!("{n}\r\n")).collect();
+    feed(&mut screen, &mut marks, &filler);
+    feed(&mut screen, &mut marks, &command("ls", &["a"]));
+    feed(
+        &mut screen,
+        &mut marks,
+        &format!("{PROMPT}seq\r\n\x1b]133;C;cmdline_url=seq\x07"),
+    );
+    let burst: String = (0..6000).map(|n| format!("{n}\r\n")).collect();
+    feed(&mut screen, &mut marks, &burst);
+    let blocks = blocks(&screen, &marks);
+    assert_eq!(blocks.len(), 2);
+    assert_eq!(line_text(&screen, blocks[0].prompt), "$ ls");
+    assert_eq!(line_text(&screen, blocks[1].prompt), "$ seq");
+    assert_eq!(blocks[1].state, BlockState::Running);
+}
+
+#[test]
+fn a_prompt_erased_on_screen_takes_only_its_own_block() {
+    let (mut screen, mut marks) = (screen(20, 4, 100), PromptMarks::default());
+    for index in 0..4 {
+        feed(
+            &mut screen,
+            &mut marks,
+            &command(&format!("cmd{index}"), &["out"]),
+        );
+    }
+    feed(&mut screen, &mut marks, &format!("\x1b[H\x1b[J{PROMPT}"));
+    let blocks = blocks(&screen, &marks);
+    let prompts: Vec<String> = blocks
+        .iter()
+        .map(|block| line_text(&screen, block.prompt))
+        .collect();
+    assert_eq!(
+        prompts[..2],
+        ["$ cmd0", "$ cmd1"],
+        "still in the scrollback"
+    );
+    assert_eq!(
+        blocks.last().map(|block| block.state),
+        Some(BlockState::Prompt)
+    );
+}
+
+#[test]
+fn a_prompt_redrawn_without_its_start_still_opens_a_block() {
+    let (mut screen, mut marks) = (screen(20, 6, 100), PromptMarks::default());
+    feed(&mut screen, &mut marks, &command("ls", &["a"]));
+    feed(&mut screen, &mut marks, PROMPT);
+    screen.resize(TermSize::new(15, 6));
+    marks.resized(screen.term(), true);
+    feed(
+        &mut screen,
+        &mut marks,
+        "\r\x1b[K$ \x1b]133;B\x07pwd\r\n\x1b]133;C;cmdline_url=pwd\x07/x\r\n",
+    );
+    let blocks = blocks(&screen, &marks);
+    assert_eq!(blocks.len(), 2);
+    assert_eq!(blocks[1].command.as_deref(), Some("pwd"));
+    assert_eq!(blocks[1].state, BlockState::Running);
+    assert_eq!(line_text(&screen, blocks[1].prompt), "$ pwd");
+}
+
+#[test]
+fn a_shorter_pane_with_full_scrollback_keeps_blocks_in_place() {
+    let (mut screen, mut marks) = (screen(20, 6, 10), PromptMarks::default());
+    for index in 0..6 {
+        feed(
+            &mut screen,
+            &mut marks,
+            &command(&format!("cmd{index}"), &["out"]),
+        );
+    }
+    screen.resize(TermSize::new(20, 3));
+    marks.resized(screen.term(), false);
+    let blocks = blocks(&screen, &marks);
+    assert!(!blocks.is_empty());
+    for block in blocks {
+        let name = block.command.as_deref().unwrap_or_default().to_owned();
+        assert_eq!(line_text(&screen, block.prompt), format!("$ {name}"));
+    }
+}
+
+#[test]
+fn a_prompt_starting_with_a_blank_line_is_known_by_its_text() {
+    let (mut screen, mut marks) = (screen(20, 10, 100), PromptMarks::default());
+    let spaced = "\x1b]133;A\x07\r\n$ \x1b]133;B\x07";
+    feed(
+        &mut screen,
+        &mut marks,
+        &format!("{spaced}ls\r\n\x1b]133;C;cmdline_url=ls\x07a\r\n\x1b]133;D;0\x07{spaced}"),
+    );
+    let blocks = blocks(&screen, &marks);
+    assert_eq!(line_text(&screen, blocks[0].prompt), "$ ls");
+    assert_eq!(blocks[0].output_lines(), Some((2, 2)));
+}
+
+#[test]
+fn a_much_narrower_pane_still_finds_its_blocks() {
+    let (mut screen, mut marks) = (screen(30, 6, 200), PromptMarks::default());
+    let long = "0123456789".repeat(3);
+    feed(
+        &mut screen,
+        &mut marks,
+        &command("ls", &[&long, &long, &long]),
+    );
+    feed(&mut screen, &mut marks, &command("pwd", &[&long, &long]));
+    feed(&mut screen, &mut marks, PROMPT);
+    screen.resize(TermSize::new(8, 6));
+    marks.resized(screen.term(), true);
+    let blocks = blocks(&screen, &marks);
+    assert_eq!(blocks.len(), 2);
+    assert_eq!(line_text(&screen, blocks[0].prompt), "$ ls");
+    assert_eq!(line_text(&screen, blocks[1].prompt), "$ pwd");
+    assert_eq!(line_text(&screen, blocks[1].output.unwrap()), long);
+}

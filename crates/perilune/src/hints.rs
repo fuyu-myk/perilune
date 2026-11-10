@@ -6,10 +6,11 @@ use iced::keyboard::Key;
 use iced::{Task, window};
 use perilune_term::alacritty_terminal::Term;
 use perilune_term::alacritty_terminal::grid::Dimensions;
-use perilune_term::alacritty_terminal::index::{Boundary, Column, Direction, Line, Point};
+use perilune_term::alacritty_terminal::index::{Boundary, Column, Direction, Point};
 use perilune_term::alacritty_terminal::term::search::{RegexIter, RegexSearch};
 
 use crate::app::{App, Message};
+use crate::blocks::Shown;
 use crate::overlay::Overlay;
 use crate::pane::PaneId;
 
@@ -67,15 +68,17 @@ impl HintsState {
     }
 }
 
-/// Everything worth a hint on the visible screen: URLs first, then paths and hashes
-/// that do not overlap them, labelled from the bottom up so the nearest get the easiest.
-pub fn find<T>(term: &Term<T>) -> Vec<Hint> {
-    let offset = i32::try_from(term.grid().display_offset()).unwrap_or(0);
-    let top = Point::new(Line(-offset), Column(0));
+/// Everything worth a hint on the drawn rows: URLs first, then paths and hashes that do
+/// not overlap them, labelled from the bottom up so the nearest get the easiest. Text a
+/// fold hides gets none.
+pub fn find<T>(term: &Term<T>, shown: &Shown) -> Vec<Hint> {
+    let rows = shown.view.rows().len().saturating_sub(1);
+    let top = Point::new(shown.line_at(0), Column(0));
     let bottom = Point::new(
-        Line(i32::try_from(term.screen_lines()).unwrap_or(1) - 1 - offset),
+        shown.line_at(rows),
         Column(term.columns().saturating_sub(1)),
     );
+    let drawn = |point: Point| shown.row_of(point.line).is_some();
     let mut found: Vec<(Point, Point, String, Kind)> = Vec::new();
     for (pattern, kind) in [(URL, Kind::Url), (PATH, Kind::Path), (HASH, Kind::Hash)] {
         let Ok(mut regex) = RegexSearch::new(pattern) else {
@@ -83,6 +86,9 @@ pub fn find<T>(term: &Term<T>) -> Vec<Hint> {
         };
         for found_match in RegexIter::new(top, bottom, Direction::Right, term, &mut regex) {
             let (start, end) = (*found_match.start(), *found_match.end());
+            if !(drawn(start) && drawn(end)) {
+                continue;
+            }
             let Some((end, text)) = trimmed(term, start, end, kind) else {
                 continue;
             };
@@ -158,7 +164,8 @@ impl App {
         };
         let hints = {
             let screen = pane.screen();
-            find(screen.term())
+            let shown = Shown::of(screen.term(), &pane.marks());
+            find(screen.term(), &shown)
         };
         if hints.is_empty() {
             self.notice = Some("No links, paths or hashes on screen.".into());

@@ -30,7 +30,8 @@ fn floating_rule(action: AppAction) -> Floating {
         | Unbound => Floating::Keep,
         ClosePane | CloseTab | EndSession | MovePaneToTab | MovePaneToWindow | ZoomPane
         | FocusLeft | FocusRight | FocusUp | FocusDown | ResizeLeft | ResizeRight | ResizeUp
-        | ResizeDown | PreviousPrompt | NextPrompt | CopyLastOutput => Floating::Close,
+        | ResizeDown | PreviousPrompt | NextPrompt | CopyLastOutput | FoldBlock
+        | UnfoldAllBlocks => Floating::Close,
         RenameTab | AddTabToNewGroup | RemoveTabFromGroup => Floating::CloseAndGo,
         _ => Floating::CloseAndGo,
     }
@@ -216,6 +217,7 @@ impl App {
                     let term = screen.term_mut();
                     term.scroll_display(Scroll::Bottom);
                     term.grid_mut().clear_history();
+                    pane.marks().clear();
                     drop(screen);
                     pane.send(b"\x0c");
                 }
@@ -228,6 +230,9 @@ impl App {
                 if let Some(pane) = pane.and_then(|pane| self.panes.get(&pane)) {
                     pane.jump_to_prompt(action == PreviousPrompt);
                 }
+            }
+            FoldBlock | UnfoldAllBlocks => {
+                return self.block_action(window, action);
             }
             FontBigger => self.adjust_font(1.0),
             FontSmaller => self.adjust_font(-1.0),
@@ -369,5 +374,12 @@ mod tests {
             assert_eq!(floating_rule(tabs), Floating::CloseAndGo, "{tabs:?}");
         }
         assert_eq!(floating_rule(AppAction::Find), Floating::CloseAndGo);
+    }
+
+    #[test]
+    fn block_actions_behind_the_floating_list_only_close_it() {
+        for blocks in [AppAction::FoldBlock, AppAction::UnfoldAllBlocks] {
+            assert_eq!(floating_rule(blocks), Floating::Close, "{blocks:?}");
+        }
     }
 }

@@ -12,6 +12,7 @@ use perilune_config::Paths;
 use perilune_proto::{AttachRequest, HostMessage, SessionId, SessionInfo, WinSize};
 use perilune_safety::text::strip;
 use perilune_term::alacritty_terminal::event::{Event as TermEvent, EventListener, WindowSize};
+use perilune_term::alacritty_terminal::grid::Dimensions;
 use perilune_term::alacritty_terminal::index::Point as GridPoint;
 use perilune_term::alacritty_terminal::selection::{Selection, SelectionType};
 use perilune_term::alacritty_terminal::term::{Config as TermConfig, TermMode};
@@ -183,13 +184,16 @@ impl Pane {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
+    /// The pane's blocks. Lock the screen first, as the reader does.
+    pub fn marks(&self) -> MutexGuard<'_, PromptMarks> {
+        self.marks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
     pub fn jump_to_prompt(&self, earlier: bool) {
         let mut screen = self.screen();
-        let mut marks = self
-            .marks
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        marks.jump(screen.term_mut(), earlier);
+        crate::blocks::jump(screen.term_mut(), &mut self.marks(), earlier);
     }
 
     /// Types `bytes` only while process group `group` holds the terminal; the host
@@ -240,7 +244,9 @@ impl Pane {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = size;
         let mut screen = self.screen();
+        let width_changed = usize::from(size.cols) != screen.term().columns();
         screen.resize(TermSize::new(size.cols.into(), size.rows.into()));
+        self.marks().resized(screen.term(), width_changed);
         let (cell_width, cell_height) = size.cell_pixels();
         screen.set_cell_size(cell_width, cell_height);
         drop(screen);
@@ -427,23 +433,23 @@ impl Reader {
             .marks
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        screen.feed(bytes, |term, _, marker| match marker {
-            Some(Marker::WorkingDirectory { host, path }) => {
-                cwd = Some((host.clone(), path.clone()))
+        screen.feed(bytes, |term, _, marker| {
+            marks.observe(term, marker);
+            match marker {
+                Some(Marker::WorkingDirectory { host, path }) => {
+                    cwd = Some((host.clone(), path.clone()))
+                }
+                Some(Marker::PromptStart | Marker::CommandEnd { .. }) => {
+                    self.running.store(false, Ordering::Release)
+                }
+                Some(Marker::CommandStart { .. }) => self.running.store(true, Ordering::Release),
+                Some(Marker::OpenSession(id)) => opens.extend(id.parse::<SessionId>().ok()),
+                Some(Marker::OpenLayout(tabs)) => layouts.push(tabs.clone()),
+                Some(Marker::AgentsPanel) => panels.push(AppEvent::AgentsPanel(self.id)),
+                Some(Marker::LogPanel) => panels.push(AppEvent::LogPanel(self.id)),
+                Some(Marker::PanelClosed) => panels.push(AppEvent::PanelClosed(self.id)),
+                _ => {}
             }
-            Some(Marker::PromptStart) => {
-                self.running.store(false, Ordering::Release);
-                marks.prompt_started(term);
-            }
-            Some(Marker::CommandStart { .. }) => self.running.store(true, Ordering::Release),
-            Some(Marker::CommandEnd { .. }) => self.running.store(false, Ordering::Release),
-            Some(Marker::InputStart) => marks.input_started(term),
-            Some(Marker::OpenSession(id)) => opens.extend(id.parse::<SessionId>().ok()),
-            Some(Marker::OpenLayout(tabs)) => layouts.push(tabs.clone()),
-            Some(Marker::AgentsPanel) => panels.push(AppEvent::AgentsPanel(self.id)),
-            Some(Marker::LogPanel) => panels.push(AppEvent::LogPanel(self.id)),
-            Some(Marker::PanelClosed) => panels.push(AppEvent::PanelClosed(self.id)),
-            _ => {}
         });
         drop(marks);
         crate::copy_mode::apply::clamp(screen.term_mut());
