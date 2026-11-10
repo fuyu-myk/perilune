@@ -105,13 +105,8 @@ pub fn pixels(received: &Received) -> Result<Arc<[u8]>, String> {
     match &received.encoded {
         Encoded::Rgba(data) => Ok(Arc::clone(data)),
         Encoded::Rgb(data) => Ok(expand_rgb(data).into()),
-        Encoded::Sixel(data) => match super::sixel::decode(data) {
-            Some(image) if (image.width, image.height) == (received.width, received.height) => {
-                Ok(image.rgba)
-            }
-            Some(_) => Err("the Sixel image does not match its size".into()),
-            None => Err("the Sixel image has no pixels".into()),
-        },
+        Encoded::Sixel(data) => super::sixel::decode(data, received.width, received.height)
+            .ok_or_else(|| "the Sixel data does not make the image it was measured as".into()),
         Encoded::Png(data) => {
             let rgba = unpack_png(data)?;
             let expected = pixel_bytes(received.width, received.height)?;

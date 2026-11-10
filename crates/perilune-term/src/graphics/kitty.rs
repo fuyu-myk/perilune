@@ -240,6 +240,17 @@ fn received(control: &Control, payload: &[u8]) -> Result<decode::Received, Strin
     if control.compression != 0 {
         return Err("EINVAL:compressed image data is not supported".into());
     }
+    // Sixel data longer than a Sixel sequence may be is refused before it is decoded.
+    let longest_sixel = super::extract::MAX_SEQUENCE.div_ceil(3) * 4;
+    if control.format == SIXEL_FORMAT
+        && payload
+            .iter()
+            .filter(|byte| !byte.is_ascii_whitespace())
+            .count()
+            > longest_sixel
+    {
+        return Err("EINVAL:the Sixel data is too long".into());
+    }
     let data = decode::base64(payload).map_err(|err| format!("EINVAL:{err}"))?;
     let checked = match control.format {
         24 => decode::raw(data, 3, control.width, control.height),
@@ -318,6 +329,19 @@ mod tests {
         );
         let empty = format!("a=T,f={SIXEL_FORMAT};{}", STANDARD.encode(b"q\"1;1;30;40"));
         assert!(graphics.kitty(empty.as_bytes(), ROOM).place.is_none());
+    }
+
+    #[test]
+    fn sixel_data_too_long_for_a_sixel_sequence_is_refused_before_decoding() {
+        let longest = super::super::extract::MAX_SEQUENCE.div_ceil(3) * 4;
+        let mut body = format!("a=T,i=7,f={SIXEL_FORMAT};").into_bytes();
+        body.resize(body.len() + longest + 4, b'*');
+        let outcome = graphics().kitty(&body, ROOM);
+        assert_eq!(
+            outcome.reply.as_deref(),
+            Some("\x1b_Gi=7;EINVAL:the Sixel data is too long\x1b\\"),
+            "refused for its length, not for the bytes that are not base64"
+        );
     }
 
     #[test]

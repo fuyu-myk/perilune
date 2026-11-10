@@ -54,14 +54,6 @@ const VT340: [[usize; 3]; 16] = [
     [80, 80, 80],
 ];
 
-/// A decoded image: RGBA rows, `width` by `height`.
-#[derive(Debug)]
-pub(super) struct Image {
-    pub width: u32,
-    pub height: u32,
-    pub rgba: Arc<[u8]>,
-}
-
 /// Checks Sixel data, everything after `ESC P`, as it arrives: no longer than the
 /// extractor lets a sequence be, and with pixels. Only its size is worked out here.
 pub(super) fn received(body: &[u8]) -> Result<decode::Received, String> {
@@ -91,28 +83,30 @@ fn measure_data(data: &[u8], floor: usize) -> Option<(usize, usize)> {
     canvas.size()
 }
 
-/// Decodes an image `received` took.
-pub(super) fn decode(body: &[u8]) -> Option<Image> {
-    decode_within(body, BUDGET_FLOOR)
+/// Paints the RGBA rows of an image `received` took, at the size it measured.
+pub(super) fn decode(body: &[u8], width: u32, height: u32) -> Option<Arc<[u8]>> {
+    let size = (usize::try_from(width).ok()?, usize::try_from(height).ok()?);
+    paint(body, size, BUDGET_FLOOR)
 }
 
-/// Measures, then paints into one buffer of the final size: the same steps run twice,
-/// so both passes keep and drop the same pixels.
-fn decode_within(body: &[u8], floor: usize) -> Option<Image> {
+/// Paints into one buffer of the measured size, running the same steps as measuring so
+/// both keep and drop the same pixels; `None` when the data makes some other size.
+fn paint(body: &[u8], (width, height): (usize, usize), floor: usize) -> Option<Arc<[u8]>> {
+    if width > MAX_SIDE || height > MAX_SIDE || width * height > MAX_PIXELS {
+        return None;
+    }
     let (transparent, data) = split(body)?;
-    let (width, height) = measure_data(data, floor)?;
     let mut rgba: Arc<[u8]> = std::iter::repeat_n(0, width * height * 4).collect();
     let pixels = Arc::get_mut(&mut rgba)?;
     let mut canvas = Canvas::new(floor, Some(Paint::new(pixels, width)));
     canvas.draw(data);
+    if canvas.size() != Some((width, height)) {
+        return None;
+    }
     if let Some(paint) = canvas.paint.filter(|_| !transparent) {
         paint.fill_background();
     }
-    Some(Image {
-        width: u32::try_from(width).ok()?,
-        height: u32::try_from(height).ok()?,
-        rgba,
-    })
+    Some(rgba)
 }
 
 /// Whether unset pixels are transparent, and the data after `q`.
@@ -211,7 +205,8 @@ impl<'a> Paint<'a> {
         let colour = self.palette[self.register];
         for row in (0..6).filter(|row| bits & (1 << row) != 0) {
             let at = ((top + row) * self.width + start) * 4;
-            // Measuring made room for every pixel painted, so this always finds them.
+            // A size that matches the data has room for every pixel it paints; one that does
+            // not is caught once painting ends.
             if let Some(run) = self.pixels.get_mut(at..at + (end - start) * 4) {
                 run.as_chunks_mut::<4>().0.fill(colour);
             }
@@ -447,6 +442,28 @@ mod tests {
     const BLUE: [u8; 4] = [0, 0, 255, 255];
     const CLEAR: [u8; 4] = [0; 4];
 
+    #[derive(Debug)]
+    struct Image {
+        width: u32,
+        height: u32,
+        rgba: Arc<[u8]>,
+    }
+
+    /// Measures, then paints, as receiving and unpacking do.
+    fn decode_within(body: &[u8], floor: usize) -> Option<Image> {
+        let (_, data) = split(body)?;
+        let (width, height) = measure_data(data, floor)?;
+        Some(Image {
+            width: u32::try_from(width).ok()?,
+            height: u32::try_from(height).ok()?,
+            rgba: paint(body, (width, height), floor)?,
+        })
+    }
+
+    fn decode(body: &[u8]) -> Option<Image> {
+        decode_within(body, BUDGET_FLOOR)
+    }
+
     fn image(body: &str) -> Image {
         decode(body.as_bytes()).expect("an image")
     }
@@ -547,7 +564,7 @@ mod tests {
         assert_eq!((image.width, image.height), (4, 3));
         assert_eq!(pixel(&image, 0, 0), RED);
         assert_eq!(pixel(&image, 3, 2), CLEAR);
-        let painted_past = super::decode(b"q\"1;1;1;1~~").unwrap();
+        let painted_past = decode(b"q\"1;1;1;1~~").unwrap();
         assert_eq!((painted_past.width, painted_past.height), (2, 6));
     }
 
@@ -611,7 +628,7 @@ mod tests {
             "q!",
             "q#",
         ] {
-            assert!(super::decode(body.as_bytes()).is_none(), "{body:?}");
+            assert!(decode(body.as_bytes()).is_none(), "{body:?}");
         }
     }
 
@@ -656,7 +673,7 @@ mod tests {
     }
 
     #[test]
-    fn measuring_gives_the_size_decoding_makes() {
+    fn painting_needs_the_size_measuring_gives() {
         let side = MAX_SIDE;
         let bodies = [
             "q#1;2;100;0;0!5~-@".to_owned(),
@@ -667,15 +684,19 @@ mod tests {
             "q#;;;~\x00 \r\n#1;2;100\"x!x~#9;7;1;2;3~".to_owned(),
         ];
         for body in bodies {
-            let image = super::decode(body.as_bytes()).unwrap();
-            assert_eq!(
-                measure(body.as_bytes()),
-                Some((image.width, image.height)),
-                "{body:?}"
-            );
-            assert_eq!(image.rgba.len(), (image.width * image.height * 4) as usize);
+            let (width, height) = measure(body.as_bytes()).unwrap();
+            let rgba = super::decode(body.as_bytes(), width, height).expect(&body);
+            assert_eq!(rgba.len(), (width * height * 4) as usize);
+            for (wrong_width, wrong_height) in [(width + 1, height), (width, height + 1)] {
+                let wrong = super::decode(body.as_bytes(), wrong_width, wrong_height);
+                assert!(wrong.is_none(), "{body:?}");
+            }
         }
         assert_eq!(measure(b"q\"1;1;10;10"), None);
+        assert!(
+            super::decode(b"q#1~", MAX_SIDE, MAX_SIDE).is_none(),
+            "past the limits"
+        );
     }
 
     #[test]
