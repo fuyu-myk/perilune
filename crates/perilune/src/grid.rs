@@ -525,8 +525,8 @@ mod tests {
         );
         let mut marks = crate::marks::PromptMarks::default();
         let session = "\x1b]133;A\x07$ \x1b]133;B\x07ls\r\n\x1b]133;C;cmdline_url=ls\x07a\r\nb\r\n\x1b]133;D;0\x07\x1b]133;A\x07$ \x1b]133;B\x07";
-        screen.feed(session.as_bytes(), |term, _, marker| {
-            marks.observe(term, marker)
+        screen.feed(session.as_bytes(), |term, segment, marker| {
+            marks.observe(term, segment.len(), marker)
         });
         let id = crate::blocks::Shown::of(screen.term(), &marks).blocks[0].id;
         marks.set_folded(id, true);

@@ -25,6 +25,32 @@ const FINGERPRINT_CHARS: usize = 200;
 const REFERENCES: usize = 2;
 /// How many lost prompts are given up one at a time before all are.
 const ATTEMPTS: usize = 3;
+/// Rows one image can take (perilune-term's limit), which its escape sequence scrolls
+/// however short the sequence is.
+const IMAGE_ROWS: i64 = 297;
+
+/// How far `bytes` of output can move lines up. A byte scrolls at most one line, and a
+/// scroll, erase or delete sequence at most a screen in no fewer than three bytes.
+pub fn reach(bytes: usize, rows: usize) -> i64 {
+    let rows = i64::try_from(rows.max(3)).unwrap_or(i64::MAX);
+    i64::try_from(bytes.div_ceil(3))
+        .unwrap_or(i64::MAX)
+        .saturating_mul(rows)
+}
+
+/// How far the images in a chunk of output can move lines up, apart from its text.
+pub fn image_rows(bytes: &[u8]) -> i64 {
+    let count = |needle: &[u8]| {
+        bytes
+            .windows(needle.len())
+            .filter(|window| *window == needle)
+            .count()
+    };
+    let images = count(b"\x1b_G") + count(b"\x1b]1337;");
+    i64::try_from(images)
+        .unwrap_or(i64::MAX)
+        .saturating_mul(IMAGE_ROWS)
+}
 
 /// How many logical lines the prompt and the command took, which a reflow keeps when it
 /// changes how many rows they take.
@@ -78,6 +104,11 @@ pub struct PromptMarks {
     total: i64,
     /// Columns at the last look, for how far a reflow can move things.
     columns: usize,
+    /// How far the images in the output being fed can move lines up.
+    image_rows: i64,
+    /// Lines compared while looking for prompts that moved.
+    #[cfg(test)]
+    checked: std::cell::Cell<usize>,
 }
 
 fn on_main_screen<T>(term: &Term<T>) -> bool {
@@ -85,16 +116,23 @@ fn on_main_screen<T>(term: &Term<T>) -> bool {
 }
 
 impl PromptMarks {
+    /// Readies for a chunk of output, whose images move lines further than their bytes.
+    pub fn before_output(&mut self, bytes: &[u8]) {
+        self.image_rows = image_rows(bytes);
+    }
+
     /// Follows one marker from the pane's output, with the screen as it was when the
-    /// shell emitted it. Full-screen programs' markers are not the shell's.
-    pub fn observe<T>(&mut self, term: &Term<T>, marker: Option<&Marker>) {
+    /// shell emitted it, after `segment_len` bytes since the last. Full-screen programs'
+    /// markers are not the shell's.
+    pub fn observe<T>(&mut self, term: &Term<T>, segment_len: usize, marker: Option<&Marker>) {
         if !on_main_screen(term) {
             return;
         }
         if self.reflow_pending {
             self.reflow(term);
         }
-        self.reanchor(term);
+        let reach = reach(segment_len, term.screen_lines()).saturating_add(self.image_rows);
+        self.reanchor(term, reach);
         match marker {
             Some(Marker::PromptStart) => self.prompt_started(term),
             Some(Marker::InputStart) => self.input_started(term),
@@ -180,11 +218,12 @@ impl PromptMarks {
         });
     }
 
-    /// Finds how far the lines moved since the last look, from the newest prompts that
-    /// remember their text, and moves every mark as far. A prompt that cannot be found
-    /// any more was erased or left the scrollback, and goes; when none can be found, the
-    /// scrollback was cleared and every block before the newest prompt goes with it.
-    fn reanchor<T>(&mut self, term: &Term<T>) {
+    /// Finds how far the lines moved since the last look, at most `reach`, from the
+    /// newest prompts that remember their text, and moves every mark as far. A prompt
+    /// that cannot be found any more was erased or left the scrollback, and goes; when
+    /// none can be found, the scrollback was cleared and every block before the newest
+    /// prompt goes with it.
+    fn reanchor<T>(&mut self, term: &Term<T>, reach: i64) {
         self.total = text::total(term);
         self.columns = term.columns();
         for _ in 0..ATTEMPTS {
@@ -196,7 +235,7 @@ impl PromptMarks {
             let Some(newest) = references.first().copied() else {
                 return;
             };
-            match self.shift_of(term, &references) {
+            match self.shift_of(term, &references, reach) {
                 Some(shift) => {
                     if shift != 0 {
                         for mark in &mut self.marks {
@@ -216,11 +255,13 @@ impl PromptMarks {
         }
     }
 
-    /// How far the lines moved, when every reference still in the scrollback agrees.
-    /// Lines only move up outside a resize, so at most as far as the newest prompt's line.
-    fn shift_of<T>(&self, term: &Term<T>, references: &[usize]) -> Option<i64> {
+    /// How far the lines moved, up to `reach`, when every reference still in the
+    /// scrollback agrees. Lines only move up outside a resize.
+    fn shift_of<T>(&self, term: &Term<T>, references: &[usize], reach: i64) -> Option<i64> {
         let newest = &self.marks[*references.first()?];
-        (0..=newest.line.max(0)).find(|shift| {
+        (0..=reach.min(newest.line).max(0)).find(|shift| {
+            #[cfg(test)]
+            self.checked.set(self.checked.get() + 1);
             newest.matches(term, newest.line - shift)
                 && references.iter().all(|index| {
                     let mark = &self.marks[*index];
@@ -239,7 +280,8 @@ impl PromptMarks {
         }
         match (on_main_screen(term), width_changed) {
             (true, true) => self.reflow(term),
-            (true, false) => self.reanchor(term),
+            // A shorter pane over a full scrollback drops as many lines from its top.
+            (true, false) => self.reanchor(term, (self.total - text::total(term)).abs()),
             (false, true) => self.reflow_pending = true,
             (false, false) => {}
         }

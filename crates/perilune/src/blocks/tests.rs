@@ -31,8 +31,8 @@ impl Session {
 
     fn feed(&mut self, bytes: &str) {
         let marks = &mut self.marks;
-        self.screen.feed(bytes.as_bytes(), |term, _, marker| {
-            marks.observe(term, marker)
+        self.screen.feed(bytes.as_bytes(), |term, segment, marker| {
+            marks.observe(term, segment.len(), marker)
         });
     }
 

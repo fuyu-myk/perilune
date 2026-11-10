@@ -18,8 +18,8 @@ fn screen(columns: usize, lines: usize, history: usize) -> Screen<PaneListener> 
 }
 
 fn feed(screen: &mut Screen<PaneListener>, marks: &mut PromptMarks, bytes: &str) {
-    screen.feed(bytes.as_bytes(), |term, _, marker| {
-        marks.observe(term, marker)
+    screen.feed(bytes.as_bytes(), |term, segment, marker| {
+        marks.observe(term, segment.len(), marker)
     });
 }
 
@@ -357,4 +357,61 @@ fn a_much_narrower_pane_still_finds_its_blocks() {
     assert_eq!(line_text(&screen, blocks[0].prompt), "$ ls");
     assert_eq!(line_text(&screen, blocks[1].prompt), "$ pwd");
     assert_eq!(line_text(&screen, blocks[1].output.unwrap()), long);
+}
+
+/// A file can repeat a prompt, a command and an erase of that prompt's line; each time,
+/// the lost prompt is looked for only as far as those few bytes could have scrolled.
+#[test]
+fn an_erased_prompt_is_looked_for_only_as_far_as_its_bytes_could_scroll() {
+    let (mut screen, mut marks) = (screen(20, 4, 5000), PromptMarks::default());
+    let filler: String = (0..5000).map(|n| format!("{n}\r\n")).collect();
+    feed(&mut screen, &mut marks, &filler);
+    feed(&mut screen, &mut marks, &command("ls", &["a"]));
+    let trick = format!("{PROMPT}x\x1b]133;C;cmdline_url=x\x07\r\x1b[2K").repeat(200);
+    let before = marks.checked.get();
+    feed(&mut screen, &mut marks, &trick);
+    let checked = marks.checked.get() - before;
+    assert!(checked < 200 * 100, "{checked} lines compared");
+    let blocks = blocks(&screen, &marks);
+    assert_eq!(line_text(&screen, blocks[0].prompt), "$ ls");
+}
+
+#[test]
+fn a_lost_prompt_is_not_matched_far_up_the_scrollback() {
+    let (mut screen, mut marks) = (screen(20, 4, 100), PromptMarks::default());
+    feed(&mut screen, &mut marks, "$ dup\r\n");
+    feed(&mut screen, &mut marks, &command("ls", &["a"]));
+    let filler: String = (0..50).map(|n| format!("{n}\r\n")).collect();
+    feed(&mut screen, &mut marks, &filler);
+    feed(&mut screen, &mut marks, &command("dup", &["b"]));
+    feed(
+        &mut screen,
+        &mut marks,
+        &format!("\x1b[2A\r\x1b[2K\x1b[2B{PROMPT}"),
+    );
+    let blocks = blocks(&screen, &marks);
+    assert_eq!(
+        line_text(&screen, blocks[0].prompt),
+        "$ ls",
+        "not moved onto line 0"
+    );
+    assert_eq!(blocks[0].prompt, 1);
+}
+
+#[test]
+fn output_reaches_a_line_per_byte_or_a_screen_per_three() {
+    assert_eq!(reach(0, 24), 0);
+    assert_eq!(reach(1, 24), 24);
+    assert_eq!(reach(3, 24), 24);
+    assert_eq!(reach(7, 24), 72);
+    assert_eq!(
+        reach(7, 1),
+        9,
+        "a short screen still scrolls a line per byte"
+    );
+    assert_eq!(image_rows(b"plain text"), 0);
+    assert_eq!(
+        image_rows(b"\x1b_Ga=T;x\x1b\\ \x1b]1337;File=:x\x07"),
+        2 * IMAGE_ROWS
+    );
 }

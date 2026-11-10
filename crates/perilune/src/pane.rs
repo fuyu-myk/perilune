@@ -436,8 +436,9 @@ impl Reader {
             .marks
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        screen.feed(bytes, |term, _, marker| {
-            marks.observe(term, marker);
+        marks.before_output(bytes);
+        screen.feed(bytes, |term, segment, marker| {
+            marks.observe(term, segment.len(), marker);
             match marker {
                 Some(Marker::WorkingDirectory { host, path }) => {
                     cwd = Some((host.clone(), path.clone()))
