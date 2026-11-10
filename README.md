@@ -70,6 +70,7 @@ Sessions run from a copy of `perilune-host` and `peri` in Perilune's data folder
 | Cmd-Option-Arrows | Move between panes |
 | Cmd-Shift-Enter | Zoom the focused pane |
 | Cmd-Shift-I | Broadcast input to every pane of the tab |
+| Cmd-Shift-X | Copy mode: select and copy from the scrollback with the keyboard |
 | Cmd-Ctrl-Arrows | Resize the focused split |
 | Cmd-Shift-T, Cmd-Shift-N | Move the pane to its own tab or window |
 | Cmd-Shift-P | Command palette: actions, tabs, sessions and directories |
@@ -85,6 +86,8 @@ Sessions run from a copy of `perilune-host` and `peri` in Perilune's data folder
 While a full-screen program such as vim, htop or `peri log`, or an AI agent such as Claude Code, shows in the active tab, the files and agents sidebars step aside so it gets the whole width, and they come back when it quits. Opened in a split, `peri agents` and `peri log` also take the whole tab, and the split comes back when they quit.
 
 Broadcast Input sends keys, pastes and dropped paths from one pane to every pane of its tab, each marked with an orange border and a Broadcasting badge, until it is turned off again.
+
+Copy Mode puts a block cursor in the focused pane, marked with a COPY badge, and nothing typed reaches its program until you leave. h j k l and the arrows move it, w b e and W B E move by words, 0 $ ^ to the start, end and first character of a line, gg and G to the top of the scrollback and the bottom, H M L to the top, middle and bottom of the screen, Ctrl-u Ctrl-d by half a screen, Ctrl-b Ctrl-f by a screen, % to the matching bracket and { } by paragraphs. / and ? search down and up, and n and N repeat the search. v, V and Ctrl-v select characters, lines or a block, and the same key again clears the selection. y copies the selection, or the line under the cursor when there is none, and leaves; Esc clears a selection or closes the search first, and Esc or q leaves without copying. Each pane keeps its own copy mode.
 
 Every shortcut can be changed under `[keys.app]`; `peri config keys` lists them all and where each came from. On macOS the menu bar offers every action with its current shortcut. Drag a tab onto a pane of the tab in front to split that pane and move the tab there.
 
