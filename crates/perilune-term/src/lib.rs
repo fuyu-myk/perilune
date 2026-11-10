@@ -153,33 +153,36 @@ impl<L: EventListener + Clone> Screen<L> {
                     self.feed_text(&data[range], &mut on_segment, feeds.as_deref_mut())
                 }
                 graphics::Piece::Kitty(body) => {
-                    self.stop_sync(feeds.as_deref_mut());
+                    self.lifted(feeds.as_deref_mut());
                     let outcome = self.graphics.kitty(&body, self.room());
                     self.apply_watching(outcome, feeds.as_deref_mut());
                 }
                 graphics::Piece::Iterm(body) => {
-                    self.stop_sync(feeds.as_deref_mut());
+                    self.lifted(feeds.as_deref_mut());
                     let outcome = self.graphics.iterm(&body, self.room());
                     self.apply_watching(outcome, feeds.as_deref_mut());
                 }
                 graphics::Piece::Sixel(body) => {
-                    self.stop_sync(feeds.as_deref_mut());
+                    self.lifted(feeds.as_deref_mut());
                     let outcome = self.graphics.sixel(&body, self.room());
                     self.apply_watching(outcome, feeds.as_deref_mut());
                 }
                 graphics::Piece::CellSizeQuery => {
+                    self.lifted(feeds.as_deref_mut());
                     if let Some((width, height)) = self.graphics.known_cell_size() {
                         let reply = format!("\x1b[6;{height};{width}t");
                         self.listener.send_event(Event::PtyWrite(reply));
                     }
                 }
                 graphics::Piece::DeviceAttributes => {
+                    self.lifted(feeds.as_deref_mut());
                     let reply = graphics::DEVICE_ATTRIBUTES.to_owned();
-                    self.reply_in_order(reply, feeds.as_deref_mut());
+                    self.listener.send_event(Event::PtyWrite(reply));
                 }
                 graphics::Piece::GraphicsAttributes { item, action } => {
+                    self.lifted(feeds.as_deref_mut());
                     let reply = self.graphics.graphics_attributes(item, action, self.room());
-                    self.reply_in_order(reply, feeds.as_deref_mut());
+                    self.listener.send_event(Event::PtyWrite(reply));
                 }
                 graphics::Piece::ScrollRegion { top, bottom } => {
                     self.track_scroll_region(top, bottom);
@@ -189,11 +192,13 @@ impl<L: EventListener + Clone> Screen<L> {
         }
     }
 
-    /// Answers the program after any synchronized update is applied, so replies to the
-    /// queries it holds go first.
-    fn reply_in_order(&mut self, reply: String, feeds: Option<&mut (dyn LineFeeds<L> + '_)>) {
+    /// Brings the parser to where a sequence was taken out of the text. Any synchronized
+    /// update is applied, so replies to the queries it holds go first. Then the parser sees
+    /// `ESC \`, which ends a string or sequence it is partway through, as the taken `ESC`
+    /// would have, and otherwise does nothing.
+    fn lifted(&mut self, feeds: Option<&mut (dyn LineFeeds<L> + '_)>) {
         self.stop_sync(feeds);
-        self.listener.send_event(Event::PtyWrite(reply));
+        self.advance(b"\x1b\\");
     }
 
     /// Follows the region the parser just set, ignoring one it would ignore too.

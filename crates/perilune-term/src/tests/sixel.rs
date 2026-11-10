@@ -153,3 +153,20 @@ fn graphics_attributes_are_answered_from_the_screen_size() {
         ["\x1b[?1;0;1024S", "\x1b[?2;0;200;120S"]
     );
 }
+
+#[test]
+fn a_lifted_sequence_ends_an_unterminated_string_as_its_escape_would() {
+    let listener = VoidListener::default();
+    let mut screen = Screen::new(TermSize::new(20, 6), Config::default(), listener.clone());
+    screen.feed(b"\x1b]0;title\x1b[cafter", |_, _, _| {});
+    assert_eq!(screen.visible_lines()[0], "after");
+    assert_eq!(*listener.0.lock().unwrap(), ["\x1b[?62;4;22c"]);
+}
+
+#[test]
+fn cell_size_replies_wait_for_replies_held_in_a_synchronized_update() {
+    assert_eq!(
+        replies(&[b"\x1b[?2026h\x1b[2;3H\x1b[6n\x1b[16t"]),
+        ["\x1b[2;3R", "\x1b[6;20;10t"]
+    );
+}

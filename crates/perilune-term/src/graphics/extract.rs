@@ -7,6 +7,10 @@ use std::ops::Range;
 
 const ESC: u8 = 0x1b;
 const BEL: u8 = 0x07;
+const CAN: u8 = 0x18;
+const SUB: u8 = 0x1a;
+/// The 8-bit string terminator.
+const ST: u8 = 0x9c;
 const KITTY: &[u8] = b"\x1b_G";
 const ITERM_FILE: &[u8] = b"\x1b]1337;File=";
 /// A device control string, which is a Sixel image when its parameters end in `q`.
@@ -120,15 +124,22 @@ fn control_sequence(rest: &[u8]) -> Found {
     let end = start + offset;
     let params = &rest[start..end];
     let len = end + 1;
+    let first = || {
+        first_value(
+            params
+                .split(|byte| *byte == b';')
+                .next()
+                .unwrap_or_default(),
+        )
+    };
     match (private, rest[end]) {
         (false, b'r') => {
             let (top, bottom) = region_params(params);
             Found::Kept(Piece::ScrollRegion { top, bottom }, len)
         }
         (false, b't') if params == b"16" => Found::Lifted(Piece::CellSizeQuery, len),
-        (false, b'c') if params.is_empty() || params == b"0" => {
-            Found::Lifted(Piece::DeviceAttributes, len)
-        }
+        // The parser answers whenever the first value is 0.
+        (false, b'c') if first() == 0 => Found::Lifted(Piece::DeviceAttributes, len),
         (true, b'S') => {
             let mut values = params.split(|byte| *byte == b';').map(first_value);
             match (values.next(), values.next()) {
@@ -185,7 +196,8 @@ impl Kind {
 struct Open {
     kind: Kind,
     body: Vec<u8>,
-    oversized: bool,
+    /// Too long, or abandoned by CAN or SUB: nothing comes of it.
+    dropped: bool,
     after_escape: bool,
 }
 
@@ -222,7 +234,7 @@ impl Extractor {
     /// brought to the same point.
     pub fn pending(&self) -> Vec<u8> {
         let mut out = self.carry.clone();
-        if let Some(open) = self.open.as_ref().filter(|open| !open.oversized) {
+        if let Some(open) = self.open.as_ref().filter(|open| !open.dropped) {
             out.extend_from_slice(open.kind.introducer());
             out.extend_from_slice(&open.body);
             if open.after_escape {
@@ -275,7 +287,7 @@ impl Extractor {
                     let mut open = Open {
                         kind,
                         body: Vec::new(),
-                        oversized: false,
+                        dropped: false,
                         after_escape: false,
                     };
                     let body_start = at + introducer;
@@ -314,17 +326,30 @@ fn continue_sequence(open: &mut Open, bytes: &[u8]) -> Option<usize> {
         open.after_escape = false;
         return Some(1);
     }
-    let end = match open.kind {
-        Kind::Iterm => memchr::memchr2(ESC, BEL, bytes),
-        Kind::Kitty | Kind::Sixel => memchr::memchr(ESC, bytes),
+    // As in the parser: every string ends at ESC, CAN or SUB, an OSC also at BEL, and a
+    // device control string also at the 8-bit ST.
+    let stop = memchr::memchr3(ESC, CAN, SUB, bytes).unwrap_or(bytes.len());
+    let also = match open.kind {
+        Kind::Kitty => None,
+        Kind::Iterm => Some(BEL),
+        Kind::Sixel => Some(ST),
     };
-    let Some(end) = end else {
+    let end = also
+        .and_then(|byte| memchr::memchr(byte, &bytes[..stop]))
+        .unwrap_or(stop);
+    let Some(&last) = bytes.get(end) else {
         append(open, bytes);
         return None;
     };
     append(open, &bytes[..end]);
-    if bytes[end] == BEL {
-        return Some(end + 1);
+    match last {
+        // CAN and SUB abandon the sequence, then run as text.
+        CAN | SUB => {
+            open.dropped = true;
+            return Some(end);
+        }
+        BEL | ST => return Some(end + 1),
+        _ => {}
     }
     match bytes.get(end + 1) {
         Some(b'\\') => Some(end + 2),
@@ -338,16 +363,16 @@ fn continue_sequence(open: &mut Open, bytes: &[u8]) -> Option<usize> {
 
 fn append(open: &mut Open, bytes: &[u8]) {
     if open.body.len() + bytes.len() > MAX_SEQUENCE {
-        open.oversized = true;
+        open.dropped = true;
         open.body = Vec::new();
     }
-    if !open.oversized {
+    if !open.dropped {
         open.body.extend_from_slice(bytes);
     }
 }
 
 fn finish(open: Open) -> Option<Piece> {
-    if open.oversized {
+    if open.dropped {
         return None;
     }
     Some(match open.kind {
@@ -525,6 +550,28 @@ mod tests {
         assert_eq!(
             run(&[others]),
             [format!("text:{}", String::from_utf8_lossy(others))]
+        );
+    }
+
+    #[test]
+    fn device_attributes_are_lifted_however_the_parser_would_read_them() {
+        assert_eq!(
+            run(&[b"\x1b[00c\x1b[;c\x1b[0;1c\x1b[0:1c"]),
+            ["attributes?"; 4]
+        );
+    }
+
+    #[test]
+    fn cancel_and_substitute_abandon_a_sequence_as_the_parser_does() {
+        assert_eq!(
+            run(&[b"a\x1bPq#1~\x18hello\x1b[0m"]),
+            ["text:a", "text:\x18hello\x1b[0m"]
+        );
+        assert_eq!(run(&[b"\x1b_Gi=1;AA", b"\x1aZ"]), ["text:\x1aZ"]);
+        assert_eq!(run(&[b"\x1b]1337;File=inline=1:QUJD\x18x"]), ["text:\x18x"]);
+        assert_eq!(
+            run(&[b"\x1bPq#1~\x9cafter\x1b_Ga;\x9c\x1b\\"]),
+            ["sixel:q#1~", "text:after", "kitty:a;\u{fffd}"]
         );
     }
 
