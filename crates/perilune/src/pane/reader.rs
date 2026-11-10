@@ -9,7 +9,9 @@ use perilune_client::{
     ClientError, Connection, SessionReceiver, SessionSender, refreshable_env, spawn_host,
 };
 use perilune_config::Paths;
-use perilune_proto::{AttachRequest, HostMessage, MarkKey, SessionId, SessionInfo, WinSize};
+use perilune_proto::{
+    AttachRequest, ClientMessage, HostMessage, MarkKey, SessionId, SessionInfo, WinSize,
+};
 use perilune_term::alacritty_terminal::Term;
 use perilune_term::alacritty_terminal::event::{Event as TermEvent, WindowSize};
 use perilune_term::alacritty_terminal::term::TermMode;
@@ -50,9 +52,11 @@ pub(super) struct Reader {
     /// The pane watches rather than owns its session, so its output asks nothing of the
     /// app and it answers no queries: the owner's pane does both.
     pub(super) viewer: bool,
-    /// The owner lent control to a viewer, so the host answers queries meanwhile. Taken
-    /// from the host's news in order with output, so no query is answered twice.
-    pub(super) lent: Cell<bool>,
+    /// The host told this connection about viewers, so it takes answers to queries as
+    /// replies, which count even while a viewer types.
+    pub(super) replies: Cell<bool>,
+    /// What a viewer pane tells its session, so it is known again when it reconnects.
+    pub(super) token: u64,
 }
 
 /// The key the session's shell plugin marks its commands with, asked on a connection of
@@ -124,7 +128,7 @@ impl Reader {
                     .watch(perilune_client::Timings::default(), wakes);
             }
             let since = Instant::now();
-            self.lent.set(false);
+            self.replies.set(false);
             self.screen
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -271,11 +275,18 @@ impl Reader {
                 }
                 Ok(Some(HostMessage::SessionSize(size))) => self.take_size(size),
                 Ok(Some(HostMessage::Viewers(viewers))) => {
-                    self.lent.set(viewers.control.is_some());
+                    self.replies.set(true);
                     events::send(AppEvent::Watch(self.id, WatchNews::Viewers(viewers)));
                 }
                 Ok(Some(HostMessage::Control(held))) => {
                     events::send(AppEvent::Watch(self.id, WatchNews::Control(held)));
+                }
+                Ok(Some(HostMessage::Error(error))) if self.viewer => {
+                    events::send(AppEvent::Failed {
+                        pane: self.id,
+                        error,
+                    });
+                    return Ending::Closed;
                 }
                 Ok(Some(HostMessage::Dismissed)) => {
                     events::send(AppEvent::Watch(self.id, WatchNews::Dismissed));
@@ -444,6 +455,16 @@ impl Reader {
         }
     }
 
+    /// An answer to a query: a reply where the host takes them, which counts even while a
+    /// viewer types, and keys otherwise.
+    pub(super) fn answer(&self, reply: String) -> ClientMessage {
+        if self.replies.get() {
+            ClientMessage::Reply(reply.into_bytes())
+        } else {
+            ClientMessage::Input(reply.into_bytes())
+        }
+    }
+
     pub(super) fn current_size(&self) -> WinSize {
         *self
             .size
@@ -537,8 +558,8 @@ impl Reader {
                 }
                 _ => None,
             };
-            if let Some(reply) = reply.filter(|_| !self.viewer && !self.lent.get())
-                && sender.input(reply.as_bytes()).is_err()
+            if let Some(reply) = reply.filter(|_| !self.viewer)
+                && sender.send(&self.answer(reply)).is_err()
             {
                 return;
             }

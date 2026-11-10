@@ -11,13 +11,19 @@ use crate::{AttachRequest, ClientMessage, FrameError, OwnerToken, WinSize};
 
 /// Longest label a viewer is shown by.
 pub const MAX_VIEWER_LABEL: usize = 64;
+/// Most viewers a session takes, which keeps news of them well inside one frame.
+pub const MAX_VIEWERS: usize = 32;
 
 /// Who an attach is for. The owner types and sets the size, and a new owner displaces
 /// the last. A viewer watches at the owner's size and types only while it holds control.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AttachRole {
     Owner,
-    Viewer { label: String },
+    /// `token` stays the same when the viewer reconnects, so it is not news twice.
+    Viewer {
+        label: String,
+        token: u64,
+    },
 }
 
 /// A viewer's number, unique within its session.
@@ -28,6 +34,8 @@ pub struct ViewerId(pub u64);
 pub struct Viewer {
     pub id: ViewerId,
     pub label: String,
+    /// The same across the viewer's reconnects.
+    pub token: u64,
 }
 
 /// Who watches a session, in the order they came, and who types in the owner's place.
@@ -166,9 +174,11 @@ mod tests {
                 replay_scrollback: false,
                 role: Some(AttachRole::Viewer {
                     label: "peri view".into(),
+                    token: 9,
                 }),
             }),
             ClientMessage::GrantControl(ViewerId(7)),
+            ClientMessage::Reply(b"\x1b[?1;2c".to_vec()),
             ClientMessage::TakeControl,
             ClientMessage::DisconnectViewer(ViewerId(7)),
             ClientMessage::QueryViewers,
@@ -184,6 +194,7 @@ mod tests {
             list: vec![Viewer {
                 id: ViewerId(3),
                 label: "Perilune window".into(),
+                token: 11,
             }],
             control: Some(ViewerId(3)),
         });
@@ -201,6 +212,7 @@ mod tests {
             replay_scrollback: true,
             role: Some(AttachRole::Viewer {
                 label: "peri view".into(),
+                token: 9,
             }),
         });
         let bytes = payload(&viewer);

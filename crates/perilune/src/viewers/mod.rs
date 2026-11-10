@@ -1,7 +1,10 @@
 //! Watching sessions: viewer panes that follow a session without taking it over, and what
 //! an owner's pane hears and does about the viewers of its own.
 
+mod announce;
 pub mod fit;
+
+pub use announce::Announced;
 
 use iced::{Task, window};
 use perilune_proto::{ClientMessage, SessionId, Viewer, ViewerId, Viewers};
@@ -74,33 +77,6 @@ pub fn ops(viewers: &Viewers) -> Vec<(ViewerOp, String)> {
         ops.push((ViewerOp::DisconnectAll, "Disconnect All Viewers".to_owned()));
     }
     ops
-}
-
-/// The viewers in `after` that were not in `before`.
-pub fn newcomers<'a>(before: &Viewers, after: &'a Viewers) -> Vec<&'a Viewer> {
-    after
-        .list
-        .iter()
-        .filter(|viewer| before.label_of(viewer.id).is_none())
-        .collect()
-}
-
-/// A notification about `joined` starting to watch the tab called `tab`.
-pub fn join_notice(tab: &str, joined: &[&Viewer]) -> (String, String) {
-    let tab = strip(tab);
-    match joined {
-        [one] => (
-            format!("Someone is watching {tab}"),
-            format!("{} started watching.", strip(&one.label)),
-        ),
-        many => (
-            format!("{} are watching {tab}", many.len()),
-            many.iter()
-                .map(|viewer| strip(&viewer.label))
-                .collect::<Vec<_>>()
-                .join(", "),
-        ),
-    }
 }
 
 /// The pane's badge: whether it watches read-only or has control, or for an owner, who
@@ -199,15 +175,19 @@ impl App {
         };
         match news {
             WatchNews::Viewers(viewers) => {
-                let joined: Vec<Viewer> = newcomers(&state.viewers, &viewers)
+                let now = std::time::Instant::now();
+                let joined: Vec<Viewer> = state
+                    .announced
+                    .news(&viewers, now)
                     .into_iter()
                     .cloned()
                     .collect();
                 state.viewers = viewers;
                 if !joined.is_empty() && self.config.app.notifications.enabled {
                     let joined: Vec<&Viewer> = joined.iter().collect();
-                    let (title, body) = join_notice(&self.tab_title_of(pane), &joined);
-                    self.last_notification = Some(std::time::Instant::now());
+                    let tab = self.tab_title_of(pane);
+                    let (title, body) = announce::join_notice(&tab, &joined);
+                    self.last_notification = Some(now);
                     crate::notify::show(&title, &body);
                 }
             }
@@ -269,6 +249,7 @@ mod tests {
         Viewer {
             id: ViewerId(id),
             label: label.into(),
+            token: id,
         }
     }
 
@@ -306,30 +287,6 @@ mod tests {
                 "Disconnect All Viewers",
             ]
         );
-    }
-
-    #[test]
-    fn only_new_viewers_are_announced() {
-        let before = Viewers {
-            list: vec![viewer(3, "peri view")],
-            control: None,
-        };
-        let after = Viewers {
-            list: vec![viewer(3, "peri view"), viewer(4, "Perilune window")],
-            control: None,
-        };
-        let joined = newcomers(&before, &after);
-        assert_eq!(joined, [&viewer(4, "Perilune window")]);
-        assert_eq!(
-            join_notice("build", &joined),
-            (
-                "Someone is watching build".to_owned(),
-                "Perilune window started watching.".to_owned()
-            )
-        );
-        assert!(newcomers(&after, &before).is_empty(), "leaving is not news");
-        let both = newcomers(&Viewers::default(), &after);
-        assert_eq!(join_notice("build", &both).0, "2 are watching build");
     }
 
     #[test]

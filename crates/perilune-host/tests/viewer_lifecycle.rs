@@ -1,0 +1,203 @@
+//! How viewers come and go: timeouts, slow viewers, handover races, limits and returns.
+
+use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use perilune_client::{SpawnOptions, spawn_host};
+use perilune_proto::{
+    AttachRequest, AttachRole, ClientMessage, HostMessage, MAX_VIEWERS, WinSize, read_frame,
+    write_frame,
+};
+
+mod watching;
+
+use watching::*;
+
+/// Attaches a viewer over a bare socket, which reads only when the test says so.
+fn raw_viewer(sandbox: &Sandbox, id: perilune_proto::SessionId) -> UnixStream {
+    let mut stream = UnixStream::connect(sandbox.paths.socket_path(id.as_str())).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    write_frame(&mut stream, &ClientMessage::hello()).unwrap();
+    read_frame::<_, HostMessage>(&mut stream).unwrap();
+    let watch = ClientMessage::Attach(AttachRequest {
+        size: WinSize::cells(80, 24),
+        env: Vec::new(),
+        replay_scrollback: false,
+        role: Some(AttachRole::Viewer {
+            label: "slow".into(),
+            token: rand_token(),
+        }),
+    });
+    write_frame(&mut stream, &watch).unwrap();
+    stream
+}
+
+const FLOOD: &[u8] = b"head -c 3000000 /dev/zero | tr '\\0' x; echo; echo flood-$((1+1))-done\n";
+
+#[test]
+fn a_watched_session_outlives_its_detached_timeout_until_the_last_viewer_leaves() {
+    let mut sandbox = Sandbox::new();
+    sandbox.configure("detached_timeout = \"1s\"");
+    let id = sandbox.spawn(&["/bin/sh"]);
+    let viewer = sandbox.viewer(id, "peri view");
+    viewer.wait_for("the snapshot", |message| {
+        matches!(message, HostMessage::SnapshotDone).then_some(())
+    });
+    std::thread::sleep(Duration::from_millis(2500));
+    assert!(sandbox.alive(id), "ended while watched");
+    viewer.sender.detach().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while sandbox.alive(id) {
+        assert!(Instant::now() < deadline, "never ended once nobody watched");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[test]
+fn a_query_in_flight_when_control_is_granted_is_answered_once() {
+    let mut sandbox = Sandbox::new();
+    let id = sandbox.spawn(&["/bin/bash", "--norc", "--noprofile", "-c", COUNTS_REPLIES]);
+    std::thread::sleep(Duration::from_millis(300));
+    let viewer = sandbox.viewer(id, "peri view");
+    let owner = sandbox.owner(id);
+    let viewer_id = only_viewer(&owner.viewers(|viewers| viewers.count() == 1));
+    sandbox.type_in(id, b"go\n");
+    owner.wait_for("the query", |message| match message {
+        HostMessage::Output(bytes) if bytes.windows(3).any(|window| window == b"\x1b[c") => {
+            Some(())
+        }
+        _ => None,
+    });
+    owner.send(&ClientMessage::GrantControl(viewer_id));
+    owner.send(&ClientMessage::Reply(b"\x1b[?1;2c".to_vec()));
+    assert_eq!(replies_in(&viewer, 1), "1");
+}
+
+#[test]
+fn a_viewer_that_stops_reading_catches_up_rather_than_being_dropped() {
+    let mut sandbox = Sandbox::new();
+    let id = sandbox.spawn(&["/bin/sh"]);
+    let owner = sandbox.owner(id);
+    let mut stream = raw_viewer(&sandbox, id);
+    owner.viewers(|viewers| viewers.count() == 1);
+    owner.send(&ClientMessage::Input(FLOOD.to_vec()));
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_millis(1200) {
+        if let Ok(HostMessage::Viewers(viewers)) =
+            owner.messages.recv_timeout(Duration::from_millis(50))
+        {
+            assert_eq!(viewers.count(), 1, "dropped while it paused");
+        }
+    }
+    let (mut sizes, mut text) = (0, String::new());
+    while !(sizes >= 2 && text.contains("flood-2-done")) {
+        match read_frame::<_, HostMessage>(&mut stream) {
+            Ok(Some(HostMessage::SessionSize(_))) => sizes += 1,
+            Ok(Some(HostMessage::Output(bytes) | HostMessage::Snapshot(bytes))) => {
+                text.push_str(&String::from_utf8_lossy(&bytes));
+                if text.len() > 4096 {
+                    text.drain(..text.len() - 4096);
+                }
+            }
+            Ok(Some(_)) => {}
+            other => panic!("the viewer never caught up: {other:?}, {sizes} sizes"),
+        }
+    }
+}
+
+#[test]
+fn a_viewer_still_behind_after_the_grace_is_dropped() {
+    let mut sandbox = Sandbox::new();
+    let id = sandbox.spawn(&["/bin/sh"]);
+    let owner = sandbox.owner(id);
+    let _stream = raw_viewer(&sandbox, id);
+    owner.viewers(|viewers| viewers.count() == 1);
+    owner.send(&ClientMessage::Input(FLOOD.to_vec()));
+    let started = Instant::now();
+    owner.viewers(|viewers| viewers.count() == 0);
+    assert!(
+        started.elapsed() > Duration::from_secs(1),
+        "dropped without a grace: {:?}",
+        started.elapsed()
+    );
+}
+
+#[test]
+fn an_owner_cannot_turn_viewer_on_its_own_connection() {
+    let mut sandbox = Sandbox::new();
+    let mut options = SpawnOptions::new(WinSize::cells(80, 24));
+    options.command = vec!["/bin/sh".into()];
+    options.login = false;
+    options.ephemeral = true;
+    options.cwd = Some(PathBuf::from("/"));
+    options.host_binary = Some(env!("CARGO_BIN_EXE_perilune-host").into());
+    let id = spawn_host(&sandbox.paths, &options).unwrap();
+    sandbox.spawned.push(id);
+    let owner = sandbox.owner(id);
+    owner.send(&ClientMessage::Attach(AttachRequest {
+        size: WinSize::cells(80, 24),
+        env: Vec::new(),
+        replay_scrollback: false,
+        role: Some(AttachRole::Viewer {
+            label: "x".into(),
+            token: 1,
+        }),
+    }));
+    owner.wait_for("the refusal", |message| match message {
+        HostMessage::Error(_) => Some(()),
+        _ => None,
+    });
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(sandbox.alive(id), "the ephemeral session ended");
+    owner.send(&ClientMessage::Input(b"echo still=$((6*7))\n".to_vec()));
+    owner.read_until("still=42");
+}
+
+#[test]
+fn a_session_takes_a_limited_number_of_viewers() {
+    let mut sandbox = Sandbox::new();
+    let id = sandbox.spawn(&["/bin/sh"]);
+    let owner = sandbox.owner(id);
+    let viewers: Vec<Client> = (0..MAX_VIEWERS)
+        .map(|_| sandbox.viewer(id, "peri view"))
+        .collect();
+    owner.viewers(|watching| watching.count() == MAX_VIEWERS);
+    let extra = sandbox.viewer(id, "peri view");
+    let reason = extra.wait_for("the refusal", |message| match message {
+        HostMessage::Error(reason) => Some(reason),
+        HostMessage::SessionSize(_) => panic!("one viewer too many was let in"),
+        _ => None,
+    });
+    assert!(reason.contains(&MAX_VIEWERS.to_string()), "{reason}");
+    drop(viewers);
+}
+
+#[test]
+fn viewers_carry_their_token_and_one_sent_away_cannot_come_back() {
+    let mut sandbox = Sandbox::new();
+    let id = sandbox.spawn(&["/bin/sh"]);
+    let owner = sandbox.owner(id);
+    let first = sandbox.viewer_with(id, "peri view", 77);
+    let joined = owner.viewers(|viewers| viewers.count() == 1);
+    assert_eq!(joined.list[0].token, 77);
+    owner.send(&ClientMessage::DisconnectViewer(joined.list[0].id));
+    first.wait_for("being dismissed", |message| {
+        matches!(message, HostMessage::Dismissed).then_some(())
+    });
+    owner.viewers(|viewers| viewers.count() == 0);
+
+    let again = sandbox.viewer_with(id, "peri view", 77);
+    again.wait_for("the refusal", |message| match message {
+        HostMessage::Error(_) => Some(()),
+        HostMessage::SessionSize(_) => panic!("a dismissed viewer came back"),
+        _ => None,
+    });
+    let other = sandbox.viewer_with(id, "peri view", 78);
+    other.wait_for("the owner's size", |message| match message {
+        HostMessage::SessionSize(_) => Some(()),
+        _ => None,
+    });
+}

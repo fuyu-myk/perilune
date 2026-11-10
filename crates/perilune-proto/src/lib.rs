@@ -23,7 +23,9 @@ pub use proxy::{
     PROXY_EXIT_NO_OWNERS, PROXY_MAGIC, PROXY_VERSION, ProxyHello, ProxyReply, ProxyRequest,
     ProxyVersions, RemoteSpawn, SpawnColors,
 };
-pub use viewers::{AttachRole, MAX_VIEWER_LABEL, Viewer, ViewerId, Viewers, decode_client};
+pub use viewers::{
+    AttachRole, MAX_VIEWER_LABEL, MAX_VIEWERS, Viewer, ViewerId, Viewers, decode_client,
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -138,6 +140,10 @@ pub enum ClientMessage {
     TakeControl,
     /// The owner stops a viewer watching.
     DisconnectViewer(ViewerId),
+    /// The owner's answer to a terminal query, which counts even while a viewer types.
+    /// Hosts older than viewers end the connection, so send it only after hearing
+    /// `Viewers` on the same connection.
+    Reply(Vec<u8>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

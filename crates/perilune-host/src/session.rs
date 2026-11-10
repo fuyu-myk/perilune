@@ -26,6 +26,7 @@ use crate::shell_env::shell_command;
 use crate::socket;
 
 mod agents;
+mod lagging;
 mod owner;
 mod typed;
 mod viewers;
@@ -62,6 +63,8 @@ pub enum Event {
     AgentTick,
     /// No prompt came in time, so the startup command is typed anyway.
     TypeCommand,
+    /// Time to look at viewers that fell behind.
+    CatchUpViewers,
 }
 
 /// How long an ephemeral session waits for its first client.
@@ -328,6 +331,7 @@ impl Session {
                 self.schedule_sync_flush();
             }
             Event::AgentTick => self.agents_tick(),
+            Event::CatchUpViewers => self.catch_up_viewers(),
             Event::TypeCommand => {
                 if let Some(keys) = self.typed.on_timeout() {
                     self.write_pty(keys);
@@ -338,7 +342,7 @@ impl Session {
                     self.detached_at
                         .zip(self.detached_timeout)
                         .is_some_and(|(since, timeout)| {
-                            self.attached.is_none() && since.elapsed() >= timeout
+                            self.unattended() && since.elapsed() >= timeout
                         });
                 if expired {
                     eprintln!(
@@ -425,11 +429,11 @@ impl Session {
         }
     }
 
-    /// Programs query the terminal. The owner answers while it types; otherwise, with no
-    /// owner or with control lent to a viewer, the host answers from its model. Viewers
-    /// never answer, so each query gets one reply.
+    /// Programs query the terminal. The owner answers, as a `Reply` while a viewer types;
+    /// with no owner the host answers from its model. Viewers never answer, so each query
+    /// gets one reply.
     fn handle_term_events(&mut self) {
-        let detached = self.attached.is_none() || self.audience.lent();
+        let detached = self.attached.is_none();
         for event in self.listener.drain() {
             match event {
                 TermEvent::Title(title) => {
@@ -480,9 +484,13 @@ impl Session {
                 self.agents_after_input();
             }
             ClientMessage::Resize(size) if is_attached => self.set_size(size.clamped()),
+            ClientMessage::Reply(bytes) if is_attached => self.write_pty(bytes),
             ClientMessage::Detach if is_attached => self.became_detached(),
             ClientMessage::Detach if viewer => self.viewer_detached(conn),
-            ClientMessage::Input(_) | ClientMessage::Resize(_) | ClientMessage::Detach => {}
+            ClientMessage::Input(_)
+            | ClientMessage::Resize(_)
+            | ClientMessage::Detach
+            | ClientMessage::Reply(_) => {}
             ClientMessage::QueryViewers => {
                 self.reply(conn, HostMessage::Viewers(self.audience.list()));
             }
@@ -719,15 +727,7 @@ impl Session {
             self.kill();
             return;
         }
-        self.detached_at = Some(Instant::now());
-        let Some(timeout) = self.detached_timeout else {
-            return;
-        };
-        let events = self.events.clone();
-        tokio::spawn(async move {
-            tokio::time::sleep(timeout).await;
-            events.send(Event::DetachedCheck).await.ok();
-        });
+        self.start_detached_countdown();
     }
 
     async fn flush_clients(&mut self) {

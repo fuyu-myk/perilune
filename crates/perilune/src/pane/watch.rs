@@ -22,6 +22,8 @@ const LABEL: &str = "Perilune window";
 #[derive(Debug)]
 pub struct Watching {
     pub session: SessionId,
+    /// Told to the session each time this pane connects, so its owner knows it again.
+    pub token: u64,
     /// The owner lets this pane type.
     pub control: bool,
     /// The room the pane had when last laid out.
@@ -32,8 +34,13 @@ pub struct Watching {
 
 impl Watching {
     pub fn new(session: SessionId) -> Self {
+        let token = std::hash::BuildHasher::hash_one(
+            &std::collections::hash_map::RandomState::new(),
+            session,
+        );
         Self {
             session,
+            token,
             control: false,
             available: None,
             fitted: Cell::new(None),
@@ -82,7 +89,7 @@ impl Reader {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .trust(mark_key(paths, info.id));
-        let (sender, receiver) = connection.view(LABEL, replay_scrollback)?;
+        let (sender, receiver) = connection.view(LABEL, self.token, replay_scrollback)?;
         Ok(Attached {
             reattach: Some(info.id),
             info,
@@ -123,6 +130,7 @@ mod tests {
     use std::sync::{Arc, RwLock};
 
     use perilune_config::Theme;
+    use perilune_proto::ClientMessage;
     use perilune_term::alacritty_terminal::term::Config as TermConfig;
 
     use super::*;
@@ -185,7 +193,8 @@ mod tests {
             nudge: Arc::default(),
             remote: false,
             viewer,
-            lent: Cell::default(),
+            replies: Cell::default(),
+            token: 7,
         }
     }
 
@@ -198,6 +207,15 @@ mod tests {
             let hits = reader.hits.lock().unwrap().len();
             assert_eq!(hits > 0, reported, "viewer: {viewer}");
         }
+    }
+
+    #[test]
+    fn an_owner_answers_queries_as_replies_once_the_host_takes_them() {
+        let reader = reader(false);
+        let answer = || reader.answer("\x1b[?1;2c".to_owned());
+        assert_eq!(answer(), ClientMessage::Input(b"\x1b[?1;2c".to_vec()));
+        reader.replies.set(true);
+        assert_eq!(answer(), ClientMessage::Reply(b"\x1b[?1;2c".to_vec()));
     }
 
     #[test]

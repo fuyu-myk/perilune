@@ -234,10 +234,12 @@ impl Connection {
     }
 
     /// Watches the session at its owner's size without taking it over. `label` is how the
-    /// owner sees this viewer.
+    /// owner sees this viewer, and `token` tells the owner it is the same viewer when it
+    /// reconnects.
     pub fn view(
         mut self,
         label: &str,
+        token: u64,
         replay_scrollback: bool,
     ) -> Result<(SessionSender, SessionReceiver)> {
         // Hosts older than viewers would read the attach as an owner's, so ask first.
@@ -248,6 +250,7 @@ impl Connection {
             replay_scrollback,
             role: Some(AttachRole::Viewer {
                 label: label.to_owned(),
+                token,
             }),
         })
     }

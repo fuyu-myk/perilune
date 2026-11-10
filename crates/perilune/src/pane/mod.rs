@@ -145,6 +145,8 @@ pub struct Pane {
     pub watching: Option<Watching>,
     /// Who watches this pane's session, while it owns one.
     pub viewers: perilune_proto::Viewers,
+    /// The viewers it has announced, so one that reconnects is not news again.
+    pub announced: crate::viewers::Announced,
 }
 
 pub struct StartOptions<'a> {
@@ -221,7 +223,8 @@ impl Pane {
             source: Cell::default(),
             hits: Arc::clone(&hits),
             viewer: watching.is_some(),
-            lent: Cell::default(),
+            replies: Cell::default(),
+            token: watching.as_ref().map_or(0, |watching| watching.token),
         };
         let paths = options.paths.clone();
         let replay = options.replay_scrollback;
@@ -260,6 +263,7 @@ impl Pane {
             nudge,
             watching,
             viewers: perilune_proto::Viewers::default(),
+            announced: crate::viewers::Announced::default(),
         }
     }
 

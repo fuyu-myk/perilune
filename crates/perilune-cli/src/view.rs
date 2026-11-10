@@ -12,6 +12,7 @@ use anyhow::{Context, Result, bail};
 use perilune_client::Connection;
 use perilune_config::Paths;
 use perilune_proto::HostMessage;
+use perilune_safety::text::reveal_line;
 use perilune_term::alacritty_terminal::event::{Event, EventListener};
 use perilune_term::alacritty_terminal::grid::Dimensions;
 use perilune_term::alacritty_terminal::term::{Config, TermMode};
@@ -43,6 +44,7 @@ enum Outcome {
     Left,
     Exited(i32),
     Dismissed,
+    Refused(String),
 }
 
 pub fn view(paths: &Paths, target: &str, scrollback: bool) -> Result<ExitCode> {
@@ -55,7 +57,9 @@ pub fn view(paths: &Paths, target: &str, scrollback: bool) -> Result<ExitCode> {
     }
     let connection = Connection::open(paths, id)?;
     let label = connection.info().label();
-    let (sender, mut receiver) = connection.view(LABEL, scrollback)?;
+    let token =
+        std::hash::BuildHasher::hash_one(&std::hash::RandomState::new(), std::process::id());
+    let (sender, mut receiver) = connection.view(LABEL, token, scrollback)?;
     let detach_key = DetachKey::from_config(paths);
     let guard = TerminalGuard::enter()?;
 
@@ -94,6 +98,7 @@ pub fn view(paths: &Paths, target: &str, scrollback: bool) -> Result<ExitCode> {
     drop(guard);
     match outcome {
         Outcome::Left => eprintln!("[stopped watching {label}]"),
+        Outcome::Refused(reason) => bail!("cannot watch {label}: {}", reveal_line(&reason)),
         Outcome::Dismissed => eprintln!("[the owner of {label} stopped you watching]"),
         Outcome::Exited(code) => {
             eprintln!("[{label} ended]");
@@ -153,6 +158,7 @@ impl Watch {
                 control.store(held, Ordering::Release);
             }
             Note::Host(HostMessage::Dismissed) => return Some(Outcome::Dismissed),
+            Note::Host(HostMessage::Error(reason)) => return Some(Outcome::Refused(reason)),
             Note::Host(HostMessage::Exited(status)) => {
                 return Some(Outcome::Exited(status.code.unwrap_or(1)));
             }
@@ -191,7 +197,7 @@ fn status_line(label: &str, control: bool, columns: usize) -> String {
         "read-only"
     };
     let text = format!(" Watching {label}, {state} ");
-    crate::sessions::truncate(&perilune_safety::text::reveal_line(&text), columns)
+    crate::sessions::truncate(&reveal_line(&text), columns)
 }
 
 /// The key encodings the session's program asked for, taken on while this viewer types
@@ -257,6 +263,11 @@ mod tests {
         assert!(matches!(
             watch.take(Note::Host(HostMessage::Dismissed), &control),
             Some(Outcome::Dismissed)
+        ));
+        let full = HostMessage::Error("the session already has 32 viewers".into());
+        assert!(matches!(
+            watch.take(Note::Host(full), &control),
+            Some(Outcome::Refused(reason)) if reason.contains("32")
         ));
     }
 }

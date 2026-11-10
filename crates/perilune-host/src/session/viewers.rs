@@ -1,28 +1,51 @@
 //! Viewers: clients that watch at the owner's size without taking the session over. The
 //! host holds them to watching, and to typing while the owner lends them control.
 
+use std::time::Instant;
+
 use perilune_proto::{
-    AttachRequest, AttachRole, ClientMessage, HostMessage, MAX_VIEWER_LABEL, OwnerToken, Viewer,
-    ViewerId, Viewers, WinSize,
+    AttachRequest, AttachRole, ClientMessage, HostMessage, MAX_VIEWER_LABEL, MAX_VIEWERS,
+    OwnerToken, Viewer, ViewerId, Viewers, WinSize,
 };
 use perilune_term::sanitize_title;
 
-use super::{SNAPSHOT_CHUNK, Session};
+use super::{Event, SNAPSHOT_CHUNK, Session};
 use crate::connection::ConnId;
+
+/// How many dismissed viewers are kept from coming back.
+const DISMISSED_KEPT: usize = 64;
+
+/// One viewer: its connection, how its owner sees it, and since when it is behind.
+#[derive(Debug)]
+pub(super) struct Watcher {
+    pub(super) conn: ConnId,
+    label: String,
+    token: u64,
+    /// Its queue filled, so it is skipped until it has room for the whole screen.
+    pub(super) behind: Option<Instant>,
+}
 
 /// Who watches, in the order they came, and who holds control. Control is only ever held
 /// while an owner is attached to lend it.
 #[derive(Debug, Default)]
 pub(super) struct Audience {
-    viewers: Vec<(ConnId, String)>,
+    pub(super) watchers: Vec<Watcher>,
     control: Option<ConnId>,
     /// The owner has yet to hear the latest of these.
     news: bool,
+    /// Tokens of viewers the owner sent away, which may not come back.
+    dismissed: Vec<u64>,
+    /// A look at viewers that fell behind is on its way.
+    pub(super) check_due: bool,
 }
 
 impl Audience {
     pub(super) fn is_viewer(&self, conn: ConnId) -> bool {
-        self.viewers.iter().any(|(viewer, _)| *viewer == conn)
+        self.watchers.iter().any(|watcher| watcher.conn == conn)
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.watchers.is_empty()
     }
 
     pub(super) fn holds_control(&self, conn: ConnId) -> bool {
@@ -34,10 +57,22 @@ impl Audience {
         self.control.is_some()
     }
 
-    fn join(&mut self, conn: ConnId, label: String) {
-        match self.viewers.iter_mut().find(|(viewer, _)| *viewer == conn) {
-            Some((_, kept)) => *kept = label,
-            None => self.viewers.push((conn, label)),
+    fn join(&mut self, conn: ConnId, label: String, token: u64) {
+        match self
+            .watchers
+            .iter_mut()
+            .find(|watcher| watcher.conn == conn)
+        {
+            Some(kept) => {
+                kept.label = label;
+                kept.token = token;
+            }
+            None => self.watchers.push(Watcher {
+                conn,
+                label,
+                token,
+                behind: None,
+            }),
         }
     }
 
@@ -46,30 +81,37 @@ impl Audience {
         if self.control == Some(conn) {
             self.control = None;
         }
-        let before = self.viewers.len();
-        self.viewers.retain(|(viewer, _)| *viewer != conn);
-        self.viewers.len() != before
+        let before = self.watchers.len();
+        self.watchers.retain(|watcher| watcher.conn != conn);
+        self.watchers.len() != before
     }
 
-    fn conn_of(&self, id: ViewerId) -> Option<ConnId> {
-        self.viewers
+    fn find(&self, id: ViewerId) -> Option<&Watcher> {
+        self.watchers
             .iter()
-            .map(|(conn, _)| *conn)
-            .find(|conn| conn.number() == id.0)
+            .find(|watcher| watcher.conn.number() == id.0)
     }
 
-    fn conns(&self) -> Vec<ConnId> {
-        self.viewers.iter().map(|(conn, _)| *conn).collect()
+    pub(super) fn conns(&self) -> Vec<ConnId> {
+        self.watchers.iter().map(|watcher| watcher.conn).collect()
+    }
+
+    fn dismiss(&mut self, token: u64) {
+        if self.dismissed.len() >= DISMISSED_KEPT {
+            self.dismissed.remove(0);
+        }
+        self.dismissed.push(token);
     }
 
     pub(super) fn list(&self) -> Viewers {
         Viewers {
             list: self
-                .viewers
+                .watchers
                 .iter()
-                .map(|(conn, label)| Viewer {
-                    id: ViewerId(conn.number()),
-                    label: label.clone(),
+                .map(|watcher| Viewer {
+                    id: ViewerId(watcher.conn.number()),
+                    label: watcher.label.clone(),
+                    token: watcher.token,
                 })
                 .collect(),
             control: self.control.map(|conn| ViewerId(conn.number())),
@@ -91,7 +133,8 @@ fn clean_label(label: &str) -> String {
 }
 
 /// What a viewer's connection may ask: to look, to leave or attach again, and to type
-/// while it holds control. Owner business and changes to the session stay with the owner.
+/// while it holds control. Owner business, answers to queries and changes to the session
+/// stay with the owner.
 fn viewer_may(message: &ClientMessage, control: bool) -> bool {
     match message {
         ClientMessage::Hello { .. }
@@ -109,7 +152,8 @@ fn viewer_may(message: &ClientMessage, control: bool) -> bool {
         | ClientMessage::Kill
         | ClientMessage::GrantControl(_)
         | ClientMessage::TakeControl
-        | ClientMessage::DisconnectViewer(_) => false,
+        | ClientMessage::DisconnectViewer(_)
+        | ClientMessage::Reply(_) => false,
     }
 }
 
@@ -136,8 +180,8 @@ impl Session {
         request: AttachRequest,
     ) {
         match &request.role {
-            Some(AttachRole::Viewer { label }) => {
-                self.watch(conn, label, request.replay_scrollback);
+            Some(AttachRole::Viewer { label, token }) => {
+                self.watch(conn, label, *token, request.replay_scrollback);
             }
             Some(AttachRole::Owner) | None => self.attach_owner(conn, claim, request).await,
         }
@@ -162,25 +206,39 @@ impl Session {
 
     /// Attaches `conn` as a viewer: the owner's size, then the screen, then output as it
     /// comes. Nothing about the session changes, so full-screen programs get no nudge.
-    fn watch(&mut self, conn: ConnId, label: &str, replay_scrollback: bool) {
+    fn watch(&mut self, conn: ConnId, label: &str, token: u64, replay_scrollback: bool) {
         if self.attached == Some(conn) {
-            self.became_detached();
+            let refusal = "the owner cannot watch its own session; watch from another client";
+            self.reply(conn, HostMessage::Error(refusal.into()));
+            return;
         }
-        self.audience.join(conn, clean_label(label));
-        let snapshot = self.snapshot(replay_scrollback);
-        let mut messages = vec![HostMessage::SessionSize(self.size)];
-        messages.extend(
-            snapshot
-                .chunks(SNAPSHOT_CHUNK)
-                .map(|chunk| HostMessage::Snapshot(chunk.to_vec())),
-        );
-        messages.push(HostMessage::SnapshotDone);
-        for message in messages {
-            if !self.send_viewer(conn, message) {
-                break;
-            }
+        let refusal = if self.audience.dismissed.contains(&token) {
+            Some("the session's owner sent this viewer away".to_owned())
+        } else if !self.audience.is_viewer(conn) && self.audience.watchers.len() >= MAX_VIEWERS {
+            Some(format!("the session already has {MAX_VIEWERS} viewers"))
+        } else {
+            None
+        };
+        if let Some(refusal) = refusal {
+            self.reply(conn, HostMessage::Error(refusal));
+            // Its queue still flushes, then the connection ends.
+            self.clients.remove(&conn);
+            return;
         }
+        self.audience.join(conn, clean_label(label), token);
+        self.send_screen(conn, replay_scrollback);
         self.tell_owner();
+    }
+
+    /// What a viewer needs to show the session as it stands: the owner's size, then the
+    /// screen.
+    pub(super) fn send_screen(&mut self, conn: ConnId, scrollback: bool) {
+        let snapshot = self.snapshot(scrollback);
+        self.send_viewer(conn, HostMessage::SessionSize(self.size));
+        for chunk in snapshot.chunks(SNAPSHOT_CHUNK) {
+            self.send_viewer(conn, HostMessage::Snapshot(chunk.to_vec()));
+        }
+        self.send_viewer(conn, HostMessage::SnapshotDone);
     }
 
     /// Owner business: lending control, taking it back, and sending viewers away.
@@ -190,7 +248,7 @@ impl Session {
         }
         match message {
             ClientMessage::GrantControl(id) => {
-                let Some(viewer) = self.audience.conn_of(id) else {
+                let Some(viewer) = self.audience.find(id).map(|watcher| watcher.conn) else {
                     return;
                 };
                 if let Some(previous) = self.audience.control.replace(viewer)
@@ -202,13 +260,18 @@ impl Session {
             }
             ClientMessage::TakeControl => self.take_back_control(),
             ClientMessage::DisconnectViewer(id) => {
-                let Some(viewer) = self.audience.conn_of(id) else {
+                let Some((viewer, token)) = self
+                    .audience
+                    .find(id)
+                    .map(|watcher| (watcher.conn, watcher.token))
+                else {
                     return;
                 };
-                self.audience.leave(viewer);
+                self.audience.dismiss(token);
                 self.reply(viewer, HostMessage::Dismissed);
                 // Its queue still flushes, then the connection ends.
                 self.clients.remove(&viewer);
+                self.viewer_left(viewer);
             }
             _ => return,
         }
@@ -222,10 +285,15 @@ impl Session {
         }
     }
 
-    /// A viewer left or was dropped.
+    /// A viewer left or was dropped. With no owner, the last to go starts the countdown
+    /// that ends sessions nobody comes back to.
     pub(super) fn viewer_left(&mut self, conn: ConnId) {
-        if self.audience.leave(conn) {
-            self.tell_owner();
+        if !self.audience.leave(conn) {
+            return;
+        }
+        self.tell_owner();
+        if self.attached.is_none() && self.audience.is_empty() {
+            self.start_detached_countdown();
         }
     }
 
@@ -233,6 +301,25 @@ impl Session {
     pub(super) fn viewer_detached(&mut self, conn: ConnId) {
         self.clients.remove(&conn);
         self.viewer_left(conn);
+    }
+
+    /// Whether nothing holds the session open: no owner, and for a session that is not
+    /// ephemeral, no viewer either.
+    pub(super) fn unattended(&self) -> bool {
+        self.attached.is_none() && (self.ephemeral || self.audience.is_empty())
+    }
+
+    /// Starts the optional countdown that ends sessions nobody comes back to.
+    pub(super) fn start_detached_countdown(&mut self) {
+        self.detached_at = Some(Instant::now());
+        let Some(timeout) = self.detached_timeout else {
+            return;
+        };
+        let events = self.events.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(timeout).await;
+            events.send(Event::DetachedCheck).await.ok();
+        });
     }
 
     /// Notes that the owner should hear who watches now, once the event at hand is done.
@@ -256,28 +343,6 @@ impl Session {
         self.apply_size(size);
         self.send_viewers(|| HostMessage::SessionSize(size));
     }
-
-    /// Sends to every viewer without waiting: one that stopped reading is dropped rather
-    /// than holding up the session.
-    pub(super) fn send_viewers(&mut self, message: impl Fn() -> HostMessage) {
-        for conn in self.audience.conns() {
-            self.send_viewer(conn, message());
-        }
-    }
-
-    /// False when the viewer was dropped for not keeping up.
-    fn send_viewer(&mut self, conn: ConnId, message: HostMessage) -> bool {
-        let sent = self
-            .clients
-            .get(&conn)
-            .is_some_and(|handle| handle.outbox.try_send(message).is_ok());
-        if !sent {
-            eprintln!("perilune-host: dropping a viewer that stopped reading");
-            self.clients.remove(&conn);
-            self.viewer_left(conn);
-        }
-        sent
-    }
 }
 
 #[cfg(test)]
@@ -293,7 +358,7 @@ mod tests {
     }
 
     #[test]
-    fn viewers_may_look_but_only_type_with_control() {
+    fn viewers_may_look_but_only_type_with_control_and_never_answer_queries() {
         let input = ClientMessage::Input(b"x".to_vec());
         assert!(!viewer_may(&input, false));
         assert!(viewer_may(&input, true));
@@ -305,6 +370,7 @@ mod tests {
             ClientMessage::TakeControl,
             ClientMessage::GrantControl(ViewerId(1)),
             ClientMessage::DisconnectViewer(ViewerId(1)),
+            ClientMessage::Reply(b"\x1b[?1;2c".to_vec()),
         ] {
             assert!(!viewer_may(&owner_only, true), "{owner_only:?}");
         }
@@ -314,14 +380,29 @@ mod tests {
     fn leaving_returns_control() {
         let mut audience = Audience::default();
         let (first, second) = (ConnId::new(1), ConnId::new(2));
-        audience.join(first, "a".into());
-        audience.join(second, "b".into());
+        audience.join(first, "a".into(), 10);
+        audience.join(second, "b".into(), 20);
         audience.control = Some(second);
         assert!(audience.lent());
         assert!(audience.leave(second));
         assert!(!audience.lent());
         assert!(!audience.leave(second));
         assert_eq!(audience.list().list.len(), 1);
-        assert_eq!(audience.conn_of(ViewerId(1)), Some(first));
+        assert_eq!(audience.list().list[0].token, 10);
+        assert_eq!(
+            audience.find(ViewerId(1)).map(|watcher| watcher.conn),
+            Some(first)
+        );
+    }
+
+    #[test]
+    fn only_the_latest_dismissals_are_kept() {
+        let mut audience = Audience::default();
+        for token in 0..=DISMISSED_KEPT as u64 {
+            audience.dismiss(token);
+        }
+        assert_eq!(audience.dismissed.len(), DISMISSED_KEPT);
+        assert!(!audience.dismissed.contains(&0));
+        assert!(audience.dismissed.contains(&(DISMISSED_KEPT as u64)));
     }
 }

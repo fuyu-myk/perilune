@@ -2,190 +2,19 @@
 
 use std::io::Write;
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use perilune_client::{
-    ClientError, Connection, SessionReceiver, SessionSender, SpawnOptions, spawn_host,
-};
-use perilune_config::Paths;
+use perilune_client::{ClientError, Connection};
 use perilune_proto::{
-    AttachRequest, AttachRole, ClientMessage, HostMessage, SessionId, ViewerId, Viewers, WinSize,
+    AttachRequest, AttachRole, ClientMessage, HostMessage, SessionId, ViewerId, WinSize,
     read_frame, write_frame,
 };
 use serde::Serialize;
 
-const WAIT: Duration = Duration::from_secs(10);
-/// Long enough for anything the host would send to have arrived.
-const QUIET: Duration = Duration::from_millis(400);
+mod watching;
 
-struct Sandbox {
-    _root: tempfile::TempDir,
-    paths: Paths,
-    spawned: Vec<SessionId>,
-}
-
-/// Sessions outlive their clients by design, so a failing test must end its own.
-impl Drop for Sandbox {
-    fn drop(&mut self) {
-        for id in &self.spawned {
-            if let Ok(connection) = Connection::open(&self.paths, *id) {
-                connection.kill().ok();
-            }
-        }
-    }
-}
-
-impl Sandbox {
-    fn new() -> Self {
-        let root = tempfile::tempdir().unwrap();
-        let base = root.path().to_path_buf();
-        let paths = Paths::from_lookup(|key| match key {
-            "HOME" => Some(base.clone()),
-            "PERILUNE_RUNTIME_DIR" => Some(base.join("run")),
-            "PERILUNE_DATA_DIR" => Some(base.join("data")),
-            "PERILUNE_CACHE_DIR" => Some(base.join("cache")),
-            _ => None,
-        })
-        .unwrap();
-        Self {
-            _root: root,
-            paths,
-            spawned: Vec::new(),
-        }
-    }
-
-    fn spawn(&mut self, command: &[&str]) -> SessionId {
-        let mut options = SpawnOptions::new(WinSize::cells(80, 24));
-        options.command = command.iter().map(Into::into).collect();
-        options.login = false;
-        options.cwd = Some(PathBuf::from("/"));
-        options.host_binary = Some(env!("CARGO_BIN_EXE_perilune-host").into());
-        let id = spawn_host(&self.paths, &options).unwrap();
-        self.spawned.push(id);
-        id
-    }
-
-    fn owner(&self, id: SessionId) -> Client {
-        let request = AttachRequest {
-            size: WinSize::cells(80, 24),
-            env: Vec::new(),
-            replay_scrollback: false,
-            role: Some(AttachRole::Owner),
-        };
-        let (sender, receiver) = Connection::open(&self.paths, id)
-            .unwrap()
-            .attach(request)
-            .unwrap();
-        Client::new(sender, receiver)
-    }
-
-    fn viewer(&self, id: SessionId, label: &str) -> Client {
-        let (sender, receiver) = Connection::open(&self.paths, id)
-            .unwrap()
-            .view(label, false)
-            .unwrap();
-        Client::new(sender, receiver)
-    }
-
-    fn size_of(&self, id: SessionId) -> WinSize {
-        Connection::open(&self.paths, id).unwrap().peek().unwrap().0
-    }
-
-    /// Types into the session from a connection that is neither owner nor viewer.
-    fn type_in(&self, id: SessionId, bytes: &[u8]) {
-        Connection::open(&self.paths, id)
-            .unwrap()
-            .type_bytes(None, bytes)
-            .unwrap();
-    }
-}
-
-struct Client {
-    sender: SessionSender,
-    messages: mpsc::Receiver<HostMessage>,
-}
-
-impl Client {
-    fn new(sender: SessionSender, mut receiver: SessionReceiver) -> Self {
-        let (tx, messages) = mpsc::channel();
-        std::thread::spawn(move || {
-            while let Ok(Some(message)) = receiver.recv() {
-                if tx.send(message).is_err() {
-                    break;
-                }
-            }
-        });
-        Self { sender, messages }
-    }
-
-    fn send(&self, message: &ClientMessage) {
-        self.sender.send(message).unwrap();
-    }
-
-    /// Everything up to `needle`, with what else came on the way.
-    fn read_until(&self, needle: &str) -> (String, Vec<HostMessage>) {
-        let deadline = Instant::now() + WAIT;
-        let mut seen = String::new();
-        let mut others = Vec::new();
-        while !seen.contains(needle) {
-            let left = deadline.saturating_duration_since(Instant::now());
-            match self.messages.recv_timeout(left) {
-                Ok(HostMessage::Output(bytes) | HostMessage::Snapshot(bytes)) => {
-                    seen.push_str(&String::from_utf8_lossy(&bytes));
-                }
-                Ok(other) => others.push(other),
-                Err(_) => panic!("never saw {needle:?}; got {seen:?} and {others:?}"),
-            }
-        }
-        (seen, others)
-    }
-
-    /// The first message `wanted` picks, skipping the rest.
-    fn wait_for<T>(&self, what: &str, wanted: impl Fn(HostMessage) -> Option<T>) -> T {
-        let deadline = Instant::now() + WAIT;
-        loop {
-            let left = deadline.saturating_duration_since(Instant::now());
-            match self.messages.recv_timeout(left) {
-                Ok(message) => {
-                    if let Some(found) = wanted(message) {
-                        return found;
-                    }
-                }
-                Err(_) => panic!("never got {what}"),
-            }
-        }
-    }
-
-    fn viewers(&self, wanted: impl Fn(&Viewers) -> bool) -> Viewers {
-        self.wait_for("the viewers", |message| match message {
-            HostMessage::Viewers(viewers) if wanted(&viewers) => Some(viewers),
-            _ => None,
-        })
-    }
-
-    fn control(&self) -> bool {
-        self.wait_for("control", |message| match message {
-            HostMessage::Control(held) => Some(held),
-            _ => None,
-        })
-    }
-
-    /// Whatever arrives until things go quiet.
-    fn drain(&self) -> Vec<HostMessage> {
-        let mut got = Vec::new();
-        while let Ok(message) = self.messages.recv_timeout(QUIET) {
-            got.push(message);
-        }
-        got
-    }
-}
-
-fn only_viewer(viewers: &Viewers) -> ViewerId {
-    assert_eq!(viewers.count(), 1, "{viewers:?}");
-    viewers.list[0].id
-}
+use watching::*;
 
 #[test]
 fn a_viewer_gets_the_owners_size_then_the_snapshot_then_output() {
@@ -360,6 +189,7 @@ fn a_viewer_that_detaches_is_not_heard_again() {
         replay_scrollback: false,
         role: Some(AttachRole::Viewer {
             label: "peri view".into(),
+            token: 1,
         }),
     });
     write_frame(&mut stream, &watch).unwrap();
@@ -377,49 +207,6 @@ fn a_viewer_that_detaches_is_not_heard_again() {
         .query_info()
         .unwrap();
     assert_eq!(info.name, None, "the session runs on, unrenamed");
-}
-
-/// A session that asks the terminal for its attributes each time a line is typed, and
-/// prints how many answers came back within a second.
-const COUNTS_REPLIES: &str = r#"stty -icanon -echo; n=0
-while IFS= read -r line; do
-  printf '\033[c'; got=''
-  while IFS= read -r -t 1 -d c part; do got="$got+"; done
-  n=$((n+1)); printf 'round%s=%s;\n' "$n" "${#got}"
-done"#;
-
-/// Answers each attribute query in what it reads, as the app does.
-fn answering(client: &Client, round: u32) {
-    let needle = format!("round{round}=");
-    let deadline = Instant::now() + WAIT;
-    let mut seen = String::new();
-    while !seen.contains(&needle) {
-        let left = deadline.saturating_duration_since(Instant::now());
-        match client.messages.recv_timeout(left) {
-            Ok(HostMessage::Output(bytes)) => {
-                if bytes.windows(3).any(|window| window == b"\x1b[c") {
-                    client.sender.input(b"\x1b[?1;2c").unwrap();
-                }
-                seen.push_str(&String::from_utf8_lossy(&bytes));
-            }
-            Ok(_) => {}
-            Err(_) => panic!("never saw {needle:?}; got {seen:?}"),
-        }
-    }
-}
-
-fn replies_in(viewer: &Client, round: u32) -> String {
-    let needle = format!("round{round}=");
-    let answered = |text: &str| {
-        text.find(&needle)
-            .and_then(|at| text[at + needle.len()..].split_once(';'))
-            .map(|(count, _)| count.to_owned())
-    };
-    let (mut seen, _) = viewer.read_until(&needle);
-    while answered(&seen).is_none() {
-        seen.push_str(&viewer.read_until(";").0);
-    }
-    answered(&seen).unwrap_or_default()
 }
 
 #[test]
@@ -577,7 +364,7 @@ fn a_host_that_predates_viewers_cannot_be_watched() {
         }
     });
     let connection = Connection::open(&sandbox.paths, "cccccccc".parse().unwrap()).unwrap();
-    let refused = connection.view("peri view", false);
+    let refused = connection.view("peri view", 1, false);
     assert!(
         matches!(refused, Err(ClientError::CannotWatch)),
         "{:?}",
