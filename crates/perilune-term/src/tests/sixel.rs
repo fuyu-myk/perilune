@@ -82,16 +82,20 @@ fn images_come_back_from_a_snapshot_with_their_pixels() {
     let copy = round_trip(&mut original, SnapshotOptions { scrollback: false });
     let slots = placeholder_slots(&copy);
     assert_eq!(slots.len(), 6);
-    let sent = original.images().get(placeholder_slots(&original)[0].image);
     let received = copy
         .images()
         .get(slots[0].image)
         .expect("the image came along");
     assert_eq!((received.columns, received.rows), (3, 2));
+    let sent = original.take_unpack_queue();
+    sent[0].unpack();
     assert_eq!(
         received.data.pixels().map(|pixels| &pixels[..]),
-        sent.and_then(|image| image.data.pixels())
-            .map(|pixels| &pixels[..])
+        sent[0].pixels().map(|pixels| &pixels[..])
+    );
+    assert_eq!(
+        received.data.pixels().map(|pixels| pixels.len()),
+        Some(30 * 40 * 4)
     );
 }
 

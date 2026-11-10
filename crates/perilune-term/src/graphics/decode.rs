@@ -18,6 +18,18 @@ pub enum Encoded {
     Png(Arc<[u8]>),
     Rgb(Arc<[u8]>),
     Rgba(Arc<[u8]>),
+    /// Everything after `ESC P`.
+    Sixel(Arc<[u8]>),
+}
+
+impl Encoded {
+    /// The sent bytes kept beside the pixels; raw RGBA is the pixels themselves.
+    pub fn kept_bytes(&self) -> usize {
+        match self {
+            Encoded::Rgba(_) => 0,
+            Encoded::Png(bytes) | Encoded::Rgb(bytes) | Encoded::Sixel(bytes) => bytes.len(),
+        }
+    }
 }
 
 /// An image whose size is known and whose bytes are kept as sent.
@@ -87,11 +99,19 @@ pub fn png(data: Vec<u8>) -> Result<Received, String> {
     })
 }
 
-/// Unpacks RGBA pixels. Raw RGBA needs no work; a large PNG can take a while.
+/// Unpacks RGBA pixels. Raw RGBA needs no work; a large PNG or Sixel image can take a
+/// while.
 pub fn pixels(received: &Received) -> Result<Arc<[u8]>, String> {
     match &received.encoded {
         Encoded::Rgba(data) => Ok(Arc::clone(data)),
         Encoded::Rgb(data) => Ok(expand_rgb(data).into()),
+        Encoded::Sixel(data) => match super::sixel::decode(data) {
+            Some(image) if (image.width, image.height) == (received.width, received.height) => {
+                Ok(image.rgba)
+            }
+            Some(_) => Err("the Sixel image does not match its size".into()),
+            None => Err("the Sixel image has no pixels".into()),
+        },
         Encoded::Png(data) => {
             let rgba = unpack_png(data)?;
             let expected = pixel_bytes(received.width, received.height)?;

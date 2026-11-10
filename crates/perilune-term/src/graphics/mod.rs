@@ -88,6 +88,11 @@ impl ImageData {
     fn pixel_bytes(&self) -> usize {
         self.width as usize * self.height as usize * 4
     }
+
+    /// The memory the image may hold: its pixels, and the bytes as sent beside them.
+    fn stored_bytes(&self) -> usize {
+        self.pixel_bytes() + self.received.encoded.kept_bytes()
+    }
 }
 
 impl fmt::Debug for ImageData {
@@ -114,7 +119,7 @@ pub struct StoredImage {
 
 impl StoredImage {
     fn charge(&self) -> usize {
-        self.data.pixel_bytes().max(MIN_CHARGE)
+        self.data.stored_bytes().max(MIN_CHARGE)
     }
 }
 
@@ -405,12 +410,26 @@ pub fn transmissions<L: EventListener>(store: &ImageStore, term: &mut Term<L>) -
     let shown = shown_images(term);
     let mut out = Vec::new();
     for (id, image) in store.iter().filter(|(id, _)| shown.contains(id)) {
-        let (format, bytes) = match &image.data.received.encoded {
+        let unpacked;
+        let (format, bytes): (u32, &[u8]) = match &image.data.received.encoded {
             decode::Encoded::Png(bytes) => (100, bytes),
             decode::Encoded::Rgb(bytes) => (24, bytes),
             decode::Encoded::Rgba(bytes) => (32, bytes),
+            // Kitty has no Sixel, so its pixels go as RGBA, unpacked now if nothing has yet
+            // and not kept. One that cannot be unpacked would show nothing, so it is left out.
+            decode::Encoded::Sixel(_) => {
+                let pixels = match image.data.pixels() {
+                    Some(pixels) => Some(Arc::clone(pixels)),
+                    None => decode::pixels(&image.data.received).ok(),
+                };
+                let Some(pixels) = pixels else {
+                    continue;
+                };
+                unpacked = pixels;
+                (32, &unpacked)
+            }
         };
-        let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes[..]);
+        let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
         let chunks: Vec<&[u8]> = encoded.as_bytes().chunks(4096).collect();
         for (index, chunk) in chunks.iter().enumerate() {
             let more = u8::from(index + 1 < chunks.len());
@@ -509,5 +528,22 @@ mod tests {
         }
         assert!(store.get(1).is_none());
         assert!(store.get(2).is_some());
+    }
+
+    #[test]
+    fn images_are_charged_for_the_bytes_kept_beside_their_pixels() {
+        let tiny_but_long = decode::Received {
+            width: 1,
+            height: 1,
+            encoded: decode::Encoded::Sixel(vec![b'?'; 1 << 20].into()),
+        };
+        let image = StoredImage {
+            data: Arc::new(ImageData::new(tiny_but_long)),
+            columns: 1,
+            rows: 1,
+            stretch: false,
+            source: 1,
+        };
+        assert_eq!(image.charge(), (1 << 20) + 4);
     }
 }
