@@ -4,7 +4,7 @@
 use perilune_term::alacritty_terminal::Term;
 use perilune_term::alacritty_terminal::grid::Dimensions;
 use perilune_term::alacritty_terminal::index::{Column, Line, Point};
-use perilune_term::alacritty_terminal::term::cell::Flags;
+use perilune_term::alacritty_terminal::term::cell::{Flags, LineLength};
 
 /// The most of one line a trigger reads; a longer line is read in pieces of whole rows.
 pub const MAX_LINE_CHARS: usize = 4096;
@@ -48,20 +48,90 @@ fn wraps<T>(term: &Term<T>, line: Line) -> bool {
         && grid[line][last].flags.contains(Flags::WRAPLINE)
 }
 
+/// Where a read stopped, and what it cost.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Read {
+    /// The last row read.
+    pub last: Line,
+    /// Cells looked at, for budgets.
+    pub cost: usize,
+}
+
+/// Where the characters of a read go.
+trait Sink {
+    fn push(&mut self, c: char, point: Point);
+    fn chars(&self) -> usize;
+}
+
+impl Sink for LineText {
+    fn push(&mut self, c: char, point: Point) {
+        self.cells.push((self.text.len(), point));
+        self.text.push(c);
+    }
+
+    fn chars(&self) -> usize {
+        self.cells.len()
+    }
+}
+
+/// Text alone, and how many characters it holds.
+struct TextSink<'a>(&'a mut String, usize);
+
+impl Sink for TextSink<'_> {
+    fn push(&mut self, c: char, _point: Point) {
+        self.0.push(c);
+        self.1 += 1;
+    }
+
+    fn chars(&self) -> usize {
+        self.1
+    }
+}
+
 /// The logical line from row `start`, up to [`MAX_LINE_CHARS`] characters, without
-/// trailing blanks.
+/// trailing blanks, with the cell each character is drawn in.
 pub fn read<T>(term: &Term<T>, start: Line) -> LineText {
+    let mut line = LineText::default();
+    let read = read_into(term, start, &mut line);
+    line.last = read.last;
+    line.cost = read.cost;
+    let kept = line.text.trim_end().len();
+    line.text.truncate(kept);
+    let chars = line.cells.partition_point(|(byte, _)| *byte < kept);
+    line.cells.truncate(chars);
+    line
+}
+
+/// Reads as [`read`] does, into `text`, which is cleared first, without the cells.
+pub fn read_text<T>(term: &Term<T>, start: Line, text: &mut String) -> Read {
+    text.clear();
+    let read = read_into(term, start, &mut TextSink(text, 0));
+    let kept = text.trim_end().len();
+    text.truncate(kept);
+    read
+}
+
+fn read_into<T>(term: &Term<T>, start: Line, sink: &mut impl Sink) -> Read {
     let grid = term.grid();
-    let mut line = LineText {
+    let mut read = Read {
         last: start,
-        ..LineText::default()
+        cost: 0,
     };
     let mut at = start;
     while (grid.topmost_line()..=grid.bottommost_line()).contains(&at) {
         let row = &grid[at];
-        for column in 0..grid.columns() {
+        let wrapped = wraps(term, at);
+        // A row the line ends on is read only up to its last character: the blanks after
+        // it would cost as much as text in a wide pane, and are trimmed anyway.
+        let end = if wrapped {
+            grid.columns()
+        } else {
+            row.line_length().0
+        };
+        read.cost += 1;
+        for column in 0..end {
             let cell = &row[Column(column)];
-            line.cost += 1;
+            read.cost += 1;
             if cell
                 .flags
                 .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
@@ -70,38 +140,23 @@ pub fn read<T>(term: &Term<T>, start: Line) -> LineText {
             }
             let point = Point::new(at, Column(column));
             if cell.flags.contains(Flags::HIDDEN) {
-                line.push(' ', point);
+                sink.push(' ', point);
                 continue;
             }
-            line.push(if cell.c == '\0' { ' ' } else { cell.c }, point);
+            sink.push(if cell.c == '\0' { ' ' } else { cell.c }, point);
             for mark in cell.zerowidth().unwrap_or_default().iter().take(MAX_MARKS) {
-                line.cost += 1;
-                line.push(*mark, point);
+                read.cost += 1;
+                sink.push(*mark, point);
             }
         }
-        line.last = at;
+        read.last = at;
         // Whole rows are read, so the next piece of a longer line starts on a row.
-        if line.cells.len() >= MAX_LINE_CHARS || !wraps(term, at) {
+        if sink.chars() >= MAX_LINE_CHARS || !wrapped {
             break;
         }
         at += 1;
     }
-    line.trim_end();
-    line
-}
-
-impl LineText {
-    fn push(&mut self, c: char, point: Point) {
-        self.cells.push((self.text.len(), point));
-        self.text.push(c);
-    }
-
-    fn trim_end(&mut self) {
-        let kept = self.text.trim_end().len();
-        self.text.truncate(kept);
-        let chars = self.cells.partition_point(|(byte, _)| *byte < kept);
-        self.cells.truncate(chars);
-    }
+    read
 }
 
 #[cfg(test)]
@@ -148,7 +203,17 @@ pub(crate) mod tests {
         let screen = screen(4, 2, format!("e{marks}x").as_bytes());
         let line = read(screen.term(), Line(0));
         assert_eq!(line.text.chars().count(), 2 + MAX_MARKS);
-        assert_eq!(line.cost, 4 + MAX_MARKS, "marks count towards the cost");
+        assert_eq!(line.cost, 1 + 2 + MAX_MARKS, "marks count towards the cost");
+    }
+
+    #[test]
+    fn a_short_line_in_a_wide_pane_costs_only_its_characters() {
+        let screen = screen(250, 3, b"ok 12\r\n");
+        let line = read(screen.term(), Line(0));
+        assert_eq!((line.text.as_str(), line.cost), ("ok 12", 1 + 5));
+        let mut text = String::from("left over");
+        let read = read_text(screen.term(), Line(0), &mut text);
+        assert_eq!((text.as_str(), read.cost), ("ok 12", 1 + 5));
     }
 
     #[test]

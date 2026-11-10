@@ -21,8 +21,9 @@ use perilune_term::{LineFeeds, Marker};
 use super::line::{self, MAX_LINE_CHARS};
 use super::{Hit, Rules};
 
-/// Cells a chunk may read per byte it brings. Printing a line takes a byte per cell, so
-/// only lines finished again and again, as by moving up and feeding a line, run short.
+/// Cells a chunk may read per byte it brings. A line costs a cell per character and one
+/// for its row, and printing it takes a byte per character and its line feed, so only
+/// lines finished again and again, as by moving up and feeding a line, run short.
 const BUDGET_PER_BYTE: usize = 4;
 /// What unspent budget builds up to, for a synchronized update that lands all at once.
 const MAX_BUDGET: usize = 1 << 20;
@@ -73,6 +74,8 @@ pub struct WatchState {
     size: (usize, usize),
     /// Cells left to read.
     budget: usize,
+    /// The line being read, kept to reuse its memory.
+    text: String,
     /// The version of the rules last watched for.
     rules: u64,
     /// The cursor's row while a line feed runs.
@@ -107,35 +110,33 @@ impl WatchState {
         usize::try_from(term.grid().cursor.point.line.0).ok()
     }
 
-    /// Reads the line under the cursor, when the budget allows and it is news.
-    fn finished<T>(&mut self, term: &Term<T>) -> Option<String> {
-        let place = self.place(term)?;
+    /// Reads the line under the cursor into `text`, and whether it is news. Nothing is
+    /// read once the budget is spent.
+    fn finished<T>(&mut self, term: &Term<T>) -> bool {
+        let Some(place) = self.place(term).filter(|_| self.budget > 0) else {
+            return false;
+        };
         let cursor = term.grid().cursor.point.line;
         let start = line::start_of(term, cursor);
-        let rows = usize::try_from(cursor.0 - start.0 + 1).unwrap_or(usize::MAX);
-        if rows.saturating_mul(term.columns()) > self.budget {
-            return None;
-        }
-        let mut line = line::read(term, start);
-        let mut cost = line.cost;
+        let mut read = line::read_text(term, start, &mut self.text);
+        let mut cost = read.cost;
         // Combining marks fill a piece before its last row, which may leave it short.
-        while line.last < cursor {
-            line = line::read(term, line.last + 1);
-            cost += line.cost;
+        while read.last < cursor {
+            read = line::read_text(term, read.last + 1, &mut self.text);
+            cost += read.cost;
         }
         self.budget = self.budget.saturating_sub(cost);
         #[cfg(test)]
         {
             self.read += cost;
         }
-        let key = (!line.text.is_empty()).then(|| hash(&line.text));
-        let slot = self.rows.get_mut(place)?;
-        if key.is_none() || *slot == key {
-            *slot = key;
-            return None;
-        }
+        let key = (!self.text.is_empty()).then(|| hash(&self.text));
+        let Some(slot) = self.rows.get_mut(place) else {
+            return false;
+        };
+        let news = key.is_some() && *slot != key;
         *slot = key;
-        Some(line.text)
+        news
     }
 
     /// The shell finished a line on the cursor's row, which is no longer what it held.
@@ -180,12 +181,13 @@ impl<L> LineFeeds<L> for Watch<'_> {
             self.state.forget_row(term);
             return;
         }
-        let Some(text) = self.state.finished(term) else {
+        if !self.state.finished(term) {
             return;
-        };
-        for rule in self.rules.reporting(&text) {
-            if !self.state.hits.iter().any(|hit| hit.trigger == rule.index) {
-                self.state.hits.push(Hit::of(rule, &text));
+        }
+        let state = &mut *self.state;
+        for rule in self.rules.reporting(&state.text) {
+            if !state.hits.iter().any(|hit| hit.trigger == rule.index) {
+                state.hits.push(Hit::of(rule, &state.text));
             }
         }
     }
@@ -360,6 +362,19 @@ mod tests {
     }
 
     #[test]
+    fn short_lines_in_a_wide_pane_are_all_checked() {
+        let mut watched = Watched::new(250, 50, 1000, &[reporting("FAIL")]);
+        for chunk in 0..200 {
+            let lines = (0..150).map(|n| match n {
+                40 => "FAIL x\r\n".to_owned(),
+                n => format!("ok {n}\r\n"),
+            });
+            let bytes: String = lines.collect();
+            assert_eq!(watched.feed(bytes.as_bytes()), ["FAIL x"], "chunk {chunk}");
+        }
+    }
+
+    #[test]
     fn the_same_line_printed_again_below_is_news() {
         let mut watched = Watched::new(20, 3, 100, &[reporting("error")]);
         for _ in 0..5 {
@@ -375,7 +390,8 @@ mod tests {
         // Each line feed finishes the long line again, which a byte or two cannot pay for.
         let again = b"\x1b[1A\n".repeat(1000);
         watched.feed(&again);
-        let allowed = 2 * MAX_LINE_CHARS + BUDGET_PER_BYTE * (long.len() + again.len());
+        // What two chunks earn, and the line read when the budget was all but spent.
+        let allowed = 3 * MAX_LINE_CHARS + BUDGET_PER_BYTE * (long.len() + again.len());
         assert!(watched.state.read > 4000, "{}", watched.state.read);
         assert!(
             watched.state.read <= allowed,

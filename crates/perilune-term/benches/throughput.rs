@@ -2,6 +2,8 @@
 //! kinds of program output. Fails when a screen falls clearly behind the parser it wraps.
 //! Run with `cargo bench -p perilune-term`.
 
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
@@ -10,6 +12,7 @@ use perilune_term::alacritty_terminal::Term;
 use perilune_term::alacritty_terminal::event::VoidListener;
 use perilune_term::alacritty_terminal::index::Column;
 use perilune_term::alacritty_terminal::term::Config;
+use perilune_term::alacritty_terminal::term::cell::LineLength;
 use perilune_term::alacritty_terminal::vte::ansi::{Processor, StdSyncHandler};
 use perilune_term::{LineFeeds, Screen, TermSize};
 
@@ -72,18 +75,25 @@ fn full_screen_redraws() -> Vec<u8> {
 /// watches them for triggers.
 type Case = (&'static str, fn() -> Vec<u8>, bool);
 
-/// Reads the first cell of each line as it is finished, as a trigger watcher starts to.
+/// Reads each line's text as it is finished and hashes it, as a trigger watcher does
+/// before matching.
 #[derive(Default)]
 struct Watcher {
     lines: usize,
+    text: String,
+    hashes: u64,
 }
 
 impl<L> LineFeeds<L> for Watcher {
     fn before(&mut self, term: &Term<L>) {
-        let cursor = term.grid().cursor.point;
-        if term.grid()[cursor.line][Column(0)].c != ' ' {
-            self.lines += 1;
-        }
+        let row = &term.grid()[term.grid().cursor.point.line];
+        self.text.clear();
+        self.text
+            .extend((0..row.line_length().0).map(|column| row[Column(column)].c));
+        let mut hasher = DefaultHasher::new();
+        self.text.hash(&mut hasher);
+        self.hashes ^= hasher.finish();
+        self.lines += usize::from(!self.text.is_empty());
     }
 
     fn after(&mut self, _term: &Term<L>) {}
@@ -106,6 +116,7 @@ fn through_screen(input: &[u8], watched: bool) -> Duration {
     }
     let took = started.elapsed();
     assert!(!watched || watcher.lines > 0, "line feeds were watched");
+    std::hint::black_box(watcher.hashes);
     took
 }
 
