@@ -54,6 +54,7 @@ ln -sf "$PWD/target/release/peri" ~/.local/bin/peri
 | `peri new [--name NAME] [-d]` | Start a session, attached or in the background |
 | `peri attach TARGET` | Attach by id, name or id prefix; the previous client is told |
 | `peri list` | Running sessions, their state, directory and current job |
+| `peri layout NAME` | Open a named layout's tabs and splits (see [Layouts](#layouts)) |
 | `peri rename TARGET NAME`, `peri kill TARGET`, `peri prune` | Manage sessions and clean up after crashes |
 
 Inside Perilune, `peri` is on PATH in every session, the copy that matches the app, and its tab completion loads automatically; elsewhere, add `peri completions zsh` (or `fish`, `bash`) to your shell's completions. Inside `peri attach`, Ctrl-\ detaches. Reattaching from a new SSH connection refreshes `SSH_AUTH_SOCK`, `DISPLAY` and similar variables in the running shell.
@@ -72,7 +73,7 @@ Sessions run from a copy of `perilune-host` and `peri` in Perilune's data folder
 | Cmd-Shift-I | Broadcast input to every pane of the tab |
 | Cmd-Ctrl-Arrows | Resize the focused split |
 | Cmd-Shift-T, Cmd-Shift-N | Move the pane to its own tab or window |
-| Cmd-Shift-P | Command palette: actions, tabs, sessions and directories |
+| Cmd-Shift-P | Command palette: actions, tabs, sessions, directories and layouts |
 | Cmd-Shift-S | Attach a detached session |
 | Cmd-F, Cmd-Up, Cmd-Down | Search scrollback, jump between prompts |
 | Cmd-Shift-A, Cmd-B | Agents panel, agents sidebar |
@@ -106,6 +107,36 @@ height = 0.4                # share of the screen's height, from 0.1 to 1
 It holds tabs and splits like any window, and its sessions are ordinary ones: `peri list` shows them, they keep running when Perilune quits, and the shortcut reattaches them next time. While it is on, closing the last window on macOS leaves Perilune running so the shortcut keeps working; New Window in the menu bar opens another, and Cmd-Q quits. Turning it off closes it, and its sessions wait detached until it is back on.
 
 The shortcut names keys rather than the characters they type, so write `ctrl-shift-1` rather than `ctrl-!`, and it needs ctrl, alt or cmd unless it is F1 to F12. While set, it is taken from every other app. On Linux it needs X11, and drops down on the first screen.
+
+## Layouts
+
+A layout opens a set of tabs and splits, each pane starting in a folder and running a command. Layouts are files in `~/.config/perilune/layouts/`, named after the file:
+
+```toml
+# ~/.config/perilune/layouts/dev.toml
+cwd = "~/code/shop"           # where panes start; without it, where the layout is opened
+
+[[tab]]
+split = "right"               # children left to right; "down" stacks them
+panes = [
+  { name = "editor", command = "nvim", size = "60%" },
+  { split = "down", panes = [
+    { name = "server", command = "npm run dev", cwd = "web" },
+    { command = "mkf rust/check core", focus = true },
+  ] },
+]
+
+[[tab]]
+command = "lazygit"
+```
+
+`peri layout dev` in a Perilune pane opens its tabs after the current one, and the palette offers Open layout: dev for every file. Each pane starts your shell and types its `command` at the first prompt, so stopping the command leaves a prompt with it in history. A pane's `cwd` is relative to the layout's, and panes without a `size` share what the sized ones leave.
+
+A pane with a `name` reattaches the running session of that name instead of starting again, so reopening a layout does not start a second server or type its command twice. Unnamed panes always start anew. A tab with a named session that is already attached, here or in another terminal, is not opened again, and when nothing new opens that session is brought forward.
+
+`peri layout` lists layouts and `peri layout --check [NAME]` validates them; errors name the pane at fault, such as `tab 1, pane 2.1`. `peri layout --save NAME` writes the current window as a layout, with each pane's folder and session name, ready for commands to be added. `peri config layout-schema` prints a JSON Schema for editor completion.
+
+A pane can run a [mykflow](https://github.com/fuyu-myk/mykflow) workflow, as `mkf rust/check core` does above, and a workflow run in a Perilune pane can open a layout with `run peri layout dev` (not under `mkf -q`, which captures the output that carries the request).
 
 ## Shell integration
 
