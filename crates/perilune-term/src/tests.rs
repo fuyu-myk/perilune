@@ -578,7 +578,6 @@ fn an_image_ending_a_synchronized_update_still_shows_its_lines_to_a_watcher() {
         fn before(&mut self, _term: &Term<L>) {
             self.0 += 1;
         }
-        fn after(&mut self, _term: &Term<L>) {}
     }
     let mut screen = screen(20, 6);
     let mut count = Count::default();

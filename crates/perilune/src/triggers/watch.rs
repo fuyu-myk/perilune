@@ -14,7 +14,6 @@ use std::hash::{Hash, Hasher};
 
 use perilune_term::alacritty_terminal::Term;
 use perilune_term::alacritty_terminal::grid::Dimensions;
-use perilune_term::alacritty_terminal::index::Line;
 use perilune_term::alacritty_terminal::term::TermMode;
 use perilune_term::{LineFeeds, Marker};
 
@@ -78,8 +77,6 @@ pub struct WatchState {
     text: String,
     /// The version of the rules last watched for.
     rules: u64,
-    /// The cursor's row while a line feed runs.
-    row: Option<Line>,
     hits: Vec<Hit>,
     #[cfg(test)]
     read: usize,
@@ -172,11 +169,9 @@ pub struct Watch<'a> {
 
 impl<L> LineFeeds<L> for Watch<'_> {
     fn before(&mut self, term: &Term<L>) {
-        self.state.row = None;
         if full_screen(term) {
             return;
         }
-        self.state.row = Some(term.grid().cursor.point.line);
         if self.source.get() == Source::Shell {
             self.state.forget_row(term);
             return;
@@ -192,20 +187,17 @@ impl<L> LineFeeds<L> for Watch<'_> {
         }
     }
 
-    fn after(&mut self, term: &Term<L>) {
-        let cursor = term.grid().cursor.point.line;
-        let bottom = i32::try_from(term.screen_lines()).unwrap_or(i32::MAX) - 1;
-        // A line feed scrolls the whole screen only from its last row; one in a smaller
-        // scroll region moves fewer rows, so they are forgotten instead.
-        match self.state.row.take() {
-            Some(row) if row == cursor && cursor.0 == bottom => self.state.scrolled(),
-            Some(row) if row == cursor => self.state.forget(),
-            _ => {}
+    // The rows remembered are the main screen's, which a full-screen program leaves alone.
+    fn scrolled(&mut self, term: &Term<L>) {
+        if !full_screen(term) {
+            self.state.scrolled();
         }
     }
 
-    fn rearranged(&mut self, _term: &Term<L>) {
-        self.state.forget();
+    fn rearranged(&mut self, term: &Term<L>) {
+        if !full_screen(term) {
+            self.state.forget();
+        }
     }
 }
 
@@ -337,6 +329,41 @@ mod tests {
         assert_eq!(again, ["error one"], "a tool run again after clearing");
         let scrolled = watched.feed(b"\x1b[2S\x1b[Herror one\r\n");
         assert_eq!(scrolled, ["error one"], "lines scrolled by a sequence");
+    }
+
+    #[test]
+    fn rows_are_followed_when_text_wraps_off_the_bottom_row() {
+        let mut watched = Watched::new(10, 3, 100, &[reporting("error")]);
+        assert_eq!(watched.feed(b"a\r\nerror A\r\n"), ["error A"]);
+        // Wrapping on the last row scrolls the screen, so "error A" is now on the top row.
+        assert!(watched.feed(b"0123456789xy").is_empty());
+        assert!(
+            watched.feed(b"\x1b[1;1H\x1b[2Kerror A\r\n").is_empty(),
+            "a redraw"
+        );
+    }
+
+    #[test]
+    fn an_image_placed_leaves_no_memories_behind() {
+        let mut watched = errors();
+        assert_eq!(watched.feed(b"error one\r\n"), ["error one"]);
+        // One red pixel, which takes a row and may scroll the screen.
+        assert!(
+            watched
+                .feed(b"\x1b_Ga=T,f=32,s=1,v=1;/wAA/w==\x1b\\")
+                .is_empty()
+        );
+        let again = watched.feed(b"\x1b[1;1H\x1b[2Kerror one\r\n");
+        assert_eq!(again, ["error one"], "the rows may have moved");
+    }
+
+    #[test]
+    fn a_line_feed_below_the_scroll_region_moves_nothing() {
+        let mut watched = Watched::new(20, 5, 100, &[reporting("error")]);
+        assert_eq!(watched.feed(b"\x1b[4;1Herror one\r\n"), ["error one"]);
+        assert!(watched.feed(b"\x1b[1;2r\x1b[5;1Hx\r\n").is_empty());
+        let redrawn = watched.feed(b"\x1b[4;1H\x1b[2Kerror one\r\n");
+        assert!(redrawn.is_empty(), "row 4 still holds it: {redrawn:?}");
     }
 
     #[test]

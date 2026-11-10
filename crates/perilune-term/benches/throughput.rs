@@ -95,8 +95,6 @@ impl<L> LineFeeds<L> for Watcher {
         self.hashes ^= hasher.finish();
         self.lines += usize::from(!self.text.is_empty());
     }
-
-    fn after(&mut self, _term: &Term<L>) {}
 }
 
 fn size() -> TermSize {

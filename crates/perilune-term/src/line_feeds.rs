@@ -4,6 +4,8 @@
 
 use alacritty_terminal::Term;
 use alacritty_terminal::event::EventListener;
+use alacritty_terminal::grid::Dimensions;
+use alacritty_terminal::index::Line;
 use alacritty_terminal::vte::ansi::cursor_icon::CursorIcon;
 use alacritty_terminal::vte::ansi::{
     Attr, CharsetIndex, ClearMode, CursorShape, CursorStyle, Handler, Hyperlink, KeyboardModes,
@@ -11,14 +13,15 @@ use alacritty_terminal::vte::ansi::{
     ScpCharPath, ScpUpdateMode, StandardCharset, TabulationClearMode,
 };
 
-/// Hears each line feed the terminal runs.
+/// Hears each line feed the terminal runs, and how the rows on screen move.
 pub trait LineFeeds<L> {
-    /// Just before the line feed, while the line it finishes is still under the cursor.
+    /// Just before a line feed, while the line it finishes is still under the cursor.
     fn before(&mut self, term: &Term<L>);
-    /// Just after it, with the cursor a line down or the lines moved up past it.
-    fn after(&mut self, term: &Term<L>);
-    /// After lines on screen moved or were wiped other than by a line feed: a scroll, an
-    /// inserted or deleted line, the whole screen cleared or a reset.
+    /// After a line feed, or text wrapping off the last row, moved every row on screen up
+    /// one.
+    fn scrolled(&mut self, _term: &Term<L>) {}
+    /// After rows on screen moved or were wiped some other way: a scroll region scrolled,
+    /// a scroll sequence, an inserted or deleted line, the whole screen cleared or a reset.
     fn rearranged(&mut self, _term: &Term<L>) {}
 }
 
@@ -26,6 +29,25 @@ pub trait LineFeeds<L> {
 pub(crate) struct Watched<'a, L> {
     pub term: &'a mut Term<L>,
     pub feeds: &'a mut dyn LineFeeds<L>,
+    /// The scroll region's rows, the end excluded, followed as the parser sets it.
+    pub region: (i32, i32),
+}
+
+impl<L: EventListener> Watched<'_, L> {
+    /// Tells the feeds how rows moved as the cursor went on from `row` to a new line: not
+    /// at all when it moved down, or sat below the scroll region on the last row.
+    fn went_on_from(&mut self, row: Line) {
+        let (top, end) = self.region;
+        if self.term.grid().cursor.point.line != row || row.0 + 1 != end {
+            return;
+        }
+        let lines = i32::try_from(self.term.screen_lines()).unwrap_or(i32::MAX);
+        if top == 0 && end == lines {
+            self.feeds.scrolled(self.term);
+        } else {
+            self.feeds.rearranged(self.term);
+        }
+    }
 }
 
 macro_rules! delegate {
@@ -40,17 +62,44 @@ macro_rules! delegate {
 #[deny(clippy::missing_trait_methods)]
 impl<L: EventListener> Handler for Watched<'_, L> {
     fn linefeed(&mut self) {
+        let row = self.term.grid().cursor.point.line;
         self.feeds.before(self.term);
         self.term.linefeed();
-        self.feeds.after(self.term);
+        self.went_on_from(row);
     }
 
     fn newline(&mut self) {
+        let row = self.term.grid().cursor.point.line;
         self.feeds.before(self.term);
         self.term.newline();
-        self.feeds.after(self.term);
+        self.went_on_from(row);
     }
 
+    fn input(&mut self, c: char) {
+        // Only a character waiting to wrap can move rows, so others pay just this check.
+        if !self.term.grid().cursor.input_needs_wrap {
+            self.term.input(c);
+            return;
+        }
+        let row = self.term.grid().cursor.point.line;
+        self.term.input(c);
+        // A mark that combines with the last character, or wrapping turned off, leaves it
+        // still waiting.
+        if !self.term.grid().cursor.input_needs_wrap {
+            self.went_on_from(row);
+        }
+    }
+
+    fn set_scrolling_region(&mut self, top: usize, bottom: Option<usize>) {
+        // As the terminal does: a region that ends above where it starts is ignored.
+        let lines = self.term.screen_lines();
+        let bottom = bottom.unwrap_or(lines);
+        if top < bottom {
+            let row = |at: usize| i32::try_from(at.min(lines)).unwrap_or(i32::MAX);
+            self.region = (row(top.saturating_sub(1)), row(bottom));
+        }
+        self.term.set_scrolling_region(top, Some(bottom));
+    }
     fn scroll_up(&mut self, count: usize) {
         self.term.scroll_up(count);
         self.feeds.rearranged(self.term);
@@ -91,6 +140,8 @@ impl<L: EventListener> Handler for Watched<'_, L> {
 
     fn reset_state(&mut self) {
         self.term.reset_state();
+        let lines = i32::try_from(self.term.screen_lines()).unwrap_or(i32::MAX);
+        self.region = (0, lines);
         self.feeds.rearranged(self.term);
     }
 
@@ -98,7 +149,6 @@ impl<L: EventListener> Handler for Watched<'_, L> {
         set_title(title: Option<String>);
         set_cursor_style(style: Option<CursorStyle>);
         set_cursor_shape(shape: CursorShape);
-        input(c: char);
         goto(line: i32, col: usize);
         goto_line(line: i32);
         goto_col(col: usize);
@@ -133,7 +183,6 @@ impl<L: EventListener> Handler for Watched<'_, L> {
         set_private_mode(mode: PrivateMode);
         unset_private_mode(mode: PrivateMode);
         report_private_mode(mode: PrivateMode);
-        set_scrolling_region(top: usize, bottom: Option<usize>);
         set_keypad_application_mode();
         unset_keypad_application_mode();
         set_active_charset(index: CharsetIndex);
@@ -174,12 +223,12 @@ mod tests {
 
     impl EventListener for Quiet {}
 
-    /// The lines finished, and how many line feeds scrolled rather than moved down.
+    /// The lines finished, and how many times the screen scrolled.
     #[derive(Default)]
     struct Seen {
         finished: Vec<String>,
-        row: i32,
         scrolled: usize,
+        rearranged: usize,
     }
 
     impl<L> LineFeeds<L> for Seen {
@@ -188,13 +237,14 @@ mod tests {
             let row = &term.grid()[cursor];
             let text: String = (0..term.columns()).map(|at| row[Column(at)].c).collect();
             self.finished.push(text.trim_end().to_owned());
-            self.row = cursor.0;
         }
 
-        fn after(&mut self, term: &Term<L>) {
-            if term.grid().cursor.point.line.0 == self.row {
-                self.scrolled += 1;
-            }
+        fn scrolled(&mut self, _term: &Term<L>) {
+            self.scrolled += 1;
+        }
+
+        fn rearranged(&mut self, _term: &Term<L>) {
+            self.rearranged += 1;
         }
     }
 
@@ -212,6 +262,35 @@ mod tests {
         let seen = watched(10, 3, &[b"one\r\ntwo\r\nthr", b"ee\r\nfour"]);
         assert_eq!(seen.finished, ["one", "two", "three"]);
         assert_eq!(seen.scrolled, 1, "the third scrolled the screen");
+    }
+
+    #[test]
+    fn text_wrapping_off_the_last_row_scrolls_the_screen() {
+        let seen = watched(10, 3, &[b"a\r\nb\r\n0123456789", b"xy"]);
+        assert_eq!(seen.finished, ["a", "b"]);
+        assert_eq!(seen.scrolled, 1);
+    }
+
+    #[test]
+    fn only_a_line_feed_at_the_foot_of_the_scroll_region_moves_rows() {
+        let below = watched(20, 5, &[b"\x1b[1;2r\x1b[5;1Hx\r\n"]);
+        assert_eq!(
+            (below.scrolled, below.rearranged),
+            (0, 0),
+            "below the region"
+        );
+        let inside = watched(20, 5, &[b"\x1b[2;3r\x1b[3;1Hx\r\n"]);
+        assert_eq!(
+            (inside.scrolled, inside.rearranged),
+            (0, 1),
+            "a region scrolled"
+        );
+        let reset = watched(20, 5, &[b"\x1b[2;3r\x1b[r\x1b[5;1Hx\r\n"]);
+        assert_eq!(
+            (reset.scrolled, reset.rearranged),
+            (1, 0),
+            "the whole screen again"
+        );
     }
 
     #[test]

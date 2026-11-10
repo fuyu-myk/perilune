@@ -151,12 +151,12 @@ impl<L: EventListener + Clone> Screen<L> {
                 graphics::Piece::Kitty(body) => {
                     self.stop_sync(feeds.as_deref_mut());
                     let outcome = self.graphics.kitty(&body, self.room());
-                    self.apply(outcome);
+                    self.apply_watching(outcome, feeds.as_deref_mut());
                 }
                 graphics::Piece::Iterm(body) => {
                     self.stop_sync(feeds.as_deref_mut());
                     let outcome = self.graphics.iterm(&body, self.room());
-                    self.apply(outcome);
+                    self.apply_watching(outcome, feeds.as_deref_mut());
                 }
                 graphics::Piece::CellSizeQuery => {
                     if let Some((width, height)) = self.graphics.known_cell_size() {
@@ -211,6 +211,20 @@ impl<L: EventListener + Clone> Screen<L> {
     pub fn reset_input(&mut self) {
         self.extractor = graphics::Extractor::default();
         self.graphics.forget_transfer();
+    }
+
+    /// Applies as [`Screen::apply`] does. Placing an image writes rows unwatched, which may
+    /// scroll the screen, so `feeds` hear the rows were rearranged.
+    fn apply_watching(
+        &mut self,
+        outcome: graphics::Outcome,
+        feeds: Option<&mut (dyn LineFeeds<L> + '_)>,
+    ) {
+        let placed = outcome.place.is_some();
+        self.apply(outcome);
+        if let Some(feeds) = feeds.filter(|_| placed) {
+            feeds.rearranged(&self.term);
+        }
     }
 
     /// Answers the program and writes the placeholders that show a placed image.
@@ -292,9 +306,11 @@ impl<L: EventListener + Clone> Screen<L> {
     fn advance_watching(&mut self, bytes: &[u8], feeds: Option<&mut (dyn LineFeeds<L> + '_)>) {
         let fed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match feeds {
             Some(feeds) => {
+                let region = region_rows(self.scroll_region, self.term.screen_lines());
                 let mut watched = line_feeds::Watched {
                     term: &mut self.term,
                     feeds,
+                    region,
                 };
                 self.parser.advance(&mut watched, bytes);
             }
@@ -324,9 +340,11 @@ impl<L: EventListener + Clone> Screen<L> {
         self.changed();
         match feeds {
             Some(feeds) => {
+                let region = region_rows(self.scroll_region, self.term.screen_lines());
                 let mut watched = line_feeds::Watched {
                     term: &mut self.term,
                     feeds,
+                    region,
                 };
                 self.parser.stop_sync(&mut watched);
             }
@@ -444,6 +462,14 @@ impl<L: EventListener + Clone> Screen<L> {
         out.extend(self.extractor.pending());
         out
     }
+}
+
+/// The rows `region` spans, the end excluded; the whole screen when there is none.
+fn region_rows(region: Option<ScrollRegion>, lines: usize) -> (i32, i32) {
+    let row = |at: usize| i32::try_from(at.min(lines)).unwrap_or(i32::MAX);
+    region.map_or((0, row(lines)), |region| {
+        (row(region.top.saturating_sub(1)), row(region.bottom))
+    })
 }
 
 /// The SGR parameters that restore a foreground colour.
