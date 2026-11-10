@@ -77,13 +77,13 @@ fn prompt_and_marks(real: &Path, modern: bool) {
     );
     // "fetch" is among the names that ask peri, which finds nothing to show.
     terminal.type_line("echo fetched");
-    let screen = terminal.wait_for("fetched\n");
+    terminal.wait_for("fetched\n");
     if modern {
-        assert_eq!(
-            screen.matches("project").count(),
-            1,
-            "{real:?} collapsed each finished prompt:\n{screen}"
-        );
+        // The earlier prompts collapse as bash redraws, which can land just after the
+        // output does.
+        let screen = terminal.wait_until("each finished prompt collapsed", |text| {
+            text.contains("fetched\n") && text.matches("project").count() == 1
+        });
         assert!(
             screen.lines().any(|line| line == "❯ echo fetched"),
             "{real:?}:\n{screen}"
