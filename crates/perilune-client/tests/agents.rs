@@ -1,6 +1,6 @@
 use std::os::unix::fs::PermissionsExt;
 use std::process::{Child, Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use perilune_config::AgentsConfig;
 
@@ -35,17 +35,25 @@ fn an_agent_running_outside_perilune_is_listed_with_its_directory() {
     .unwrap();
     std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
     let running = Killed(Command::new(&agent).current_dir(&work).spawn().unwrap());
-    std::thread::sleep(Duration::from_millis(800));
 
     let config = AgentsConfig {
         programs: vec!["fakeagent".into()],
         ..AgentsConfig::default()
     };
-    let found = perilune_client::elsewhere(&config);
-    let listed = found
-        .iter()
-        .find(|agent| agent.pid == running.0.id() as i32)
-        .unwrap_or_else(|| panic!("not listed: {found:?}"));
+    // Python can take a while to start on a busy machine, and until it has, the process
+    // is not yet the agent.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let listed = loop {
+        let found = perilune_client::elsewhere(&config);
+        if let Some(listed) = found
+            .into_iter()
+            .find(|agent| agent.pid == running.0.id() as i32)
+        {
+            break listed;
+        }
+        assert!(Instant::now() < deadline, "never listed");
+        std::thread::sleep(Duration::from_millis(100));
+    };
     assert_eq!(listed.program, "fakeagent");
     let cwd = listed.cwd.as_deref().map(|cwd| cwd.canonicalize().unwrap());
     assert_eq!(cwd, Some(work));
