@@ -36,6 +36,9 @@ pub use platform::ATTACH_BEFORE_SHOWING;
 const TICK: Duration = Duration::from_millis(100);
 /// Announcements are at least this far apart; a newer one waiting replaces an older.
 const ANNOUNCE_EVERY: Duration = Duration::from_secs(1);
+/// How long after focus moves an announcement waits: a screen reader says where focus
+/// went, a click's included, and that would cut the announcement short.
+const FOCUS_SETTLES: Duration = Duration::from_millis(600);
 /// How long a tree asked for while VoiceOver is off, by another assistive app, keeps up.
 const OTHER_READERS: Duration = Duration::from_secs(300);
 
@@ -112,6 +115,9 @@ struct Reading {
     announcement: Option<(NodeId, Node)>,
     /// The latest announcement waiting to go out.
     pending: Option<(NodeId, Node)>,
+    /// The node focus was last sent on, and when it last moved.
+    focus_sent: Option<NodeId>,
+    focus_moved_at: Option<Instant>,
     /// New lines said as they come, where there are no marks.
     lines: speak::Lines,
     /// The notice and each pane card's news last said, so each is said once.
@@ -457,11 +463,8 @@ fn push(app: &mut App, window: window::Id) {
                 reading.announce(app.a11y.announced, &words.join("\n"), Live::Polite);
             }
         }
-        let due = app
-            .a11y
-            .announced_at
-            .is_none_or(|at| now.saturating_duration_since(at) >= ANNOUNCE_EVERY);
-        let announced = deliver(&mut reading, scene, due, |cache, built| {
+        let announced_at = app.a11y.announced_at;
+        let announced = deliver(&mut reading, scene, now, announced_at, |cache, built| {
             platform::update(key, move || {
                 cache.update(ids::WINDOW, built.focus, built.nodes)
             });
@@ -508,18 +511,33 @@ fn news(reading: &mut Reading, scene: &Scene) -> Option<String> {
 }
 
 /// Sends `scene`'s tree through `send`, taking away the announcement sent last time. A
-/// waiting announcement, once `due`, follows in an update of its own, so it is raised
-/// after the caret and text changes it would otherwise come before, which a screen reader
-/// would read over it. Returns whether one went out.
+/// waiting announcement follows in an update of its own, so it is raised after the caret
+/// and text changes it would otherwise come before, which a screen reader would read over
+/// it. It waits a second after the one `announced_at`, and until focus has stayed put
+/// a moment, however focus moved: what a screen reader says of focus moving would cut it
+/// short too. Returns whether one went out.
 fn deliver(
     reading: &mut Reading,
     scene: &Scene,
-    due: bool,
+    now: Instant,
+    announced_at: Option<Instant>,
     mut send: impl FnMut(&mut TreeCache, tree::Built),
 ) -> bool {
     reading.announcement = None;
-    send(&mut reading.cache, tree::build(scene, &reading.texts, None));
-    if !due {
+    let built = tree::build(scene, &reading.texts, None);
+    // The first focus sent is where a screen reader starts, not a move.
+    if reading
+        .focus_sent
+        .replace(built.focus)
+        .is_some_and(|sent| sent != built.focus)
+    {
+        reading.focus_moved_at = Some(now);
+    }
+    send(&mut reading.cache, built);
+    let since = |at: Option<Instant>, wait: Duration| {
+        at.is_none_or(|at| now.saturating_duration_since(at) >= wait)
+    };
+    if !since(announced_at, ANNOUNCE_EVERY) || !since(reading.focus_moved_at, FOCUS_SETTLES) {
         return false;
     }
     let Some(next) = reading.pending.take() else {

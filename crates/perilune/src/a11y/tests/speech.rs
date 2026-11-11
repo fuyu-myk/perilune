@@ -29,8 +29,21 @@ use crate::workspace::Tab;
 /// Delivers `live`'s tree for `scene` to `tree` as push does, returning what each update
 /// it took in changed, in order.
 fn deliver(reading: &mut Reading, scene: &Scene, due: bool, tree: &mut Tree) -> Vec<Vec<Change>> {
+    let now = Instant::now();
+    let announced_at = (!due).then_some(now);
+    deliver_at(reading, scene, now, announced_at, tree)
+}
+
+/// As `deliver`, at `now`, the last announcement having gone out `announced_at`.
+fn deliver_at(
+    reading: &mut Reading,
+    scene: &Scene,
+    now: Instant,
+    announced_at: Option<Instant>,
+    tree: &mut Tree,
+) -> Vec<Vec<Change>> {
     let mut updates = Vec::new();
-    super::super::deliver(reading, scene, due, |cache, built| {
+    super::super::deliver(reading, scene, now, announced_at, |cache, built| {
         updates.push(cache.update(ids::WINDOW, built.focus, built.nodes));
     });
     updates
@@ -210,7 +223,7 @@ fn an_ending_beside_moves_nothing_in_the_focused_pane() {
         .map(|node| node.id())
         .collect();
     let mut touched = Touched::default();
-    super::super::deliver(&mut reading, &scene, true, |cache, built| {
+    super::super::deliver(&mut reading, &scene, now, None, |cache, built| {
         let update = cache.update(ids::WINDOW, built.focus, built.nodes);
         tree.update_and_process_changes(update, &mut touched);
     });
@@ -219,6 +232,47 @@ fn an_ending_beside_moves_nothing_in_the_focused_pane() {
         touched.0.iter().all(|id| !focused.contains(id)),
         "nothing in pane 2 changed, so nothing there is read out"
     );
+}
+
+/// A click, unlike a key, tends to land as a command beside ends: focus moves in the same
+/// look. Either way the ending is said once, assertively, after focus has settled, in an
+/// update that touches nothing in the focused pane.
+#[test]
+fn an_ending_is_said_alike_whether_focus_moved_by_click_or_key() {
+    let start = Instant::now();
+    let at = |millis: u64| start + Duration::from_millis(millis);
+    for clicked in [true, false] {
+        let mut state = split_window();
+        state.tabs[0].focus = state.tabs[0].handle_of(1).expect("pane 1");
+        let in_one = gather(&state);
+        state.tabs[0].focus = state.tabs[0].handle_of(2).expect("pane 2");
+        let in_two = gather(&state);
+        let mut reading = Reading::default();
+        let first = tree::build(&in_one, &reading.texts, None);
+        let mut tree = Tree::new(
+            reading.cache.update(ids::WINDOW, first.focus, first.nodes),
+            true,
+        );
+        deliver_at(&mut reading, &in_one, at(0), None, &mut tree);
+        // By key, focus moved well before the ending; by click, as it came.
+        let moved = if clicked { 2000 } else { 500 };
+        deliver_at(&mut reading, &in_two, at(moved), None, &mut tree);
+        reading.announce(1, "pane 1: false failed, exit 1", Live::Assertive);
+        let words = [Change::Said(
+            "pane 1: false failed, exit 1".to_owned(),
+            Live::Assertive,
+        )];
+        let mut said = Vec::new();
+        for tick in [2000, 2100, 2300, 2700] {
+            for update in deliver_at(&mut reading, &in_two, at(tick), None, &mut tree) {
+                if !update.is_empty() {
+                    said.push((tick, update));
+                }
+            }
+        }
+        let when = if clicked { 2700 } else { 2000 };
+        assert_eq!(said, [(when, words.to_vec())], "clicked: {clicked}");
+    }
 }
 
 /// Every node a consumer saw change.
