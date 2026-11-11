@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use iced::{Task, window};
 use perilune_a11y::accesskit::{ActionHandler, ActionRequest, ActivationHandler, TreeUpdate};
 
-use super::AccessEvent;
+use super::{AccessEvent, AccessMessage};
 use crate::app::Message;
 use crate::events::{self, AppEvent};
 
@@ -15,7 +15,8 @@ use crate::events::{self, AppEvent};
 /// there and show once it is added.
 pub const ATTACH_BEFORE_SHOWING: bool = cfg!(target_os = "macos");
 
-/// Adds a reader to `window`. Failing leaves the window as it was, with a log line.
+/// Adds a reader to `window` under `key`, saying so once it has run. Failing leaves the
+/// window as it was, with a log line.
 pub fn attach(window: window::Id, key: u64) -> Task<Message> {
     window::run(window, move |handle| {
         let activation = Activation::new(window);
@@ -23,7 +24,7 @@ pub fn attach(window: window::Id, key: u64) -> Task<Message> {
             eprintln!("perilune: screen readers cannot read this window: {err}");
         }
     })
-    .discard()
+    .map(move |()| Message::Access(AccessMessage::Attached(window, key)))
 }
 
 pub fn update(key: u64, build: impl FnOnce() -> TreeUpdate) {

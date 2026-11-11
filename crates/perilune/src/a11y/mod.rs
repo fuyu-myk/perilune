@@ -1,6 +1,8 @@
-//! What screen readers such as VoiceOver read: each window's tree of accessible nodes,
-//! kept up to date once a reader asks for it. Until one does, nothing here does any work:
-//! the hooks the app calls check one flag and return.
+//! What screen readers such as VoiceOver read: each window's tree of accessible nodes.
+//! Until an assistive app asks for a window's tree, nothing here does any work: the hooks
+//! the app calls check one flag and return. Once one has asked, whether a screen reader
+//! or any other app reading the accessibility tree, that window's tree follows its
+//! focused pane for as long as the window is open.
 
 mod pane;
 mod platform;
@@ -12,7 +14,7 @@ mod tree;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use iced::{Size, Subscription, Task, keyboard, time, window};
+use iced::{Subscription, Task, keyboard, time, window};
 use perilune_a11y::diff::TreeCache;
 use perilune_a11y::ids;
 use perilune_a11y::text::Runs;
@@ -23,6 +25,7 @@ use crate::pane::PaneId;
 use pane::PaneText;
 use perilune_a11y::accesskit::{Node, NodeId};
 use perilune_proto::CommandRecord;
+use tree::Scene;
 
 pub use platform::ATTACH_BEFORE_SHOWING;
 
@@ -41,6 +44,8 @@ pub enum AccessEvent {
 pub enum AccessMessage {
     /// Time to send what changed.
     Tick,
+    /// The reader for `window` was added under the key.
+    Attached(window::Id, u64),
 }
 
 #[derive(Debug)]
@@ -91,33 +96,20 @@ struct Live {
     cache: TreeCache,
     /// The focused pane's text, kept while that pane stays focused.
     text: Option<(PaneId, PaneText)>,
-    /// What the tree was last built for.
-    shape: Option<Shape>,
+    /// What the tree was last built from, besides the focused pane's text.
+    scene: Option<Scene>,
     /// The latest announcement, kept until the next replaces it.
     announcement: Option<(NodeId, Node)>,
 }
 
-/// What a window's tree depends on besides its panes' text.
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct Shape {
-    focus: Option<PaneId>,
-    active: usize,
-    size: Size,
-    scale: f32,
-    titlebar: f32,
-    cell: Size,
+impl Live {
+    fn reads(&self) -> Option<PaneId> {
+        focused_pane(self.scene.as_ref())
+    }
 }
 
-fn shape(app: &App, window: window::Id) -> Option<Shape> {
-    let state = app.windows.get(&window)?;
-    Some(Shape {
-        focus: state.focused_pane(),
-        active: state.active,
-        size: state.size,
-        scale: state.scale,
-        titlebar: state.titlebar,
-        cell: state.cell,
-    })
+fn focused_pane(scene: Option<&Scene>) -> Option<PaneId> {
+    scene?.focused.as_ref().map(|placed| placed.pane)
 }
 
 /// A window finished opening. Its reader is added before anything else runs, and a
@@ -173,6 +165,12 @@ pub fn on_message(app: &mut App, message: AccessMessage) -> Task<Message> {
                 push(app, window);
             }
         }
+        // A window closed before its reader was added leaves it to be taken away here.
+        AccessMessage::Attached(window, key) => {
+            if app.a11y.keys.get(&window) != Some(&key) {
+                platform::detach(key);
+            }
+        }
     }
     Task::none()
 }
@@ -203,20 +201,20 @@ pub fn note(app: &mut App, message: &Message) {
 }
 
 /// After a message is handled: a window whose focused pane changed is sent its tree at
-/// once, and one whose layout changed on the next tick.
+/// once, and one whose title, layout or names changed on the next tick.
 pub fn follow(app: &mut App) {
     if !app.a11y.on() {
         return;
     }
     let windows: Vec<window::Id> = app.a11y.live.keys().copied().collect();
     for window in windows {
-        let now = shape(app, window);
-        let Some(then) = app.a11y.live.get(&window).map(|live| live.shape) else {
+        let now = tree::scene(app, window);
+        let Some(live) = app.a11y.live.get(&window) else {
             continue;
         };
-        if then.map(|shape| shape.focus) != now.map(|shape| shape.focus) {
+        if live.reads() != focused_pane(now.as_ref()) {
             push(app, window);
-        } else if then != now {
+        } else if live.scene != now {
             app.a11y.dirty = true;
         }
     }
@@ -231,7 +229,7 @@ pub fn dirty(app: &mut App, pane: PaneId) {
         .a11y
         .live
         .values()
-        .any(|live| live.shape.and_then(|shape| shape.focus) == Some(pane));
+        .any(|live| live.reads() == Some(pane));
     if read {
         app.a11y.dirty = true;
     }
@@ -275,16 +273,17 @@ fn push(app: &mut App, window: window::Id) {
     let Some(mut live) = app.a11y.live.remove(&window) else {
         return;
     };
-    if let Some(scene) = tree::scene(app, window) {
+    let scene = tree::scene(app, window);
+    if let Some(scene) = &scene {
         let follow = app.a11y.moved.within(Instant::now());
         let runs = refresh_text(app, &mut live.text, scene.focused.as_ref(), follow);
-        let built = tree::build(&scene, runs, live.announcement.as_ref());
+        let built = tree::build(scene, runs, live.announcement.as_ref());
         let cache = &mut live.cache;
         platform::update(key, move || {
             cache.update(ids::WINDOW, built.focus, built.nodes)
         });
     }
-    live.shape = shape(app, window);
+    live.scene = scene;
     app.a11y.live.insert(window, live);
 }
 

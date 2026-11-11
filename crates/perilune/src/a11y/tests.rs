@@ -105,6 +105,23 @@ fn the_window_is_titled_and_its_focused_pane_is_a_terminal_reading_its_screen() 
 }
 
 #[test]
+fn the_first_tree_replaces_the_placeholder_a_reader_was_handed() {
+    let state = split_window();
+    let pane = pane(2, "$ ls");
+    let scene = scene(&state, &pane);
+    let runs = read(&pane, &scene, true, &mut PaneText::default());
+    let mut tree = accesskit_consumer::Tree::new(perilune_a11y::placeholder(), true);
+    let built = tree::build(&scene, &runs, None);
+    let first = TreeCache::default().update(ids::WINDOW, built.focus, built.nodes);
+    tree.update_and_process_changes(first, &mut Ignore);
+    let state = tree.state();
+    assert_eq!(state.root().label().as_deref(), Some("build · Perilune"));
+    let terminal = state.focus().expect("the focused pane");
+    assert_eq!(terminal.role(), Role::Terminal);
+    assert_eq!(terminal.document_range().text(), "$ ls\n");
+}
+
+#[test]
 fn the_terminal_sits_where_its_pane_does_with_text_inside_the_padding() {
     let state = split_window();
     let pane = pane(2, "x");

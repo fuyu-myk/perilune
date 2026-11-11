@@ -90,6 +90,7 @@ mod platform {
         activation: impl ActivationHandler + 'static,
         actions: impl ActionHandler + 'static,
     ) -> Result<(), AccessError> {
+        MainThreadMarker::new().ok_or(AccessError::NotMainThread)?;
         let handle = window.window_handle()?;
         let RawWindowHandle::AppKit(appkit) = handle.as_raw() else {
             return Err(AccessError::Unsupported);

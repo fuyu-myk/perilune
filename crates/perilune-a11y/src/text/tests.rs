@@ -115,6 +115,12 @@ fn a_soft_wrapped_row_runs_on_into_the_next_without_a_line_break() {
 }
 
 #[test]
+fn a_wrapped_row_running_on_into_a_blank_one_still_ends_its_line() {
+    let runs = read("abcdefgh\x1b[2;1H\x1b[K\x1b[4;1Hz", 5, None);
+    assert_eq!(values(&runs), ["abcde", "\n", "z\n"]);
+}
+
+#[test]
 fn a_fold_reads_as_the_summary_it_draws() {
     let term = term(20, 3, "top\r\n\r\nend");
     let rows = [Drawn::Line(Line(0)), Drawn::Fold(3), Drawn::Line(Line(2))];

@@ -87,8 +87,9 @@ pub fn runs<L>(
         if !runs_on {
             row.trim();
         }
-        if row.filled == 0 && caret.is_none() {
-            before = None;
+        // A blank row is left out, unless the row above runs on into it and needs it
+        // to end its line.
+        if row.filled == 0 && caret.is_none() && before.is_none() {
             continue;
         }
         if let Some(caret) = caret {
