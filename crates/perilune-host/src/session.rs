@@ -7,12 +7,12 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 use perilune_proto::{
-    AttachRequest, ClientMessage, CommandRecord, ExitStatus, HostMessage, MarkKey,
-    PROTOCOL_VERSION, REFRESHABLE_ENV, SessionId, SessionInfo, SessionName, WinSize,
+    ClientMessage, CommandRecord, ExitStatus, HostMessage, MarkKey, PROTOCOL_VERSION,
+    REFRESHABLE_ENV, SessionId, SessionInfo, SessionName, WinSize,
 };
 use perilune_pty::{Pty, PtySize};
 use perilune_term::alacritty_terminal::event::{Event as TermEvent, EventListener, WindowSize};
-use perilune_term::alacritty_terminal::term::{Config as TermConfig, TermMode};
+use perilune_term::alacritty_terminal::term::Config as TermConfig;
 use perilune_term::alacritty_terminal::vte::ansi::Rgb;
 use perilune_term::{Marker, OutputCapture, Screen, SnapshotOptions, TermSize, sanitize_title};
 use rustix::process::{Pid, Signal};
@@ -535,40 +535,6 @@ impl Session {
             ClientMessage::QueryMarkKey => {
                 self.reply(conn, HostMessage::MarkKey(self.mark_key.clone()));
             }
-        }
-    }
-
-    /// Attaches `conn` as the owner, displacing the last one. Viewers stay, but control
-    /// lent by an owner that is gone comes back.
-    async fn attach(&mut self, conn: ConnId, request: AttachRequest) {
-        if self.attached.is_some_and(|previous| previous != conn) {
-            self.take_back_control();
-        }
-        if let Some(previous) = self.attached.filter(|&previous| previous != conn)
-            && let Some(handle) = self.clients.remove(&previous)
-        {
-            handle.outbox.try_send(HostMessage::AttachedElsewhere).ok();
-        }
-        self.viewer_left(conn);
-        self.attached = Some(conn);
-        self.owner_hears = request.role.is_some();
-        self.detached_at = None;
-        self.write_env_file(&request.env);
-        let size = request.size.clamped();
-        if size != self.size {
-            self.set_size(size);
-        }
-
-        let snapshot = self.snapshot(request.replay_scrollback);
-        for chunk in snapshot.chunks(SNAPSHOT_CHUNK) {
-            self.send_attached(HostMessage::Snapshot(chunk.to_vec()))
-                .await;
-        }
-        self.send_attached(HostMessage::SnapshotDone).await;
-        self.tell_owner();
-
-        if self.screen.term().mode().contains(TermMode::ALT_SCREEN) {
-            self.nudge_repaint();
         }
     }
 
