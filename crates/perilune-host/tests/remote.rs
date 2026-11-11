@@ -667,6 +667,28 @@ fn a_session_started_for_an_app_that_never_attached_is_ended() {
 }
 
 #[test]
+fn a_session_started_for_an_app_lives_on_while_someone_watches_it() {
+    let Some(remote) = Remote::new() else {
+        return;
+    };
+    let (connection, _) = remote
+        .connect("devbox", ProxyRequest::Spawn(spawn()))
+        .unwrap();
+    let id = connection.info().id;
+    let watching = Connection::open(&remote.paths(), id)
+        .unwrap()
+        .view("peri view", 1, false)
+        .unwrap();
+    drop(connection);
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(
+        Connection::open(&remote.paths(), id).is_ok(),
+        "ended while watched"
+    );
+    drop(watching);
+}
+
+#[test]
 fn the_proxy_asks_the_mark_key_so_the_link_never_does() {
     let Some(remote) = Remote::new() else {
         return;

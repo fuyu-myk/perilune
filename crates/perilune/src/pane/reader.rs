@@ -565,9 +565,15 @@ impl Reader {
                 }
                 _ => None,
             };
-            if let Some(reply) = reply.filter(|_| !self.viewer)
-                && sender.send(&self.answer(reply)).is_err()
-            {
+            let Some(reply) = reply.filter(|_| !self.viewer) else {
+                continue;
+            };
+            // Keys go the way typing does, which a remote link counts.
+            let sent = match self.answer(reply) {
+                ClientMessage::Input(bytes) => sender.input(&bytes),
+                reply => sender.send(&reply),
+            };
+            if sent.is_err() {
                 return;
             }
         }

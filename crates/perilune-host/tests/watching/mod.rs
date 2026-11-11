@@ -76,6 +76,25 @@ impl Sandbox {
         Client::new(sender, receiver)
     }
 
+    /// Attaches as `owner`, the way the app's panes do; `Taken` when turned down.
+    pub fn owner_as(
+        &self,
+        id: SessionId,
+        owner: perilune_proto::OwnerToken,
+        take: bool,
+    ) -> perilune_client::Result<Client> {
+        let request = AttachRequest {
+            size: WinSize::cells(80, 24),
+            env: Vec::new(),
+            replay_scrollback: false,
+            role: Some(AttachRole::Owner),
+        };
+        let (sender, receiver) = Connection::open(&self.paths, id)
+            .unwrap()
+            .attach_as(request, owner, take)?;
+        Ok(Client::new(sender, receiver))
+    }
+
     pub fn viewer(&self, id: SessionId, label: &str) -> Client {
         self.viewer_with(id, label, rand_token())
     }

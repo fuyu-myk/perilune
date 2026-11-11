@@ -296,3 +296,74 @@ fn a_viewer_refused_on_rejoining_stops_counting_as_one() {
     owner.viewers(|viewers| viewers.count() == 0);
     drop(leaving);
 }
+
+#[test]
+fn a_viewer_never_becomes_the_sessions_owner() {
+    let mut sandbox = Sandbox::new();
+    let id = sandbox.spawn(&["/bin/sh"]);
+    let viewer = sandbox.viewer(id, "peri view");
+    viewer.wait_for("the snapshot", |message| {
+        matches!(message, HostMessage::SnapshotDone).then_some(())
+    });
+    // Nobody has owned it yet, so a pane's first try is let in.
+    let owner = perilune_proto::OwnerToken::random().unwrap();
+    let first = sandbox.owner_as(id, owner, false).unwrap();
+    first.viewers(|viewers| viewers.count() == 1);
+
+    // A viewer's attach shows a token but names no owner, and is not turned down.
+    let mut stream = UnixStream::connect(sandbox.paths.socket_path(id.as_str())).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    write_frame(&mut stream, &ClientMessage::hello()).unwrap();
+    read_frame::<_, HostMessage>(&mut stream).unwrap();
+    let watch = ClientMessage::AttachAs {
+        owner: perilune_proto::OwnerToken::random().unwrap(),
+        take: false,
+        request: AttachRequest {
+            size: WinSize::cells(80, 24),
+            env: Vec::new(),
+            replay_scrollback: false,
+            role: Some(AttachRole::Viewer {
+                label: "peri view".into(),
+                token: rand_token(),
+            }),
+        },
+    };
+    write_frame(&mut stream, &watch).unwrap();
+    assert!(matches!(
+        read_frame::<_, HostMessage>(&mut stream),
+        Ok(Some(HostMessage::SessionSize(_)))
+    ));
+    first.viewers(|viewers| viewers.count() == 2);
+    // The pane coming back is still the one that owns it.
+    drop(first);
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(sandbox.owner_as(id, owner, false).is_ok());
+}
+
+#[test]
+fn an_owner_turned_down_leaves_the_owner_and_viewers_as_they_were() {
+    let mut sandbox = Sandbox::new();
+    let id = sandbox.spawn(&["/bin/sh"]);
+    let owner = sandbox
+        .owner_as(id, perilune_proto::OwnerToken::random().unwrap(), false)
+        .unwrap();
+    let viewer = sandbox.viewer(id, "peri view");
+    owner.viewers(|viewers| viewers.count() == 1);
+    let other = sandbox.owner_as(id, perilune_proto::OwnerToken::random().unwrap(), false);
+    assert!(
+        matches!(other, Err(perilune_client::ClientError::Taken)),
+        "{:?}",
+        other.err()
+    );
+    owner.send(&ClientMessage::Input(b"echo kept=$((6*7))\n".to_vec()));
+    let (_, news) = owner.read_until("kept=42");
+    assert!(
+        !news
+            .iter()
+            .any(|message| matches!(message, HostMessage::AttachedElsewhere)),
+        "{news:?}"
+    );
+    viewer.read_until("kept=42");
+}

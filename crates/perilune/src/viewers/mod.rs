@@ -237,10 +237,12 @@ impl App {
         }
     }
 
-    /// How many watch the sessions the panes of `tab` own.
+    /// How many watch the sessions the panes of `tab` own. Only connected panes count: one
+    /// lost, taken or reconnecting has no news to trust.
     pub fn watchers_of(&self, tab: &crate::workspace::Tab) -> usize {
         tab.panes()
             .filter_map(|pane| self.panes.get(&pane))
+            .filter(|pane| pane.state == crate::pane::PaneState::Running)
             .map(|pane| pane.viewers.count())
             .sum()
     }

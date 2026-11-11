@@ -309,6 +309,31 @@ mod tests {
     }
 
     #[test]
+    fn viewer_messages_come_after_owner_tokens() {
+        use crate::{ViewerId, Viewers};
+
+        let client = [
+            (ClientMessage::QueryViewers, 13),
+            (ClientMessage::GrantControl(ViewerId(1)), 14),
+            (ClientMessage::TakeControl, 15),
+            (ClientMessage::DisconnectViewer(ViewerId(1)), 16),
+            (ClientMessage::Reply(Vec::new()), 17),
+        ];
+        for (message, place) in client {
+            assert_eq!(encode(&message).unwrap()[4], place, "{message:?}");
+        }
+        let host = [
+            (HostMessage::Viewers(Viewers::default()), 16),
+            (HostMessage::SessionSize(WinSize::cells(80, 24)), 17),
+            (HostMessage::Control(true), 18),
+            (HostMessage::Dismissed, 19),
+        ];
+        for (message, place) in host {
+            assert_eq!(encode(&message).unwrap()[4], place, "{message:?}");
+        }
+    }
+
+    #[test]
     fn winsize_is_clamped_to_sane_bounds() {
         let size = WinSize::cells(0, 9999).clamped();
         assert_eq!((size.cols, size.rows), (2, 500));
