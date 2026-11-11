@@ -1,5 +1,5 @@
 //! Bringing a remote pane back when its link drops: when to try again, when to stop, and
-//! what is typed meanwhile.
+//! taking its session back only from the pane's own lost link.
 
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
@@ -13,7 +13,6 @@ use perilune_client::{
 };
 use perilune_proto::{AttachRequest, HostAlias, OwnerToken, ProxyHello, ProxyRequest, SessionId};
 
-use super::Origin;
 use super::reader::{Attached, Reader};
 use super::remote::RemoteOrigin;
 use crate::events::{self, AppEvent};
@@ -85,32 +84,44 @@ pub fn after_failure(
     }
 }
 
-/// A pane's Retry Now, which cuts the wait before the next try short.
+/// What a pane's buttons ask of its reader: Retry Now and Reconnect try at once, while
+/// Reattach alone takes the session from another client, so no other press can.
 #[derive(Default)]
 pub struct Nudge {
-    count: Mutex<u64>,
+    asks: Mutex<Asks>,
     nudged: Condvar,
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct Asks {
+    retries: u64,
+    reattaches: u64,
+}
+
 impl Nudge {
-    fn lock(&self) -> MutexGuard<'_, u64> {
-        self.count.lock().unwrap_or_else(PoisonError::into_inner)
+    fn lock(&self) -> MutexGuard<'_, Asks> {
+        self.asks.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn count(&self) -> u64 {
+    fn asks(&self) -> Asks {
         *self.lock()
     }
 
-    pub fn nudge(&self) {
-        *self.lock() += 1;
+    pub fn retry(&self) {
+        self.lock().retries += 1;
+        self.nudged.notify_all();
+    }
+
+    pub fn reattach(&self) {
+        self.lock().reattaches += 1;
         self.nudged.notify_all();
     }
 }
 
-/// The wakes and Retry Nows already acted on.
+/// The wakes and presses already acted on.
 struct Seen {
     wakes: u64,
-    nudges: u64,
+    asks: Asks,
 }
 
 /// How a wait before the next try ended.
@@ -131,7 +142,7 @@ pub(super) struct Way {
     ssh: SshSettings,
     request: ProxyRequest,
     timeouts: u32,
-    /// The pane's mark as its session's owner, so coming back takes the session over only
+    /// The pane's token as its session's owner, so coming back takes the session over only
     /// from the pane's own lost link. None once its host proves older than owners.
     owner: Option<OwnerToken>,
     /// Whether the next attach takes the session from whoever has it, as the first one
@@ -140,13 +151,6 @@ pub(super) struct Way {
 }
 
 impl Way {
-    pub(super) fn of(origin: &Origin) -> Option<Self> {
-        let Origin::Remote(remote) = origin else {
-            return None;
-        };
-        Some(Self::new(remote))
-    }
-
     pub(super) fn new(remote: &RemoteOrigin) -> Self {
         Self {
             host: remote.host.clone(),
@@ -154,8 +158,12 @@ impl Way {
             ssh: remote.ssh.clone(),
             request: remote.request.clone(),
             timeouts: 0,
-            // Without a mark the pane attaches as panes did before marks.
-            owner: OwnerToken::random().ok(),
+            // Without a token the pane attaches as panes did before owners.
+            owner: OwnerToken::random()
+                .inspect_err(|err| {
+                    eprintln!("perilune: attaching without an owner's token: {err}");
+                })
+                .ok(),
             take: true,
         }
     }
@@ -192,10 +200,10 @@ impl Way {
         self.take = false;
     }
 
-    /// After a full master connection or handshakes that keep timing out, this pane goes
-    /// without the master. Should the host then want keys only the master had, which a
-    /// host with passwords or a second factor does, it goes back to the master; true then,
-    /// as the try is worth making again whatever the error said.
+    /// After a full master connection, handshakes that keep timing out, or a link that
+    /// went silent, this pane goes without the master. Should the host then want keys only
+    /// the master had, which a host with passwords or a second factor does, it goes back to
+    /// the master; true then, as the try is worth making again whatever the error said.
     pub(super) fn learn(&mut self, err: &ClientError) -> bool {
         let ClientError::Remote(remote) = err else {
             return false;
@@ -311,7 +319,7 @@ impl Reader {
         // Counted from here, so a wake or Retry Now during a try counts after it.
         let mut seen = Seen {
             wakes: wakes.count(),
-            nudges: self.nudge.count(),
+            asks: self.nudge.asks(),
         };
         let mut tries = Tries::default();
         let mut wait = match lost {
@@ -370,23 +378,30 @@ impl Reader {
         tries: &mut Tries,
         seen: &mut Seen,
     ) -> Option<()> {
-        let event = match stopped {
+        let reattach = stopped == Next::Elsewhere;
+        let (event, resumed) = match stopped {
             Next::Retry => return Some(()),
-            Next::Stop(why) => AppEvent::Disconnected {
-                pane: self.id,
-                reason: Some(why),
-            },
-            Next::Elsewhere => {
-                way.take = true;
-                AppEvent::Taken { pane: self.id }
+            Next::Stop(why) => {
+                let event = AppEvent::Disconnected {
+                    pane: self.id,
+                    reason: Some(why),
+                };
+                (event, "trying again as asked")
             }
+            Next::Elsewhere => (AppEvent::Taken { pane: self.id }, "taking the session back"),
         };
+        // Only a press made once the pane says so counts.
+        seen.asks = self.nudge.asks();
         events::send(event);
-        if !self.wait_to_reconnect(seen) {
+        if !self.wait_to_reconnect(seen, reattach) {
             self.went();
             return None;
         }
-        *tries = Tries::default();
+        way.take |= reattach;
+        *tries = Tries {
+            reason: resumed.to_owned(),
+            ..Tries::default()
+        };
         Some(())
     }
 
@@ -399,21 +414,26 @@ impl Reader {
         });
     }
 
-    /// Waits for Reconnect on a pane that stopped retrying; false when the pane goes.
-    fn wait_to_reconnect(&self, seen: &mut Seen) -> bool {
-        let mut nudges = self.nudge.lock();
+    /// Waits for Reconnect, or Reattach when `reattach`; false when the pane goes.
+    fn wait_to_reconnect(&self, seen: &mut Seen, reattach: bool) -> bool {
+        let mut asks = self.nudge.lock();
         loop {
             if self.released.load(Ordering::Acquire) {
                 return false;
             }
-            if *nudges != seen.nudges {
-                seen.nudges = *nudges;
+            let pressed = if reattach {
+                asks.reattaches != seen.asks.reattaches
+            } else {
+                asks.retries != seen.asks.retries
+            };
+            if pressed {
+                seen.asks = *asks;
                 return true;
             }
-            nudges = self
+            asks = self
                 .nudge
                 .nudged
-                .wait_timeout(nudges, POLL)
+                .wait_timeout(asks, POLL)
                 .unwrap_or_else(PoisonError::into_inner)
                 .0;
         }
@@ -430,7 +450,7 @@ impl Reader {
     /// Waits until `next`, or less on Retry Now, a wake or the pane going, counting each
     /// wake and Retry Now in `seen` once.
     fn wait_to_retry(&self, next: Instant, wakes: &Wakes, seen: &mut Seen) -> Waited {
-        let mut nudges = self.nudge.lock();
+        let mut asks = self.nudge.lock();
         loop {
             if self.released.load(Ordering::Acquire) {
                 return Waited::Released;
@@ -441,17 +461,17 @@ impl Reader {
                 return Waited::Woke;
             }
             let left = next.saturating_duration_since(Instant::now());
-            if *nudges != seen.nudges {
-                seen.nudges = *nudges;
+            if asks.retries != seen.asks.retries {
+                seen.asks = *asks;
                 return Waited::Due;
             }
             if left.is_zero() {
                 return Waited::Due;
             }
-            nudges = self
+            asks = self
                 .nudge
                 .nudged
-                .wait_timeout(nudges, left.min(POLL))
+                .wait_timeout(asks, left.min(POLL))
                 .unwrap_or_else(PoisonError::into_inner)
                 .0;
         }

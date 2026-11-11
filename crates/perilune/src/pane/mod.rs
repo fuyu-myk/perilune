@@ -349,9 +349,14 @@ impl Pane {
         self.held().dropped()
     }
 
-    /// Tries a reconnecting pane again now.
+    /// Tries a remote pane's link again now: Retry Now, or Reconnect once retrying stopped.
     pub fn retry_now(&self) {
-        self.nudge.nudge();
+        self.nudge.retry();
+    }
+
+    /// Takes a remote pane's session back from the client that took it up.
+    pub fn reattach(&self) {
+        self.nudge.reattach();
     }
 
     pub fn resize(&mut self, size: WinSize) {

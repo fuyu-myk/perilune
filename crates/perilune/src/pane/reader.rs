@@ -80,10 +80,15 @@ enum Ending {
 impl Reader {
     pub(super) fn run(self, paths: &Paths, origin: Origin, replay_scrollback: bool) {
         let mut watched = WatchState::default();
-        let mut way = Way::of(&origin);
-        let first = match &mut way {
-            Some(way) => self.connect_remote(way, replay_scrollback),
-            None => self.connect(paths, origin, replay_scrollback),
+        let mut way = None;
+        let first = match origin {
+            Origin::Remote(remote) => {
+                self.connect_remote(way.insert(Way::new(&remote)), replay_scrollback)
+            }
+            Origin::New(spawn) => {
+                spawn_host(paths, &spawn).and_then(|id| self.connect(paths, id, replay_scrollback))
+            }
+            Origin::Attach(id) => self.connect(paths, id, replay_scrollback),
         };
         let mut attached = match (first, &mut way) {
             (Ok(attached), _) => attached,
@@ -160,7 +165,7 @@ impl Reader {
     ) -> Option<Attached> {
         let next = id
             .filter(|_| since.elapsed() >= STABLE_CONNECTION)
-            .and_then(|id| self.connect(paths, Origin::Attach(id), false).ok());
+            .and_then(|id| self.connect(paths, id, false).ok());
         if next.is_none() {
             events::send(AppEvent::Disconnected {
                 pane: self.id,
@@ -170,19 +175,14 @@ impl Reader {
         next
     }
 
+    /// Attaches session `id` on this machine.
     fn connect(
         &self,
         paths: &Paths,
-        origin: Origin,
+        id: SessionId,
         replay_scrollback: bool,
     ) -> Result<Attached, ClientError> {
-        let connection = match origin {
-            Origin::New(spawn) => Connection::open(paths, spawn_host(paths, &spawn)?)?,
-            Origin::Attach(id) => Connection::open(paths, id)?,
-            Origin::Remote(remote) => {
-                return self.connect_remote(&mut Way::new(&remote), replay_scrollback);
-            }
-        };
+        let connection = Connection::open(paths, id)?;
         let info = connection.info().clone();
         // Asked before attaching, so every command the output reports meets the key.
         self.marks

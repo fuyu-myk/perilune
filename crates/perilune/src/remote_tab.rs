@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use iced::{Task, window};
-use perilune_client::{SessionSender, SshSettings};
+use perilune_client::SshSettings;
 use perilune_config::{Config, Palette, Rgb};
 use perilune_proto::{
     ClientMessage, HostAlias, ProxyRequest, RemoteSpawn, SessionId, SessionInfo, SpawnColors,
@@ -39,7 +39,9 @@ pub struct RemoteState {
     opened: HashMap<HostAlias, Vec<Instant>>,
     /// Remote panes asked for their last output: the window that asked last, when, and how
     /// many questions are still unanswered. A link answers in order, so only the answer
-    /// that leaves none unanswered is to the latest question.
+    /// that leaves none unanswered is to the latest question. A host drops answers its
+    /// client cannot take in time, so questions left over past the patience are given up,
+    /// and a late answer to one then counts as the latest, being the same pane's output.
     awaiting_output: HashMap<PaneId, Asked>,
 }
 
@@ -117,13 +119,20 @@ impl App {
         // A question the old link never answered never will be.
         self.remote.forget(pane);
         if let Some(pane) = self.panes.get_mut(&pane) {
-            // Typing the host may not have heard leaves what follows it without its start.
-            if pane
-                .sender
-                .as_ref()
-                .is_some_and(SessionSender::typed_unheard)
-            {
-                pane.drop_held(Dropped::Unheard);
+            if let Some(sender) = &pane.sender {
+                // Typing the host may not have had leaves what follows it without its start.
+                if sender.typed_unheard() {
+                    pane.drop_held(Dropped::Unheard);
+                }
+                // What runs is known only if the screen agrees with what the host last said.
+                let busy = pane.is_running() || pane.in_tui();
+                let named = pane
+                    .info
+                    .as_ref()
+                    .is_some_and(|info| info.foreground.is_some());
+                if busy != named {
+                    pane.drop_held(Dropped::Unknown);
+                }
             }
             pane.sender = None;
             pane.state = PaneState::Reconnecting {
@@ -163,10 +172,11 @@ impl App {
         let info = state.info.as_ref();
         let mismatch = if info.is_none_or(|info| Some(info.id) != asked) {
             Some(Dropped::NewSession)
-        } else if running.is_some_and(|before| info.is_none_or(|info| info.foreground != before)) {
-            Some(Dropped::Changed)
+        } else if let Some(before) = running {
+            info.is_none_or(|info| info.foreground != before)
+                .then_some(Dropped::Changed)
         } else {
-            None
+            Some(Dropped::Unknown)
         };
         match state.take_held(mismatch) {
             Ok(held) if held.is_empty() => {}

@@ -14,8 +14,10 @@ use crate::pane::{Pane, PaneId, PaneState};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReconnectAction {
-    /// Retry Now, Reconnect or Reattach, as the card names it.
+    /// Retry Now, or Reconnect once retrying stopped.
     RetryNow,
+    /// Takes the session back from another window or terminal.
+    Reattach,
     Close,
 }
 
@@ -28,8 +30,8 @@ fn when(attempt: u32, left: Duration) -> String {
     format!("Trying again in {seconds} s (attempt {attempt}).")
 }
 
-/// What the card over a remote pane says, and what its button to bring it back is called.
-fn says(pane: &Pane, host: &str) -> Option<(Vec<String>, &'static str)> {
+/// What the card over a remote pane says, and its button to bring the pane back.
+fn says(pane: &Pane, host: &str) -> Option<(Vec<String>, &'static str, ReconnectAction)> {
     let lines = match &pane.state {
         PaneState::Reconnecting {
             attempt,
@@ -48,14 +50,15 @@ fn says(pane: &Pane, host: &str) -> Option<(Vec<String>, &'static str)> {
                     dropped.why()
                 ));
             }
-            return Some((lines, "Retry Now"));
+            return Some((lines, "Retry Now", ReconnectAction::RetryNow));
         }
         PaneState::Lost(reason) => vec![
             format!("Disconnected from {host}."),
             reason
                 .as_deref()
                 .map_or_else(|| "The link ended.".to_owned(), sentence),
-            "Its session may still run there. Closing this pane leaves it running.".to_owned(),
+            "Reconnect tries again. Closing this pane leaves anything running there as it is."
+                .to_owned(),
         ],
         PaneState::Elsewhere => vec![
             "Attached elsewhere.".to_owned(),
@@ -64,18 +67,17 @@ fn says(pane: &Pane, host: &str) -> Option<(Vec<String>, &'static str)> {
         ],
         _ => return None,
     };
-    let again = if pane.state == PaneState::Elsewhere {
-        "Reattach"
+    Some(if pane.state == PaneState::Elsewhere {
+        (lines, "Reattach", ReconnectAction::Reattach)
     } else {
-        "Reconnect"
-    };
-    Some((lines, again))
+        (lines, "Reconnect", ReconnectAction::RetryNow)
+    })
 }
 
 /// The card over a remote pane whose link is down, reconnecting or not.
 pub fn card<'a>(app: &App, pane: &Pane) -> Option<Element<'a, Message>> {
     let host = pane.host()?;
-    let (said, again) = says(pane, host.as_str())?;
+    let (said, again, action) = says(pane, host.as_str())?;
     let mut lines = Column::new().spacing(4);
     for (index, line) in said.into_iter().enumerate() {
         lines = lines.push(if index == 0 {
@@ -87,7 +89,7 @@ pub fn card<'a>(app: &App, pane: &Pane) -> Option<Element<'a, Message>> {
     let id = pane.id;
     let buttons = row![
         button(text(again).size(12))
-            .on_press(Message::Reconnect(id, ReconnectAction::RetryNow))
+            .on_press(Message::Reconnect(id, action))
             .style(button::primary),
         button(text("Close").size(12))
             .on_press(Message::Reconnect(id, ReconnectAction::Close))
@@ -127,6 +129,17 @@ impl App {
             ReconnectAction::RetryNow => {
                 if let Some(pane) = self.panes.get(&pane) {
                     pane.retry_now();
+                }
+                Task::none()
+            }
+            // Only while the card offers it, so a stale press never takes a session.
+            ReconnectAction::Reattach => {
+                if let Some(pane) = self
+                    .panes
+                    .get(&pane)
+                    .filter(|pane| pane.state == PaneState::Elsewhere)
+                {
+                    pane.reattach();
                 }
                 Task::none()
             }

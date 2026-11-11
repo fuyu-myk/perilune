@@ -25,6 +25,8 @@ pub enum Dropped {
     Changed,
     /// Another window or terminal took up the session meanwhile.
     Taken,
+    /// What the session ran when the link went is not known.
+    Unknown,
 }
 
 impl Dropped {
@@ -39,6 +41,7 @@ impl Dropped {
             Self::NewSession => "the pane came back to a new session".to_owned(),
             Self::Changed => "the session runs something else now".to_owned(),
             Self::Taken => "another window or terminal took up the session".to_owned(),
+            Self::Unknown => "what the session ran when the link went is not known".to_owned(),
         }
     }
 }
