@@ -29,7 +29,7 @@ fn tree(output: &str, columns: usize, caret: Option<Caret>) -> Tree {
     let rows: Vec<Drawn> = (0..term.screen_lines())
         .map(|line| Drawn::Line(Line(line as i32)))
         .collect();
-    let runs = text::runs(&term, &rows, PANE, GRID, caret);
+    let runs = text::runs(&term, &rows, PANE, GRID, caret, None);
     let bounds = Rect {
         x0: 0.0,
         y0: 28.0,

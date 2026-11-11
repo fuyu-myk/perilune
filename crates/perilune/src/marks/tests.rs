@@ -587,3 +587,24 @@ fn a_lone_end_printed_mid_command_is_output() {
         "the next command starting at once does not hide it"
     );
 }
+
+#[test]
+fn a_keyed_end_ends_the_named_command_past_prompts_its_output_drew() {
+    let (mut shown, mut marks) = (screen(40, 10, 100), keyed());
+    let started =
+        format!("{PROMPT}ssh box\r\n\x1b]133;C;cmdline_url=ssh%20box;perilune_key={KEY}\x07");
+    feed(&mut shown, &mut marks, &started);
+    feed(
+        &mut shown,
+        &mut marks,
+        &format!("{PROMPT}exit\r\n\x1b]133;D;0\x07"),
+    );
+    feed(
+        &mut shown,
+        &mut marks,
+        &format!("\x1b]133;D;255;perilune_key={KEY}\x07"),
+    );
+    let ended = marks.last_ended().expect("ssh ended");
+    assert_eq!(ended.name.as_deref(), Some("ssh box"));
+    assert_eq!(ended.exit, Some(255));
+}

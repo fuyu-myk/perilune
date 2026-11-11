@@ -49,6 +49,7 @@ struct Key {
     rows: Vec<Row>,
     grid: Grid,
     caret: Option<Caret>,
+    selected: Option<(Caret, Caret)>,
     lines: bool,
 }
 
@@ -98,6 +99,7 @@ impl PaneText {
             rows: shown.view.rows().to_vec(),
             grid,
             caret,
+            selected: selected(term, &shown),
             lines,
         };
         let changed = self
@@ -124,10 +126,21 @@ impl PaneText {
                 Row::Blank => Drawn::Blank,
             })
             .collect();
-        self.runs = text::runs(term, &rows, pane.id, grid, caret);
+        self.runs = text::runs(term, &rows, pane.id, grid, caret, key.selected);
         self.key = Some(key);
         changed
     }
+}
+
+/// The terminal's selection, from its first cell to the cell after its last, when both
+/// are drawn.
+fn selected<T>(term: &Term<T>, shown: &Shown) -> Option<(Caret, Caret)> {
+    let range = term.selection.as_ref()?.to_range(term)?;
+    let at = |line, column| shown.row_of(line).map(|row| Caret { row, column });
+    Some((
+        at(range.start.line, range.start.column.0)?,
+        at(range.end.line, range.end.column.0 + 1)?,
+    ))
 }
 
 /// Where the cursor is drawn, or copy mode's cursor while that is on; nowhere when it is

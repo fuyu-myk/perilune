@@ -41,6 +41,7 @@ pub fn decide(state: &WindowState, request: &ActionRequest) -> Option<Act> {
     };
     match (ids::target(request.target_node)?, request.action) {
         // A pane hidden by a zoomed one, or under a floating one, cannot be focused.
+        (Target::Terminal(pane), Action::Focus) if state.floating == Some(pane) => None,
         (Target::Terminal(pane), Action::Focus) if state.floating.is_none() => state
             .active_tab()
             .and_then(|tab| {
@@ -124,8 +125,17 @@ fn perform_over(
             let step = i64::try_from(row).ok()? - i64::try_from(palette.selected()).ok()?;
             app.on_palette(window, PaletteMessage::Move(i32::try_from(step).ok()?))
         }
-        (Target::DialogButton(0), Action::Click) => app.on_overlay(window, OverlayMessage::Confirm),
-        (Target::DialogButton(1), Action::Click) => app.on_overlay(window, OverlayMessage::Cancel),
+        // Buttons of a confirmation, only while one shows, never of whatever replaced it.
+        (Target::DialogButton(button @ (0 | 1)), Action::Click) => {
+            let overlay = app.overlays.get(&window)?;
+            crate::chrome::overlay_dialog(app, window, overlay)?;
+            let message = if button == 0 {
+                OverlayMessage::Confirm
+            } else {
+                OverlayMessage::Cancel
+            };
+            app.on_overlay(window, message)
+        }
         (Target::FilesRow(hash), Action::Click) => {
             let path = files_path(app, window, hash)?;
             let pressed = app.on_files(window, FilesMessage::Press(path));
@@ -154,7 +164,9 @@ fn perform_over(
             let action = super::extras::card_action(app, pane)?;
             app.on_reconnect(pane, action)
         }
+        // Only while the card shows, never once the pane is back.
         (Target::CardButton(pane, 1), Action::Click) => {
+            super::extras::card_action(app, pane)?;
             app.on_reconnect(pane, ReconnectAction::Close)
         }
         _ => return None,

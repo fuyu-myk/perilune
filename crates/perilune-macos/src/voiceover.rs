@@ -13,9 +13,11 @@ pub fn voiceover_on() -> bool {
 }
 
 /// Calls `changed` with VoiceOver's state each time it turns on or off, until the watch
-/// is dropped. It is called on the main thread from inside AppKit, so it must not call
-/// back in here.
-pub fn watch_voiceover(changed: impl Fn(bool) + 'static) -> Result<VoiceOverWatch, AccessError> {
+/// is dropped. It is called from inside AppKit, on whichever thread AppKit tells of the
+/// change, so it must not call back in here.
+pub fn watch_voiceover(
+    changed: impl Fn(bool) + Send + Sync + 'static,
+) -> Result<VoiceOverWatch, AccessError> {
     platform::watch(Box::new(changed)).map(|watch| VoiceOverWatch { _watch: watch })
 }
 
@@ -36,7 +38,7 @@ mod platform {
     use crate::access::AccessError;
 
     pub struct Ivars {
-        changed: Box<dyn Fn(bool)>,
+        changed: Box<dyn Fn(bool) + Send + Sync>,
     }
 
     define_class!(
@@ -48,6 +50,8 @@ mod platform {
         pub struct Observer;
 
         impl Observer {
+            // SAFETY: the signature matches observeValueForKeyPath:ofObject:change:context:,
+            // `v@:@@@^v`: three objects, each possibly nil, and the context pointer.
             #[unsafe(method(observeValueForKeyPath:ofObject:change:context:))]
             fn observe(
                 &self,
@@ -74,7 +78,7 @@ mod platform {
         NSWorkspace::sharedWorkspace().isVoiceOverEnabled()
     }
 
-    pub fn watch(changed: Box<dyn Fn(bool)>) -> Result<Watch, AccessError> {
+    pub fn watch(changed: Box<dyn Fn(bool) + Send + Sync>) -> Result<Watch, AccessError> {
         let main = MainThreadMarker::new().ok_or(AccessError::NotMainThread)?;
         let observer = Observer::alloc(main).set_ivars(Ivars { changed });
         // SAFETY: NSObject's `init` takes nothing and hands back the object it was given.
@@ -117,7 +121,7 @@ mod platform {
         false
     }
 
-    pub fn watch(_changed: Box<dyn Fn(bool)>) -> Result<Watch, AccessError> {
+    pub fn watch(_changed: Box<dyn Fn(bool) + Send + Sync>) -> Result<Watch, AccessError> {
         Ok(Watch)
     }
 }

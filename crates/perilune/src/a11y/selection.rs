@@ -12,20 +12,23 @@ use crate::app::{App, Message};
 use crate::blocks::Shown;
 use crate::pane::PaneId;
 
-/// The drawn row and grid column a text position stands for: before its character, or
-/// past the last one at the end of a run.
-pub fn place(runs: &Runs, grid: Grid, at: TextPosition) -> Option<(usize, usize)> {
+/// The drawn row, grid column and side of the cell a text position stands for: the
+/// left of its character, or the right of the last cell at the end of a run, so a
+/// selection to the end of a full row keeps its last cell.
+pub fn place(runs: &Runs, grid: Grid, at: TextPosition) -> Option<(usize, usize, Side)> {
     let (_, row, _) = ids::run_place(at.node)?;
     let (_, node) = runs.nodes.iter().find(|(id, _)| *id == at.node)?;
     let bounds = node.bounds()?;
     let positions = node.character_positions()?;
-    let x = match positions.get(at.character_index) {
-        Some(offset) => bounds.x0 + f64::from(*offset),
-        None if at.character_index == positions.len() => bounds.x1,
+    let column = |x: f64| ((x - grid.x) / grid.cell_width).round().max(0.0) as usize;
+    let (cell, side) = match positions.get(at.character_index) {
+        Some(offset) => (column(bounds.x0 + f64::from(*offset)), Side::Left),
+        None if at.character_index == positions.len() => {
+            (column(bounds.x1).saturating_sub(1), Side::Right)
+        }
         None => return None,
     };
-    let column = ((x - grid.x) / grid.cell_width).round().max(0.0) as usize;
-    Some((usize::from(row), column))
+    Some((usize::from(row), cell, side))
 }
 
 /// Selects the text a screen reader asked for in `pane`, unless the program there takes
@@ -56,14 +59,12 @@ pub fn select(
             return Some(Task::none());
         }
         let drawn = Shown::of(screen.term(), &shown.marks());
-        let (start, end) = (
-            drawn.point_at(start.0, start.1),
-            drawn.point_at(end.0, end.1),
-        );
-        let mut dragged = Selection::new(SelectionType::Simple, start, Side::Left);
-        dragged.update(end, Side::Left);
+        let first = drawn.point_at(start.0, start.1);
+        let mut dragged = Selection::new(SelectionType::Simple, first, start.2);
+        dragged.update(drawn.point_at(end.0, end.1), end.2);
         screen.term_mut().selection = Some(dragged);
     }
     shown.selection_anchor = None;
+    app.a11y.dirty = true;
     Some(Task::none())
 }

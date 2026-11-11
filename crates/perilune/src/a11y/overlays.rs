@@ -149,6 +149,7 @@ pub fn add(extras: &Extras, nodes: &mut Vec<(NodeId, Node)>) -> Added {
 /// The files sidebar as a tree of rows, returning the selected row the keyboard is on.
 fn files_tree(files: &Files, nodes: &mut Vec<(NodeId, Node)>) -> Option<NodeId> {
     let mut rows = Vec::with_capacity(files.rows.len());
+    let mut met = std::collections::HashSet::with_capacity(files.rows.len());
     let mut cursor = None;
     for (index, row) in files.rows.iter().enumerate() {
         // A note in place of a folder's contents has no path, so it goes by its place.
@@ -156,7 +157,7 @@ fn files_tree(files: &Files, nodes: &mut Vec<(NodeId, Node)>) -> Option<NodeId> 
             Some(hash) => ids::files_row(hash),
             None => ids::files_row(u64::MAX - index as u64),
         };
-        if rows.contains(&id) {
+        if !met.insert(id) {
             continue;
         }
         let mut node = Node::new(Role::TreeItem);

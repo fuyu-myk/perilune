@@ -98,6 +98,7 @@ fn terminal(
     static NONE: Runs = Runs {
         nodes: Vec::new(),
         caret: None,
+        selection: None,
     };
     let id = ids::terminal(placed.pane);
     let text = texts.get(&placed.pane);

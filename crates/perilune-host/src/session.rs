@@ -198,6 +198,8 @@ struct RunningCommand {
     command: Option<String>,
     started: Instant,
     capture: OutputCapture,
+    /// Started by the shell plugin's own keyed start, so only its keyed end ends it.
+    keyed: bool,
 }
 
 struct Session {
@@ -370,12 +372,13 @@ impl Session {
             mark_key,
             ..
         } = self;
-        // With a key, only the shell plugin's own start and end count: anything else
-        // printed is the command's output, which must not name or end it.
-        let counts = |key: &Option<String>| {
+        // While a command the shell plugin started with the key runs, only its keyed end
+        // ends it: a start or end printed in its output is output. Shells without the
+        // plugin, which never hold the key, are taken at their word as before.
+        let keyed = |key: &Option<String>| {
             mark_key
                 .as_ref()
-                .is_none_or(|ours| key.as_deref().is_some_and(|claimed| ours.matches(claimed)))
+                .is_some_and(|ours| key.as_deref().is_some_and(|claimed| ours.matches(claimed)))
         };
         screen.feed(&bytes, |_, segment, marker| {
             if let Some(command) = running.as_mut() {
@@ -385,14 +388,19 @@ impl Session {
                 keys = Some(typed);
             }
             match marker {
-                Some(Marker::CommandStart { command, key }) if counts(key) => {
+                Some(Marker::CommandStart { command, key })
+                    if keyed(key) || !running.as_ref().is_some_and(|run| run.keyed) =>
+                {
                     *running = Some(RunningCommand {
                         command: command.clone(),
                         started: Instant::now(),
                         capture: OutputCapture::default(),
+                        keyed: keyed(key),
                     });
                 }
-                Some(Marker::CommandEnd { exit_code, key }) if counts(key) => {
+                Some(Marker::CommandEnd { exit_code, key })
+                    if keyed(key) || !running.as_ref().is_some_and(|run| run.keyed) =>
+                {
                     agent_ended = Some(*exit_code);
                     if let Some(done) = running.take() {
                         *last_output = Some(done.capture.finish());

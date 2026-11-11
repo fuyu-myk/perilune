@@ -159,7 +159,11 @@ pub fn gather(app: &App, window: window::Id, scene: &Scene) -> Extras {
         .and_then(|overlay| crate::chrome::overlay_dialog(app, window, overlay))
         .map(|dialog| Dialog {
             title: dialog.title,
-            detail: dialog.detail,
+            // What a paste would type, or what would be trashed or run, is heard too.
+            detail: match dialog.preview {
+                Some(preview) => format!("{} {preview}", dialog.detail),
+                None => dialog.detail,
+            },
             confirm: dialog.confirm.to_owned(),
             cancel: dialog.cancel.to_owned(),
             bounds: centred(DIALOG_SIZE),

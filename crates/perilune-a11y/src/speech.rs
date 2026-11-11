@@ -30,9 +30,12 @@ pub fn sanitise(text: &str) -> String {
     let mut index = 0;
     while index < chars.len() {
         let c = chars[index];
+        // ASCII punctuation runs only of one mark, as `../../src` must keep its dots;
+        // symbols, arrows and emoji run of any mix.
         let alike = |next: &char| match c {
             ' ' => *next == ' ',
-            c if is_punctuation(c) => is_punctuation(*next),
+            c if c.is_ascii() && is_punctuation(c) => *next == c,
+            c if is_punctuation(c) => !next.is_ascii() && is_punctuation(*next),
             _ => false,
         };
         let end = index
@@ -124,6 +127,7 @@ mod tests {
         assert_eq!(sanitise("1000 items..."), "1000 items...");
         assert_eq!(sanitise("done ✅🎉🚀✨🔥 ok"), "done ✅ ok");
         assert_eq!(sanitise("a → ←→↑↓ b"), "a → ← b");
+        assert_eq!(sanitise("cd ../../src \"...\")"), "cd ../../src \"...\")");
     }
 
     #[test]

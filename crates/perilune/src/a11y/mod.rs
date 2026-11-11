@@ -55,8 +55,9 @@ pub enum AccessMessage {
     Tick,
     /// The reader for `window` was added under the key.
     Attached(window::Id, u64),
-    /// Time for a tree another assistive app asked for to go quiet, VoiceOver being off.
-    Settle,
+    /// Time for a tree another assistive app asked for to go quiet, VoiceOver being off,
+    /// unless another was asked for since.
+    Settle(u64),
 }
 
 #[derive(Default)]
@@ -66,6 +67,8 @@ pub struct A11y {
     quiet: bool,
     /// News of VoiceOver turning on or off, from the first tree asked for on.
     voiceover: Option<perilune_macos::voiceover::VoiceOverWatch>,
+    /// Which time to go quiet is the latest.
+    settles: u64,
     /// The key each window's reader is kept under.
     keys: HashMap<window::Id, u64>,
     next_key: u64,
@@ -125,6 +128,16 @@ impl Reading {
 
     fn shows(&self, pane: PaneId) -> bool {
         self.scene.as_ref().is_some_and(|scene| scene.shows(pane))
+    }
+
+    /// Back from quiet: what was said or waited to be said then is old news. What the
+    /// tree was last sent, and the panes' text, still hold.
+    fn resume(&mut self) {
+        self.pending = None;
+        self.lines = speak::Lines::default();
+        self.heard_notice = None;
+        self.heard_cards.clear();
+        self.endings = speak::Endings::default();
     }
 
     fn announce(&mut self, sequence: u64, words: &str, live: Live) {
@@ -193,16 +206,22 @@ pub fn on_event(app: &mut App, event: AccessEvent) -> Task<Message> {
             if platform::voiceover_on() {
                 Task::none()
             } else {
-                Task::perform(tokio::time::sleep(OTHER_READERS), |()| {
-                    Message::Access(AccessMessage::Settle)
+                app.a11y.settles += 1;
+                let settle = app.a11y.settles;
+                Task::perform(tokio::time::sleep(OTHER_READERS), move |()| {
+                    Message::Access(AccessMessage::Settle(settle))
                 })
             }
         }
         AccessEvent::VoiceOver(on) => {
+            let resumed = on && app.a11y.quiet;
             app.a11y.quiet = !on;
-            if on {
+            if resumed {
                 let windows: Vec<window::Id> = app.a11y.reading.keys().copied().collect();
                 for window in windows {
+                    if let Some(reading) = app.a11y.reading.get_mut(&window) {
+                        reading.resume();
+                    }
                     push(app, window);
                 }
             }
@@ -223,8 +242,8 @@ pub fn on_message(app: &mut App, message: AccessMessage) -> Task<Message> {
                 push(app, window);
             }
         }
-        AccessMessage::Settle => {
-            if !platform::voiceover_on() {
+        AccessMessage::Settle(settle) => {
+            if settle == app.a11y.settles && !platform::voiceover_on() {
                 app.a11y.quiet = true;
             }
         }
@@ -261,11 +280,17 @@ pub fn note(app: &mut App, message: &Message) {
             | Message::TypeText(..)
             | Message::Paste(..)
     );
+    // Keys that reach a pane's shell: not modifiers alone, as VoiceOver's Control is, nor
+    // shortcuts, nor keys a prompt over the window or the files sidebar takes.
     let typed_at = match message {
-        Message::Keyboard(window, keyboard::Event::KeyPressed { .. }) => app
-            .windows
-            .get(window)
-            .and_then(crate::workspace::WindowState::focused_pane),
+        Message::Keyboard(window, keyboard::Event::KeyPressed { key, modifiers, .. })
+            if !modifiers.logo() && !is_modifier(key) && !app.overlays.contains_key(window) =>
+        {
+            app.windows
+                .get(window)
+                .filter(|state| !state.files.as_ref().is_some_and(|files| files.focused))
+                .and_then(crate::workspace::WindowState::focused_pane)
+        }
         Message::TypeText(pane, _) | Message::Paste(pane, _) => Some(*pane),
         _ => None,
     };
@@ -310,6 +335,23 @@ pub fn note(app: &mut App, message: &Message) {
         // Return in the palette or a rename box types nothing at the shell.
         reading.lines.returned = true;
     }
+}
+
+fn is_modifier(key: &keyboard::Key) -> bool {
+    use keyboard::key::Named;
+    matches!(
+        key,
+        keyboard::Key::Named(
+            Named::Control
+                | Named::Shift
+                | Named::Alt
+                | Named::Super
+                | Named::Meta
+                | Named::Hyper
+                | Named::CapsLock
+                | Named::Fn
+        )
+    )
 }
 
 /// After a message that may have changed a window's tabs or layout: a window whose

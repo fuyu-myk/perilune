@@ -60,7 +60,7 @@ fn main() -> ExitCode {
         .map(|_| {
             let started = Instant::now();
             for _ in 0..CALLS_PER_SAMPLE {
-                black_box(runs(&term, black_box(&rows), 1, grid, caret));
+                black_box(runs(&term, black_box(&rows), 1, grid, caret, None));
             }
             started.elapsed() / CALLS_PER_SAMPLE
         })

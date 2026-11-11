@@ -42,11 +42,13 @@ pub struct Caret {
     pub column: usize,
 }
 
-/// A pane's runs in reading order, and where the caret falls among them.
+/// A pane's runs in reading order, where the caret falls among them, and the text
+/// selected, from its start to past its end.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Runs {
     pub nodes: Vec<(NodeId, Node)>,
     pub caret: Option<TextPosition>,
+    pub selection: Option<(TextPosition, TextPosition)>,
 }
 
 impl Runs {
@@ -55,14 +57,18 @@ impl Runs {
     }
 }
 
-/// The runs of `rows` in pane `pane`, with the caret's row padded out to it.
+/// The runs of `rows` in pane `pane`, with the caret's row padded out to it, and the
+/// selection from its first cell to the cell after its last, when both are shown.
 pub fn runs<L>(
     term: &Term<L>,
     rows: &[Drawn],
     pane: u64,
     grid: Grid,
     caret: Option<Caret>,
+    selection: Option<(Caret, Caret)>,
 ) -> Runs {
+    let mut start = None;
+    let mut end = None;
     let mut out = Runs::default();
     let mut row = Row::default();
     // The last character's class, while a row runs on into the next.
@@ -98,26 +104,48 @@ pub fn runs<L>(
         if !runs_on {
             row.end_line();
         }
-        let at = caret.map(|caret| row.index_at(caret.column));
-        before = row.emit(pane, id, grid, before, at, &mut out);
+        before = row.emit(pane, id, grid, before, &mut out);
+        let count = row.lengths.len();
+        let at = |point: Caret| position_in(pane, id, count, row.index_at(point.column));
+        if let Some(caret) = caret {
+            out.caret = at(caret);
+        }
+        if let Some((first, last)) = selection {
+            if first.row == index {
+                start = at(first);
+            }
+            if last.row == index {
+                end = at(last);
+            }
+        }
         if !runs_on {
             before = None;
         }
     }
+    out.selection = start.zip(end);
     out
 }
 
-/// A pane's terminal node, reading its runs, with the caret as a collapsed selection.
+/// Where character `index` of a row with `count` characters is, among its runs.
+fn position_in(pane: u64, row: u16, count: usize, index: usize) -> Option<TextPosition> {
+    let chunks = count.div_ceil(RUN_CHARACTERS);
+    let chunk = (index / RUN_CHARACTERS).min(chunks.checked_sub(1)?);
+    Some(TextPosition {
+        node: ids::run(pane, row, u16::try_from(chunk).ok()?),
+        character_index: index - chunk * RUN_CHARACTERS,
+    })
+}
+
+/// A pane's terminal node, reading its runs, with the text selected as its selection, or
+/// else the caret as a collapsed one.
 pub fn terminal(label: &str, bounds: Rect, runs: &Runs) -> Node {
     let mut node = Node::new(Role::Terminal);
     node.set_label(label);
     node.set_bounds(bounds);
     node.set_children(runs.ids().collect::<Vec<_>>());
-    if let Some(caret) = runs.caret {
-        node.set_text_selection(TextSelection {
-            anchor: caret,
-            focus: caret,
-        });
+    let selected = runs.selection.or(runs.caret.map(|caret| (caret, caret)));
+    if let Some((anchor, focus)) = selected {
+        node.set_text_selection(TextSelection { anchor, focus });
     }
     node
 }
@@ -305,7 +333,6 @@ impl Row {
         row: u16,
         grid: Grid,
         mut before: Option<Class>,
-        caret: Option<usize>,
         out: &mut Runs,
     ) -> Option<Class> {
         let count = self.lengths.len();
@@ -373,15 +400,6 @@ impl Row {
                 node.set_next_on_line(next);
             }
             out.nodes.push((this, node));
-        }
-        if let Some(index) = caret {
-            let chunk = (index / RUN_CHARACTERS).min(chunks - 1);
-            if let Ok(node) = id(chunk) {
-                out.caret = Some(TextPosition {
-                    node,
-                    character_index: index - chunk * RUN_CHARACTERS,
-                });
-            }
         }
         before
     }

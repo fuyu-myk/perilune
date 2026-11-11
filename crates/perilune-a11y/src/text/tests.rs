@@ -37,7 +37,7 @@ fn every_line(term: &Term<VoidListener>) -> Vec<Drawn> {
 
 fn read(output: &str, columns: usize, caret: Option<Caret>) -> Runs {
     let term = term(columns, 4, output);
-    runs(&term, &every_line(&term), PANE, GRID, caret)
+    runs(&term, &every_line(&term), PANE, GRID, caret, None)
 }
 
 fn values(runs: &Runs) -> Vec<&str> {
@@ -124,7 +124,7 @@ fn a_wrapped_row_running_on_into_a_blank_one_still_ends_its_line() {
 fn a_fold_reads_as_the_summary_it_draws() {
     let term = term(20, 3, "top\r\n\r\nend");
     let rows = [Drawn::Line(Line(0)), Drawn::Fold(3), Drawn::Line(Line(2))];
-    let runs = runs(&term, &rows, PANE, GRID, None);
+    let runs = runs(&term, &rows, PANE, GRID, None, None);
     assert_eq!(values(&runs), ["top\n", "… 3 lines\n", "end\n"]);
     let one = runs_of_fold(1);
     assert_eq!(values(&one), ["… 1 line\n"]);
@@ -132,7 +132,7 @@ fn a_fold_reads_as_the_summary_it_draws() {
 
 fn runs_of_fold(lines: i64) -> Runs {
     let term = term(20, 1, "");
-    runs(&term, &[Drawn::Fold(lines)], PANE, GRID, None)
+    runs(&term, &[Drawn::Fold(lines)], PANE, GRID, None, None)
 }
 
 #[test]
@@ -250,4 +250,21 @@ fn the_terminal_reads_its_runs_with_the_caret_collapsed() {
     assert_eq!((selection.anchor, selection.focus), (caret, caret));
     let none = terminal("zsh", bounds, &read("ab", 10, None));
     assert!(none.text_selection().is_none());
+}
+
+#[test]
+fn a_selection_reads_from_its_first_cell_to_past_its_last() {
+    let term = term(20, 4, "ab cd\r\nefgh");
+    let rows = every_line(&term);
+    let selected = Some((Caret { row: 0, column: 3 }, Caret { row: 1, column: 2 }));
+    let runs = runs(&term, &rows, PANE, GRID, None, selected);
+    let (start, end) = runs.selection.expect("both ends shown");
+    assert_eq!(
+        (start.node, start.character_index),
+        (ids::run(PANE, 0, 0), 3)
+    );
+    assert_eq!((end.node, end.character_index), (ids::run(PANE, 1, 0), 2));
+    let node = terminal("zsh", Rect::default(), &runs);
+    let selection = node.text_selection().expect("the selection");
+    assert_eq!((selection.anchor, selection.focus), (start, end));
 }

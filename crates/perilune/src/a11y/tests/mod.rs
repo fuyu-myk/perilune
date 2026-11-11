@@ -526,12 +526,25 @@ fn a_screen_readers_selection_lands_on_the_cells_it_names() {
         character_index,
     };
     let place = |index| super::selection::place(&text.runs, grid, at(index));
-    assert_eq!(place(0), Some((0, 0)));
-    assert_eq!(place(3), Some((0, 3)), "the wide character's first cell");
-    assert_eq!(place(4), Some((0, 5)), "the next one, two cells on");
+    use perilune_term::alacritty_terminal::index::Side;
+    assert_eq!(place(0), Some((0, 0, Side::Left)));
+    assert_eq!(
+        place(3),
+        Some((0, 3, Side::Left)),
+        "the wide character's first cell"
+    );
+    assert_eq!(
+        place(4),
+        Some((0, 5, Side::Left)),
+        "the next one, two cells on"
+    );
     assert_eq!(place(99), None, "past the run");
     let end = text.runs.nodes[0].1.character_lengths().len();
-    assert_eq!(place(end), Some((0, 10)), "after the line's end");
+    assert_eq!(
+        place(end),
+        Some((0, 9, Side::Right)),
+        "the end of the run is the right of its last cell"
+    );
 }
 
 #[test]

@@ -191,15 +191,26 @@ impl PromptMarks {
             }
             Some(Marker::CommandEnd { exit_code, key }) => {
                 let keyed = self.vouches_for(key.as_deref());
-                // A command the plugin named ends only at the plugin's own end; an end
-                // printed in its output is output.
-                if let Some(last) = self
-                    .marks
-                    .back_mut()
-                    .filter(|mark| mark.output.is_some() && (mark.command.is_none() || keyed))
-                {
-                    last.ended = true;
-                    last.exit = *exit_code;
+                // A command the plugin named ends only at the plugin's own end, even after
+                // prompts its output drew; an end printed in its output is output.
+                let named = keyed
+                    .then(|| {
+                        self.marks
+                            .iter_mut()
+                            .rev()
+                            .find(|mark| mark.command.is_some() && !mark.ended)
+                    })
+                    .flatten();
+                let ending = match named {
+                    Some(mark) => Some(mark),
+                    None => self
+                        .marks
+                        .back_mut()
+                        .filter(|mark| mark.output.is_some() && (mark.command.is_none() || keyed)),
+                };
+                if let Some(mark) = ending {
+                    mark.ended = true;
+                    mark.exit = *exit_code;
                 }
             }
             _ => {}
