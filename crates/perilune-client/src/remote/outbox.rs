@@ -3,8 +3,9 @@
 
 use std::collections::VecDeque;
 use std::io::Write;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::RemoteError;
 use super::link::LinkState;
@@ -22,12 +23,16 @@ const BACKSTOP: Duration = Duration::from_secs(30);
 pub(crate) struct Outbox {
     queue: Arc<Queue>,
     link: Arc<LinkState>,
+    /// When something was last typed, to tell whether the host can have heard it.
+    typed: Mutex<Option<Instant>>,
 }
 
 #[derive(Default)]
 struct Queue {
     state: Mutex<QueueState>,
     ready: Condvar,
+    /// How many frames have gone out to ssh so far.
+    written: AtomicU64,
 }
 
 #[derive(Default)]
@@ -35,6 +40,8 @@ struct QueueState {
     frames: VecDeque<Vec<u8>>,
     bytes: usize,
     closed: bool,
+    /// How many frames have been queued so far.
+    queued: u64,
 }
 
 impl Queue {
@@ -90,6 +97,7 @@ impl Queue {
                 self.abandon();
                 return;
             }
+            self.written.fetch_add(1, Ordering::AcqRel);
         }
         drop(writer);
         if let Some(link) = link.upgrade() {
@@ -104,10 +112,36 @@ impl Outbox {
         let writing = Arc::clone(&queue);
         let watched = Arc::downgrade(&link);
         std::thread::spawn(move || writing.write_out(writer, watched));
-        Self { queue, link }
+        Self {
+            queue,
+            link,
+            typed: Mutex::new(None),
+        }
     }
 
     pub(crate) fn send(&self, frame: Vec<u8>) -> Result<()> {
+        self.send_counted(frame).map(drop)
+    }
+
+    /// Notes that what is about to be sent was typed.
+    pub(crate) fn typing(&self) {
+        *self.typed.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
+    }
+
+    /// Whether something was typed after the host was last heard from, so it may not have
+    /// reached the host.
+    pub(crate) fn typed_unheard(&self) -> bool {
+        let typed = *self.typed.lock().unwrap_or_else(PoisonError::into_inner);
+        typed.is_some_and(|typed| typed > self.link.last_heard())
+    }
+
+    /// How many frames have gone out to ssh so far.
+    pub(crate) fn written(&self) -> u64 {
+        self.queue.written.load(Ordering::Acquire)
+    }
+
+    /// Queues `frame` and says which one it is: it has gone out once `written` reaches it.
+    pub(crate) fn send_counted(&self, frame: Vec<u8>) -> Result<u64> {
         let mut state = self.queue.state();
         if state.closed {
             return Err(ClientError::Closed);
@@ -122,8 +156,10 @@ impl Outbox {
         }
         state.bytes += frame.len();
         state.frames.push_back(frame);
+        state.queued += 1;
+        let number = state.queued;
         self.queue.ready.notify_one();
-        Ok(())
+        Ok(number)
     }
 
     pub(crate) fn link(&self) -> &Arc<LinkState> {
@@ -167,6 +203,28 @@ mod tests {
         let stdin = child.stdin.take().unwrap();
         let stdout = child.stdout.take().unwrap();
         (LinkState::for_test(child), stdin, stdout)
+    }
+
+    #[test]
+    fn frames_are_counted_as_they_go_out() {
+        let (link, stdin, mut stdout) = piped("cat", &[]);
+        let outbox = Outbox::start(stdin, Arc::clone(&link));
+        let first = outbox.send_counted(b"a".to_vec()).unwrap();
+        let second = outbox.send_counted(b"b".to_vec()).unwrap();
+        assert_eq!((first, second), (1, 2));
+        let mut seen = [0u8; 2];
+        stdout.read_exact(&mut seen).unwrap();
+        let out = Instant::now() + Duration::from_secs(5);
+        while outbox.written() < second {
+            assert!(Instant::now() < out);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!outbox.typed_unheard(), "nothing typed");
+        outbox.typing();
+        assert!(
+            outbox.typed_unheard(),
+            "typed since the host was last heard"
+        );
     }
 
     #[test]

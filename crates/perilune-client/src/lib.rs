@@ -252,7 +252,16 @@ impl SessionSender {
     }
 
     pub fn input(&self, bytes: &[u8]) -> Result<()> {
+        if let Sink::Ssh(outbox) = &self.0 {
+            outbox.typing();
+        }
         self.send(&ClientMessage::Input(bytes.to_vec()))
+    }
+
+    /// Whether something was typed into a remote session after its host was last heard
+    /// from, so it may be lost should the link have gone. Never so for a session here.
+    pub fn typed_unheard(&self) -> bool {
+        matches!(&self.0, Sink::Ssh(outbox) if outbox.typed_unheard())
     }
 
     pub fn resize(&self, size: WinSize) -> Result<()> {

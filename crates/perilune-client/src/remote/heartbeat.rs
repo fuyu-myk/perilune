@@ -18,7 +18,8 @@ const TICK: Duration = Duration::from_millis(500);
 pub struct Timings {
     /// Silence after which the host is asked something.
     pub quiet: Duration,
-    /// Silence after which the link is dead.
+    /// Silence after which the link is dead, the host having had as long as the rest of
+    /// it to answer since the question went out.
     pub dead: Duration,
     /// How long after a wake the host has to answer.
     pub dead_after_wake: Duration,
@@ -41,12 +42,22 @@ enum Verdict {
     Dead,
 }
 
-/// What to do about a link last heard from at `heard`, asked last at `asked`, on a machine
-/// that last woke at `woke`. After a wake only an answer since counts.
+/// The question asked last: when it was queued, and when it went out to ssh, which may be
+/// a while later behind a large paste on a slow link.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Asked {
+    queued: Instant,
+    sent: Option<Instant>,
+}
+
+/// What to do about a link last heard from at `heard`, on a machine that last woke at
+/// `woke`. After a wake only an answer since counts. Otherwise the host has as long to
+/// answer a question as the quiet spell before it was short of `dead`, counted from when
+/// the question went out; one that never goes out ends the link after twice `dead`.
 fn verdict(
     now: Instant,
     heard: Instant,
-    asked: Option<Instant>,
+    asked: Option<Asked>,
     woke: Option<Instant>,
     timings: Timings,
 ) -> Verdict {
@@ -54,19 +65,27 @@ fn verdict(
         if now.saturating_duration_since(woke) >= timings.dead_after_wake {
             return Verdict::Dead;
         }
-        return if asked.is_none_or(|asked| asked < woke) {
+        return if asked.is_none_or(|asked| asked.queued < woke) {
             Verdict::Ask
         } else {
             Verdict::Fine
         };
     }
-    let silent = now.saturating_duration_since(heard);
-    if silent >= timings.dead {
-        Verdict::Dead
-    } else if silent >= timings.quiet && asked.is_none_or(|asked| asked < heard) {
-        Verdict::Ask
-    } else {
-        Verdict::Fine
+    if now.saturating_duration_since(heard) < timings.quiet {
+        return Verdict::Fine;
+    }
+    let to_answer = timings.dead.saturating_sub(timings.quiet);
+    match asked.filter(|asked| asked.queued >= heard) {
+        None => Verdict::Ask,
+        Some(Asked {
+            sent: Some(sent), ..
+        }) if now.saturating_duration_since(sent) >= to_answer => Verdict::Dead,
+        Some(Asked { sent: None, queued })
+            if now.saturating_duration_since(queued) >= timings.dead * 2 =>
+        {
+            Verdict::Dead
+        }
+        Some(_) => Verdict::Fine,
     }
 }
 
@@ -79,7 +98,7 @@ pub(crate) fn watch(
     wakes: Arc<Wakes>,
 ) {
     std::thread::spawn(move || {
-        let mut asked = None;
+        let mut asked: Option<(u64, Asked)> = None;
         let mut woke = None;
         let mut seen = wakes.count();
         loop {
@@ -94,16 +113,27 @@ pub(crate) fn watch(
                 return;
             }
             let now = Instant::now();
-            match verdict(now, link.last_heard(), asked, woke, timings) {
+            if let Some((frame, question)) = &mut asked
+                && question.sent.is_none()
+                && outbox.written() >= *frame
+            {
+                question.sent = Some(now);
+            }
+            let question = asked.map(|(_, question)| question);
+            match verdict(now, link.last_heard(), question, woke, timings) {
                 Verdict::Fine => {}
                 Verdict::Ask => {
-                    let sent = encode(&ClientMessage::QueryInfo)
+                    let queued = encode(&ClientMessage::QueryInfo)
                         .map_err(crate::ClientError::from)
-                        .and_then(|frame| outbox.send(frame));
-                    if sent.is_err() {
+                        .and_then(|frame| outbox.send_counted(frame));
+                    let Ok(frame) = queued else {
                         return;
-                    }
-                    asked = Some(now);
+                    };
+                    let question = Asked {
+                        queued: now,
+                        sent: None,
+                    };
+                    asked = Some((frame, question));
                 }
                 Verdict::Dead => {
                     link.went_quiet();
@@ -128,28 +158,61 @@ mod tests {
         start + Duration::from_secs(secs)
     }
 
+    fn asked(queued: Instant, sent: Option<Instant>) -> Option<Asked> {
+        Some(Asked { queued, sent })
+    }
+
     #[test]
     fn a_quiet_link_is_asked_once_then_declared_dead() {
         let start = Instant::now();
         let heard = start;
         assert_eq!(verdict(at(start, 14), heard, None, None, T), Verdict::Fine);
         assert_eq!(verdict(at(start, 15), heard, None, None, T), Verdict::Ask);
-        let asked = Some(at(start, 15));
+        let question = asked(at(start, 15), Some(at(start, 15)));
         assert_eq!(
-            verdict(at(start, 30), heard, asked, None, T),
+            verdict(at(start, 30), heard, question, None, T),
             Verdict::Fine,
             "asked once"
         );
-        assert_eq!(verdict(at(start, 45), heard, asked, None, T), Verdict::Dead);
+        assert_eq!(
+            verdict(at(start, 45), heard, question, None, T),
+            Verdict::Dead
+        );
+    }
+
+    #[test]
+    fn the_host_has_its_time_from_when_the_question_went_out() {
+        let start = Instant::now();
+        let heard = start;
+        // Behind a large paste on a slow link, the question left only at 70 s.
+        let waiting = asked(at(start, 15), None);
+        assert_eq!(
+            verdict(at(start, 60), heard, waiting, None, T),
+            Verdict::Fine
+        );
+        let sent = asked(at(start, 15), Some(at(start, 70)));
+        assert_eq!(verdict(at(start, 99), heard, sent, None, T), Verdict::Fine);
+        assert_eq!(verdict(at(start, 100), heard, sent, None, T), Verdict::Dead);
+        assert_eq!(
+            verdict(at(start, 105), heard, waiting, None, T),
+            Verdict::Dead,
+            "a question that never leaves ends the link after all"
+        );
     }
 
     #[test]
     fn an_answer_starts_the_quiet_spell_over() {
         let start = Instant::now();
-        let asked = Some(at(start, 15));
+        let question = asked(at(start, 15), Some(at(start, 15)));
         let heard = at(start, 16);
-        assert_eq!(verdict(at(start, 30), heard, asked, None, T), Verdict::Fine);
-        assert_eq!(verdict(at(start, 31), heard, asked, None, T), Verdict::Ask);
+        assert_eq!(
+            verdict(at(start, 30), heard, question, None, T),
+            Verdict::Fine
+        );
+        assert_eq!(
+            verdict(at(start, 31), heard, question, None, T),
+            Verdict::Ask
+        );
     }
 
     #[test]
@@ -158,12 +221,18 @@ mod tests {
         let heard = start;
         let woke = Some(at(start, 2));
         assert_eq!(verdict(at(start, 2), heard, None, woke, T), Verdict::Ask);
-        let asked = Some(at(start, 2));
-        assert_eq!(verdict(at(start, 11), heard, asked, woke, T), Verdict::Fine);
-        assert_eq!(verdict(at(start, 12), heard, asked, woke, T), Verdict::Dead);
+        let question = asked(at(start, 2), None);
+        assert_eq!(
+            verdict(at(start, 11), heard, question, woke, T),
+            Verdict::Fine
+        );
+        assert_eq!(
+            verdict(at(start, 12), heard, question, woke, T),
+            Verdict::Dead
+        );
         let answered = at(start, 3);
         assert_eq!(
-            verdict(at(start, 12), answered, asked, woke, T),
+            verdict(at(start, 12), answered, question, woke, T),
             Verdict::Fine,
             "an answer since the wake clears it"
         );
