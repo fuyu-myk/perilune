@@ -3,6 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, RwLock};
+use std::time::{Duration, Instant};
 
 use accesskit_consumer::{NodeRef, Tree, TreeChangeHandler};
 use iced::widget::pane_grid::Axis;
@@ -17,7 +18,7 @@ use perilune_term::alacritty_terminal::term::Config as TermConfig;
 use super::actions::{self, Act};
 use super::pane::PaneText;
 use super::scene::{self, Frame, PaneFacts, Scene, Source};
-use super::speak::{self, Heard};
+use super::speak::{self, Heard, Lines};
 use super::tree;
 use crate::colors::RenderPalette;
 use crate::pane::{Origin, Pane, PaneId, StartOptions};
@@ -119,7 +120,7 @@ fn texts(scene: &Scene, panes: &[&Pane], follow: bool) -> HashMap<PaneId, PaneTe
     for pane in panes {
         if let Some(placed) = scene.panes().find(|placed| placed.pane == pane.id) {
             let mut text = PaneText::default();
-            text.refresh(pane, placed.grid, follow);
+            text.refresh(pane, placed.grid, follow, false);
             texts.insert(pane.id, text);
         }
     }
@@ -431,13 +432,13 @@ fn the_caret_stays_put_while_output_streams_and_follows_after_a_key() {
         .expect("pane 2")
         .grid;
     let mut text = PaneText::default();
-    text.refresh(&pane, grid, false);
+    text.refresh(&pane, grid, false, false);
     let first = text.runs.caret;
     assert!(first.is_some(), "the first read finds the cursor");
     write(&pane, "\r\nline\r\nmore");
-    text.refresh(&pane, grid, false);
+    text.refresh(&pane, grid, false, false);
     assert_eq!(text.runs.caret, first, "output alone leaves the caret");
-    text.refresh(&pane, grid, true);
+    text.refresh(&pane, grid, true, false);
     assert_ne!(
         text.runs.caret, first,
         "after a key it finds the cursor again"
@@ -458,7 +459,7 @@ fn only_the_rows_that_changed_are_sent_again() {
     let mut texts = HashMap::from([(2, PaneText::default())]);
     let refresh = |texts: &mut HashMap<PaneId, PaneText>| {
         if let Some(text) = texts.get_mut(&2) {
-            text.refresh(&pane, grid, false);
+            text.refresh(&pane, grid, false, false);
         }
     };
     let mut cache = TreeCache::default();
@@ -542,6 +543,80 @@ fn only_panes_in_view_in_the_focused_window_are_heard() {
         speak::heard(&state, BODY, 2),
         None,
         "another window has the keyboard"
+    );
+}
+
+/// A pane's new lines as the window would say them: read with its screen as text, then
+/// looked at.
+fn look(pane: &Pane, text: &mut PaneText, lines: &mut Lines, at: Instant) -> Option<String> {
+    let grid = perilune_a11y::text::Grid {
+        x: 0.0,
+        y: 0.0,
+        cell_width: 8.0,
+        cell_height: 16.0,
+    };
+    text.refresh(pane, grid, false, true);
+    lines.look(Some(pane.id), text.screen.as_ref(), 10_000, at)
+}
+
+#[test]
+fn a_shell_without_marks_has_its_new_lines_said_but_not_on_the_alternate_screen() {
+    let pane = pane(1, "$ ");
+    let mut text = PaneText::default();
+    let mut lines = Lines::default();
+    let start = Instant::now();
+    let later = |seconds: u64| start + Duration::from_secs(seconds);
+    assert_eq!(
+        look(&pane, &mut text, &mut lines, start),
+        None,
+        "a first look"
+    );
+    write(&pane, "seq 3");
+    assert_eq!(look(&pane, &mut text, &mut lines, later(1)), None, "typing");
+    lines.returned = true;
+    write(&pane, "\r\n1\r\n2\r\n3\r\n$ ");
+    assert_eq!(
+        look(&pane, &mut text, &mut lines, later(2)).as_deref(),
+        Some("1\n2\n3"),
+        "the command typed is not said again"
+    );
+    write(&pane, "\x1b[?1049hvim\r\nfile\r\nmore\r\n");
+    assert_eq!(look(&pane, &mut text, &mut lines, later(3)), None);
+    assert!(text.screen.is_none(), "the alternate screen is silent");
+    write(&pane, "\x1b[?1049l");
+    assert_eq!(
+        look(&pane, &mut text, &mut lines, later(4)),
+        None,
+        "back, afresh"
+    );
+    write(&pane, "\r\ndone\r\n$ ");
+    assert_eq!(
+        look(&pane, &mut text, &mut lines, later(5)).as_deref(),
+        Some("$\ndone")
+    );
+}
+
+#[test]
+fn a_progress_bar_on_its_line_is_said_once_it_ends() {
+    let pane = pane(1, "$ fetch\r\n");
+    let mut text = PaneText::default();
+    let mut lines = Lines::default();
+    let start = Instant::now();
+    look(&pane, &mut text, &mut lines, start);
+    for (second, percent) in [(1, "10%"), (2, "60%"), (3, "99%")] {
+        write(&pane, &format!("\r{percent}"));
+        let said = look(
+            &pane,
+            &mut text,
+            &mut lines,
+            start + Duration::from_secs(second),
+        );
+        assert_eq!(said, None, "{percent} rewrites its line");
+    }
+    write(&pane, "\r100%\r\n$ ");
+    assert_eq!(
+        look(&pane, &mut text, &mut lines, start + Duration::from_secs(4)).as_deref(),
+        Some("100%")
     );
 }
 

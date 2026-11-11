@@ -29,6 +29,8 @@ pub struct Scene {
     pub floating: Option<Placed>,
     /// The pane with the keyboard.
     pub focused: Option<PaneId>,
+    /// The window has the keyboard.
+    pub keyboard: bool,
 }
 
 impl Scene {
@@ -185,6 +187,7 @@ pub fn gather(state: &WindowState, frame: &Frame, source: &impl Source) -> Scene
         },
         floating,
         focused: state.focused_pane(),
+        keyboard: state.focused,
     }
 }
 

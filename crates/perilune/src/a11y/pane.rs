@@ -1,6 +1,7 @@
 //! A pane's text as a screen reader reads it, worked out again only when what it comes
 //! from changed.
 
+use perilune_a11y::lines::{self, Screenful};
 use perilune_a11y::text::{self, Caret, Drawn, Grid, Runs};
 use perilune_term::alacritty_terminal::Term;
 use perilune_term::alacritty_terminal::term::TermMode;
@@ -16,6 +17,8 @@ pub struct PaneText {
     pub runs: Runs,
     /// The pane is in copy mode.
     pub copying: bool,
+    /// The screen as text, where new lines are said as they come.
+    pub screen: Option<Screenful>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -24,12 +27,15 @@ struct Key {
     rows: Vec<Row>,
     grid: Grid,
     caret: Option<Caret>,
+    lines: bool,
 }
 
 impl PaneText {
     /// Brings the runs up to date with `pane`. The caret moves to the cursor only when
     /// `follow` says so, or the first time, so it stays put while output streams past.
-    pub fn refresh(&mut self, pane: &Pane, grid: Grid, follow: bool) {
+    /// With `lines`, the screen is kept as text too, where new lines would be said: the
+    /// main screen of a shell without marks, nothing scrolled back, not in copy mode.
+    pub fn refresh(&mut self, pane: &Pane, grid: Grid, follow: bool, lines: bool) {
         // The screen before the marks, as the reader locks them.
         let screen = pane.screen();
         let term = screen.term();
@@ -44,10 +50,16 @@ impl PaneText {
             rows: shown.view.rows().to_vec(),
             grid,
             caret,
+            lines,
         };
         if self.key.as_ref() == Some(&key) {
             return;
         }
+        let said = lines
+            && shown.blocks.is_empty()
+            && !term.mode().intersects(TermMode::ALT_SCREEN | TermMode::VI)
+            && term.grid().display_offset() == 0;
+        self.screen = said.then(|| lines::screenful(term));
         let rows: Vec<Drawn> = shown
             .view
             .rows()

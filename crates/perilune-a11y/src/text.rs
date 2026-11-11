@@ -122,6 +122,17 @@ pub fn terminal(label: &str, bounds: Rect, runs: &Runs) -> Node {
     node
 }
 
+/// Line `line`'s text as its run reads it, without its line end, and whether it wraps
+/// into the next line. A wrapping line keeps its trailing blanks, which part its words.
+pub(crate) fn line_text<L>(term: &Term<L>, line: Line) -> (String, bool) {
+    let mut row = Row::default();
+    let wraps = read_line(term, line, &mut row);
+    if !wraps {
+        row.trim();
+    }
+    (row.text, wraps)
+}
+
 /// Reads line `line` into `row`, returning whether it wraps into the next line.
 fn read_line<L>(term: &Term<L>, line: Line, row: &mut Row) -> bool {
     let cells = &term.grid()[line];

@@ -103,6 +103,8 @@ struct Live {
     scene: Option<Scene>,
     /// The latest announcement, kept until the next replaces it.
     announcement: Option<(NodeId, Node)>,
+    /// New lines said as they come, where there are no marks.
+    lines: speak::Lines,
 }
 
 impl Live {
@@ -213,6 +215,17 @@ pub fn note(app: &mut App, message: &Message) {
     if typed || matches!(message, Message::Pointer(..)) {
         app.a11y.dirty = true;
     }
+    if let Message::Keyboard(
+        window,
+        keyboard::Event::KeyPressed {
+            key: keyboard::Key::Named(keyboard::key::Named::Enter),
+            ..
+        },
+    ) = message
+        && let Some(live) = app.a11y.live.get_mut(window)
+    {
+        live.lines.returned = true;
+    }
 }
 
 /// After a message is handled: a window whose focused pane changed is sent its tree at
@@ -281,8 +294,24 @@ fn push(app: &mut App, window: window::Id) {
     };
     let scene = scene::scene(app, window);
     if let Some(scene) = &scene {
-        let follow = app.a11y.moved.within(Instant::now());
-        refresh_texts(app, &mut live.texts, scene, follow);
+        let now = Instant::now();
+        let follow = app.a11y.moved.within(now);
+        // Lines are said only in the focused pane of the window with the keyboard.
+        let said = scene
+            .focused
+            .filter(|pane| scene.keyboard && scene.shows(*pane));
+        refresh_texts(app, &mut live.texts, scene, follow, said);
+        let screen = said
+            .and_then(|pane| live.texts.get(&pane))
+            .and_then(|text| text.screen.as_ref());
+        let limit = app.config.session.scrollback;
+        if let Some(words) = live.lines.look(said, screen, limit, now) {
+            app.a11y.announced += 1;
+            live.announce(app.a11y.announced, &words);
+        }
+        if live.lines.waiting() {
+            app.a11y.dirty = true;
+        }
         let built = tree::build(scene, &live.texts, live.announcement.as_ref());
         let cache = &mut live.cache;
         platform::update(key, move || {
@@ -294,16 +323,24 @@ fn push(app: &mut App, window: window::Id) {
 }
 
 /// Reads again the text of each pane in view where it may have changed, forgetting panes
-/// gone from view.
-fn refresh_texts(app: &App, texts: &mut HashMap<PaneId, PaneText>, scene: &Scene, follow: bool) {
+/// gone from view. The pane whose new lines are said keeps its screen as text too.
+fn refresh_texts(
+    app: &App,
+    texts: &mut HashMap<PaneId, PaneText>,
+    scene: &Scene,
+    follow: bool,
+    said: Option<PaneId>,
+) {
     texts.retain(|pane, _| scene.shows(*pane));
     for placed in scene.panes() {
         let Some(pane) = app.panes.get(&placed.pane) else {
             continue;
         };
-        texts
-            .entry(placed.pane)
-            .or_default()
-            .refresh(pane, placed.grid, follow);
+        texts.entry(placed.pane).or_default().refresh(
+            pane,
+            placed.grid,
+            follow,
+            said == Some(placed.pane),
+        );
     }
 }

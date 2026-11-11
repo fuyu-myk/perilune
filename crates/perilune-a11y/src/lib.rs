@@ -5,6 +5,7 @@ pub use accesskit;
 
 pub mod diff;
 pub mod ids;
+pub mod lines;
 pub mod speech;
 pub mod text;
 pub mod throttle;
