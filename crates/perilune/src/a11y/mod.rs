@@ -10,6 +10,7 @@ mod overlays;
 mod pane;
 mod platform;
 mod scene;
+mod selection;
 mod speak;
 #[cfg(test)]
 mod tests;
@@ -35,6 +36,8 @@ pub use platform::ATTACH_BEFORE_SHOWING;
 const TICK: Duration = Duration::from_millis(100);
 /// Announcements are at least this far apart; a newer one waiting replaces an older.
 const ANNOUNCE_EVERY: Duration = Duration::from_secs(1);
+/// How long a tree asked for while VoiceOver is off, by another assistive app, keeps up.
+const OTHER_READERS: Duration = Duration::from_secs(300);
 
 #[derive(Debug, Clone)]
 pub enum AccessEvent {
@@ -42,6 +45,8 @@ pub enum AccessEvent {
     Activated(window::Id),
     /// A screen reader asked for something to be done in `window`.
     Action(window::Id, ActionRequest),
+    /// VoiceOver turned on or off.
+    VoiceOver(bool),
 }
 
 #[derive(Debug, Clone)]
@@ -50,10 +55,17 @@ pub enum AccessMessage {
     Tick,
     /// The reader for `window` was added under the key.
     Attached(window::Id, u64),
+    /// Time for a tree another assistive app asked for to go quiet, VoiceOver being off.
+    Settle,
 }
 
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct A11y {
+    /// Trees stopped following the app once VoiceOver went off. They pick up again where
+    /// they left off when it comes back.
+    quiet: bool,
+    /// News of VoiceOver turning on or off, from the first tree asked for on.
+    voiceover: Option<perilune_macos::voiceover::VoiceOverWatch>,
     /// The key each window's reader is kept under.
     keys: HashMap<window::Id, u64>,
     next_key: u64,
@@ -74,7 +86,7 @@ pub struct A11y {
 impl A11y {
     /// Whether a screen reader listens to any window.
     pub fn on(&self) -> bool {
-        !self.reading.is_empty()
+        !self.quiet && !self.reading.is_empty()
     }
 
     fn key_for(&mut self, window: window::Id) -> u64 {
@@ -167,9 +179,32 @@ pub fn window_focus(app: &App, window: window::Id, focused: bool) {
 pub fn on_event(app: &mut App, event: AccessEvent) -> Task<Message> {
     match event {
         AccessEvent::Activated(window) => {
-            if app.a11y.keys.contains_key(&window) {
-                app.a11y.reading.insert(window, Reading::default());
-                push(app, window);
+            if !app.a11y.keys.contains_key(&window) {
+                return Task::none();
+            }
+            app.a11y.reading.insert(window, Reading::default());
+            if app.a11y.voiceover.is_none() {
+                app.a11y.voiceover = platform::watch_voiceover();
+            }
+            app.a11y.quiet = false;
+            push(app, window);
+            // Another assistive app asked, VoiceOver being off. Such apps say nothing of
+            // stopping, so the tree keeps up for a while and then goes quiet.
+            if platform::voiceover_on() {
+                Task::none()
+            } else {
+                Task::perform(tokio::time::sleep(OTHER_READERS), |()| {
+                    Message::Access(AccessMessage::Settle)
+                })
+            }
+        }
+        AccessEvent::VoiceOver(on) => {
+            app.a11y.quiet = !on;
+            if on {
+                let windows: Vec<window::Id> = app.a11y.reading.keys().copied().collect();
+                for window in windows {
+                    push(app, window);
+                }
             }
             Task::none()
         }
@@ -186,6 +221,11 @@ pub fn on_message(app: &mut App, message: AccessMessage) -> Task<Message> {
             let windows: Vec<window::Id> = app.a11y.reading.keys().copied().collect();
             for window in windows {
                 push(app, window);
+            }
+        }
+        AccessMessage::Settle => {
+            if !platform::voiceover_on() {
+                app.a11y.quiet = true;
             }
         }
         // A window closed before its reader was added leaves it to be taken away here.

@@ -507,3 +507,42 @@ fn a_window_without_panes_keeps_focus_on_itself() {
     assert_eq!(state.focus_id(), Some(state.root_id()));
     assert_eq!(child_ids(&state.root()), [ids::TAB_PANEL], "an empty panel");
 }
+
+#[test]
+fn a_screen_readers_selection_lands_on_the_cells_it_names() {
+    use perilune_a11y::accesskit::TextPosition;
+    let state = split_window();
+    let pane = pane(2, "ab 日本 cd");
+    let scene = gather(&state);
+    let grid = scene
+        .panes()
+        .find(|placed| placed.pane == 2)
+        .expect("pane 2")
+        .grid;
+    let mut text = PaneText::default();
+    text.refresh(&pane, grid, look(false, false));
+    let at = |character_index| TextPosition {
+        node: ids::run(2, 0, 0),
+        character_index,
+    };
+    let place = |index| super::selection::place(&text.runs, grid, at(index));
+    assert_eq!(place(0), Some((0, 0)));
+    assert_eq!(place(3), Some((0, 3)), "the wide character's first cell");
+    assert_eq!(place(4), Some((0, 5)), "the next one, two cells on");
+    assert_eq!(place(99), None, "past the run");
+    let end = text.runs.nodes[0].1.character_lengths().len();
+    assert_eq!(place(end), Some((0, 10)), "after the line's end");
+}
+
+#[test]
+fn quiet_mode_stops_all_work_until_voiceover_is_back() {
+    let mut a11y = super::A11y::default();
+    assert!(!a11y.on(), "nobody asked yet");
+    a11y.reading
+        .insert(iced::window::Id::unique(), super::Reading::default());
+    assert!(a11y.on());
+    a11y.quiet = true;
+    assert!(!a11y.on(), "VoiceOver went off");
+    a11y.quiet = false;
+    assert!(a11y.on());
+}

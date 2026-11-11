@@ -5,7 +5,7 @@
 
 use iced::widget::pane_grid;
 use iced::{Task, window};
-use perilune_a11y::accesskit::{Action, ActionRequest};
+use perilune_a11y::accesskit::{Action, ActionData, ActionRequest};
 use perilune_a11y::ids::{self, Target};
 
 use crate::app::{App, Message};
@@ -107,6 +107,12 @@ fn perform_over(
     request: &ActionRequest,
 ) -> Option<Task<Message>> {
     let task = match (ids::target(request.target_node)?, request.action) {
+        (Target::Terminal(pane), Action::SetTextSelection) => {
+            let Some(ActionData::SetTextSelection(selection)) = request.data.clone() else {
+                return None;
+            };
+            return super::selection::select(app, window, pane, selection);
+        }
         (Target::PaletteOption(row), Action::Click) => {
             let row = usize::try_from(row).ok()?;
             app.on_palette(window, PaletteMessage::Pick(row))

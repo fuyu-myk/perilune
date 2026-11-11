@@ -410,6 +410,22 @@ A line notifies and marks the tab once, when it ends, so a question left waiting
 
 There can be up to 64. A regex that does not parse, can match empty text or is longer than 1024 bytes is an error that `peri config check` reports, as is a trigger that does nothing.
 
+## Accessibility
+
+On macOS, VoiceOver reads each window: its tabs and tab groups, each pane in the front
+tab as a text area you can read by line, word and character, the palette, confirmations
+and prompts, the files and agents sidebars, notices, and the cards over panes whose
+session has stopped. Tabs, groups, panes, buttons and rows work with VoiceOver's
+actions, and selecting text in a pane selects it in the terminal.
+
+With Perilune's shell integration, VoiceOver says when a command ends and whether it
+failed, as in "make failed, exit 2". In other shells, and in programs you type into such
+as ssh or a REPL, it reads new lines as they come, a few at a time; past that it says
+that output continues. Full-screen programs stay quiet. When VoiceOver turns off, the
+app stops this work until it turns on again.
+
+Scrollback is not exposed yet, and screen readers on Linux are not supported yet.
+
 ## Security
 
 See [SECURITY.md](SECURITY.md) for the threat model. `peri doctor` checks directory permissions, config validity, PATH hygiene and the terminal in one report.

@@ -7,6 +7,7 @@ use raw_window_handle::{HandleError, HasWindowHandle};
 
 pub mod access;
 mod secure_input;
+pub mod voiceover;
 
 pub use secure_input::{SecureInput, SecureInputError};
 

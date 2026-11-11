@@ -20,6 +20,7 @@ objc2 = "0.6"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = [
     "std",
     "libc",
+    "NSAccessibility",
     "NSAppearance",
     "NSGraphics",
     "NSResponder",
@@ -40,6 +41,8 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
     "std",
     "NSArray",
     "NSEnumerator",
+    "NSKeyValueObserving",
+    "NSString",
 ] }
 
 [lints.clippy]
