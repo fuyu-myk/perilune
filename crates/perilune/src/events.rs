@@ -125,6 +125,8 @@ pub enum AppEvent {
     FilesChanged(Vec<std::path::PathBuf>),
     /// News of who watches a pane's session, or of a viewer pane's standing.
     Watch(PaneId, WatchNews),
+    /// News from a window's screen reader.
+    Access(crate::a11y::AccessEvent),
 }
 
 #[derive(Debug, Clone)]
@@ -171,6 +173,7 @@ impl fmt::Debug for AppEvent {
             Self::ConfigChanged(result) => write!(f, "ConfigChanged(ok: {})", result.is_ok()),
             Self::FilesChanged(paths) => write!(f, "FilesChanged({})", paths.len()),
             Self::Watch(pane, news) => write!(f, "Watch({pane}, {news:?})"),
+            Self::Access(event) => write!(f, "Access({event:?})"),
             Self::Menu(id) => write!(f, "Menu({id})"),
             Self::Shortcut(id) => write!(f, "Shortcut({id})"),
             #[cfg(debug_assertions)]

@@ -9,10 +9,12 @@ publish.workspace = true
 repository.workspace = true
 
 [dependencies]
+accesskit.workspace = true
 raw-window-handle = { version = "0.6", features = ["std"] }
 thiserror.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
+accesskit_macos = "=0.27.2"
 muda = { version = "0.20", default-features = false }
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = [

@@ -135,6 +135,7 @@ pub struct App {
     pub shortcut: Option<crate::hotkey::GlobalShortcut>,
     /// PATH for new sessions, from the login shell.
     pub login_path: crate::login_path::LoginPath,
+    pub a11y: crate::a11y::A11y,
     _watcher: Option<ConfigWatcher>,
 }
 
@@ -210,6 +211,7 @@ pub fn boot() -> (App, Task<Message>) {
         pending_quick: None,
         shortcut: None,
         login_path,
+        a11y: crate::a11y::A11y::default(),
         _watcher: watcher
             .map_err(|err| eprintln!("perilune: config changes will need a restart: {err}"))
             .ok(),
@@ -243,6 +245,7 @@ impl App {
             size: Size::new(960.0, 640.0),
             min_size: Some(Size::new(320.0, 200.0)),
             exit_on_close_request: false,
+            visible: !crate::a11y::ATTACH_BEFORE_SHOWING,
             transparent: cfg!(target_os = "macos") || self.config.app.opacity < 1.0,
             platform_specific: crate::glass::content_under_titlebar(),
             ..window::Settings::default()
@@ -371,7 +374,7 @@ impl App {
                 } else {
                     self.restore_or_start(window)
                 };
-                Task::batch([scale, chrome, content])
+                crate::a11y::opened(self, window, Task::batch([scale, chrome, content]))
             }
             Message::ScaleFactor(window, scale) => {
                 if let Some(state) = self.windows.get_mut(&window) {

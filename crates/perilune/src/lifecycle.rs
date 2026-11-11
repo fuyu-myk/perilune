@@ -381,6 +381,7 @@ impl App {
             }
             AppEvent::FilesChanged(paths) => return self.files_changed(&paths),
             AppEvent::Watch(pane, news) => return self.on_watch(pane, news),
+            AppEvent::Access(event) => return crate::a11y::on_event(self, event),
         }
         Task::none()
     }
@@ -489,6 +490,7 @@ impl App {
                 }
                 self.sync_secure_input();
                 self.blink_on = true;
+                crate::a11y::window_focus(self, window, focused);
                 self.report_focus(window, focused);
                 return self.quick_focus(window, focused);
             }
@@ -709,6 +711,7 @@ impl App {
     }
 
     pub fn close_window(&mut self, window: window::Id) -> Task<Message> {
+        crate::a11y::closed(self, window);
         self.close_floating(window);
         if let Some(state) = self.windows.remove(&window) {
             for pane in state.panes().collect::<Vec<_>>() {

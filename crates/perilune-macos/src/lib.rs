@@ -1,9 +1,11 @@
 //! AppKit calls the window toolkit does not expose: a translucent backdrop behind a
-//! window's content, the window's light or dark appearance, its title bar height, and
-//! what a drop-down window needs to appear over whatever app is in front.
+//! window's content, the window's light or dark appearance, its title bar height, what
+//! a drop-down window needs to appear over whatever app is in front, and the reader
+//! screen readers use.
 
 use raw_window_handle::{HandleError, HasWindowHandle};
 
+pub mod access;
 mod secure_input;
 
 pub use secure_input::{SecureInput, SecureInputError};

@@ -15,6 +15,7 @@ perilune-client.workspace = true
 perilune-term.workspace = true
 perilune-safety.workspace = true
 perilune-macos.workspace = true
+perilune-a11y.workspace = true
 perilune-prompt.workspace = true
 perilune-fetch.workspace = true
 perilune-render = { path = "../perilune-render" }

@@ -1,0 +1,99 @@
+//! A window's reader on each platform: adding it, sending it trees, and taking it away.
+//! The reader calls back from inside the platform's own code, so those callbacks only
+//! note that they were called and pass the news on as an event.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use iced::{Task, window};
+use perilune_a11y::accesskit::{ActionHandler, ActionRequest, ActivationHandler, TreeUpdate};
+
+use super::AccessEvent;
+use crate::app::Message;
+use crate::events::{self, AppEvent};
+
+/// macOS can only add a reader to a window not yet on screen, so windows open hidden
+/// there and show once it is added.
+pub const ATTACH_BEFORE_SHOWING: bool = cfg!(target_os = "macos");
+
+/// Adds a reader to `window`. Failing leaves the window as it was, with a log line.
+pub fn attach(window: window::Id, key: u64) -> Task<Message> {
+    window::run(window, move |handle| {
+        let activation = Activation::new(window);
+        if let Err(err) = perilune_macos::access::attach(&handle, key, activation, NoActions) {
+            eprintln!("perilune: screen readers cannot read this window: {err}");
+        }
+    })
+    .discard()
+}
+
+pub fn focus(key: u64, focused: bool) {
+    if let Err(err) = perilune_macos::access::focus(key, focused) {
+        eprintln!("perilune: could not tell screen readers about focus: {err}");
+    }
+}
+
+pub fn detach(key: u64) {
+    if let Err(err) = perilune_macos::access::detach(key) {
+        eprintln!("perilune: could not take a window's reader away: {err}");
+    }
+}
+
+/// Hands a screen reader the placeholder at once, and asks the app for the real tree.
+struct Activation {
+    window: window::Id,
+    asked: AtomicBool,
+}
+
+impl Activation {
+    fn new(window: window::Id) -> Self {
+        Self {
+            window,
+            asked: AtomicBool::new(false),
+        }
+    }
+}
+
+impl ActivationHandler for Activation {
+    fn request_initial_tree(&mut self) -> Option<TreeUpdate> {
+        if !self.asked.swap(true, Ordering::AcqRel) {
+            events::send(AppEvent::Access(AccessEvent::Activated(self.window)));
+        }
+        Some(perilune_a11y::placeholder())
+    }
+}
+
+/// Nothing is done on a screen reader's request yet; such requests are to be ignored.
+struct NoActions;
+
+impl ActionHandler for NoActions {
+    fn do_action(&mut self, _request: ActionRequest) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use perilune_a11y::accesskit::Role;
+
+    use super::*;
+
+    #[test]
+    fn activation_hands_over_the_placeholder_window_and_asks_for_the_tree_once() {
+        let mut activation = Activation::new(window::Id::unique());
+        let tree = activation.request_initial_tree().expect("a tree at once");
+        let root = tree.tree.as_ref().expect("a whole tree").root;
+        let (_, window) = tree
+            .nodes
+            .iter()
+            .find(|(id, _)| *id == root)
+            .expect("the root is sent");
+        assert_eq!(window.role(), Role::Window);
+        assert_eq!(tree.focus, root);
+        assert!(activation.asked.load(Ordering::Acquire));
+        assert_eq!(
+            activation
+                .request_initial_tree()
+                .map(|again| again.nodes.len()),
+            Some(1),
+            "asked again, it hands over the same"
+        );
+    }
+}

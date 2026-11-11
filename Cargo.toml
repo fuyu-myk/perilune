@@ -31,6 +31,7 @@ perilune-prompt = { path = "crates/perilune-prompt" }
 perilune-plugin = { path = "crates/perilune-plugin" }
 perilune-fetch = { path = "crates/perilune-fetch" }
 perilune-bench = { path = "crates/perilune-bench" }
+perilune-a11y = { path = "crates/perilune-a11y" }
 
 anyhow = "1"
 thiserror = "2"
@@ -44,6 +45,7 @@ crossterm = "0.29"
 ratatui = { version = "=0.30.2", default-features = false, features = ["crossterm"] }
 getrandom = "0.4"
 tempfile = "3"
+accesskit = "0.25.2"
 
 [profile.release]
 lto = "thin"
