@@ -274,8 +274,10 @@ pub fn note(app: &mut App, message: &Message) {
             ..
         },
     ) = message
+        && !app.overlays.contains_key(window)
         && let Some(reading) = app.a11y.reading.get_mut(window)
     {
+        // Return in the palette or a rename box types nothing at the shell.
         reading.lines.returned = true;
     }
 }
@@ -323,7 +325,7 @@ pub fn finished(app: &mut App, pane: PaneId, record: &CommandRecord) {
         .panes
         .get(&pane)
         .and_then(|pane| pane.marks().last_command());
-    let last = last.as_ref().map(|(block, name)| (*block, name.as_deref()));
+    let last = last.as_ref().map(|last| (last.block, last.name.as_deref()));
     let Some(block) = speak::trusted(record, last, app.a11y.said.get(&pane).copied()) else {
         return;
     };
@@ -374,7 +376,12 @@ fn push(app: &mut App, window: window::Id) {
             .and_then(|pane| reading.texts.get(&pane))
             .and_then(|text| text.screen.as_ref());
         let limit = app.config.session.scrollback;
-        if let Some(words) = reading.lines.look(said, screen, limit, now) {
+        // Lines wait while a command ending waits, rather than take its place.
+        let ending = reading
+            .pending
+            .as_ref()
+            .is_some_and(|(_, node)| node.live() == Some(Live::Assertive));
+        if !ending && let Some(words) = reading.lines.look(said, screen, limit, now) {
             app.a11y.announced += 1;
             reading.announce(app.a11y.announced, &words, Live::Polite);
         }

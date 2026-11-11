@@ -109,6 +109,11 @@ impl Talk {
         Some(compose(&lines, more))
     }
 
+    /// Ends a flood, as a command typed starts afresh.
+    pub fn calm(&mut self) {
+        self.flooding = false;
+    }
+
     /// Whether lines wait for their turn to be said.
     pub fn waiting(&self) -> bool {
         !self.waiting.is_empty() || self.more > 0
@@ -148,6 +153,7 @@ mod tests {
         Seen {
             lines: lines.iter().map(|line| (*line).to_owned()).collect(),
             unseen: 0,
+            passed: true,
         }
     }
 
@@ -206,11 +212,25 @@ mod tests {
     }
 
     #[test]
+    fn a_flood_calmed_says_the_next_lines_again() {
+        let start = Instant::now();
+        let mut talk = Talk::default();
+        let five = || seen(&["1", "2", "3", "4", "5"]);
+        assert!(talk.hear(start, five()).is_some());
+        talk.calm();
+        assert_eq!(
+            talk.hear(after(start, 1000), seen(&["ok"])).as_deref(),
+            Some("ok")
+        );
+    }
+
+    #[test]
     fn lines_scrolled_past_unseen_are_a_flood_at_once() {
         let mut talk = Talk::default();
         let flood = Seen {
             lines: vec!["x".to_owned(); 3],
             unseen: 200,
+            passed: true,
         };
         assert_eq!(
             talk.hear(Instant::now(), flood).as_deref(),

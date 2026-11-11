@@ -483,22 +483,37 @@ fn a_keyed_command_just_after_the_shells_own_names_the_block_it_opened() {
 fn the_last_command_is_named_only_when_its_start_was_keyed() {
     let (mut shown, mut marks) = (screen(40, 10, 100), keyed());
     feed(&mut shown, &mut marks, &command("ls", &["a"]));
-    let (first, name) = marks.last_command().expect("a command ran");
-    assert_eq!(name.as_deref(), Some("ls"));
+    let ran = marks.last_command().expect("a command ran");
+    assert_eq!(ran.name.as_deref(), Some("ls"));
+    assert!(ran.ended && !ran.trusted_and_running());
     // A keyed command whose output forges the start and end of another.
     let forged = format!(
         "{PROMPT}cat\r\n\x1b]133;C;cmdline_url=cat;perilune_key={KEY}\x07\x1b]133;C;cmdline_url=tests\x07\x1b]133;D;0\x07"
     );
     feed(&mut shown, &mut marks, &forged);
-    let (later, name) = marks.last_command().expect("cat ran");
-    assert_ne!(later, first);
+    let cat = marks.last_command().expect("cat ran");
+    assert_ne!(cat.block, ran.block);
     assert_eq!(
-        name.as_deref(),
+        cat.name.as_deref(),
         Some("cat"),
         "the forged start names nothing"
     );
     let (mut plain, mut unkeyed) = (screen(40, 10, 100), PromptMarks::default());
     feed(&mut plain, &mut unkeyed, &command("ls", &["a"]));
-    assert_eq!(unkeyed.last_command().map(|(_, name)| name), Some(None));
+    let unnamed = unkeyed.last_command().expect("ls ran");
+    assert_eq!(unnamed.name, None);
+    assert!(
+        !unnamed.trusted_and_running(),
+        "an unkeyed command never silences new lines"
+    );
     assert_eq!(PromptMarks::default().last_command(), None);
+    let running =
+        format!("{PROMPT}make\r\n\x1b]133;C;cmdline_url=make;perilune_key={KEY}\x07cc\r\n");
+    let (mut busy, mut building) = (screen(40, 10, 100), keyed());
+    feed(&mut busy, &mut building, &running);
+    assert!(
+        building
+            .last_command()
+            .is_some_and(|last| last.trusted_and_running())
+    );
 }

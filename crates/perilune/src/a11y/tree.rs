@@ -2,7 +2,7 @@
 //! the app titles it, holding the tab bar's tabs and chips, the front tab's panes as
 //! terminals reading their text, a floating pane, and the latest announcement.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use iced::Rectangle;
 use perilune_a11y::accesskit::{Action, Affine, Node, NodeId, Rect, Role};
@@ -21,7 +21,8 @@ pub struct Built {
 }
 
 /// The window's whole tree. `texts` holds each pane's text, and the announcement comes
-/// last, after everything it speaks of.
+/// last, after everything it speaks of. A node only ever has one parent, which a screen
+/// reader's tree insists on, so anything met twice is left out the second time.
 pub fn build(
     scene: &Scene,
     texts: &HashMap<PaneId, PaneText>,
@@ -29,15 +30,17 @@ pub fn build(
 ) -> Built {
     let mut nodes = Vec::new();
     let mut children = Vec::new();
+    let mut met = HashSet::new();
     if let Some(bar) = &scene.bar {
         children.push(ids::TAB_LIST);
-        tab_list(bar, &mut nodes);
+        tab_list(bar, &mut met, &mut nodes);
     }
     children.push(ids::TAB_PANEL);
     let terminals = scene
         .panel
         .panes
         .iter()
+        .filter(|placed| met.insert(ids::terminal(placed.pane)))
         .map(|placed| terminal(placed, texts, &mut nodes))
         .collect::<Vec<_>>();
     let mut panel = Node::new(Role::TabPanel);
@@ -45,7 +48,11 @@ pub fn build(
     panel.set_bounds(rect(scene.panel.bounds));
     panel.set_children(terminals);
     nodes.push((ids::TAB_PANEL, panel));
-    if let Some(floating) = &scene.floating {
+    if let Some(floating) = scene
+        .floating
+        .as_ref()
+        .filter(|floating| met.insert(ids::terminal(floating.pane)))
+    {
         children.push(terminal(floating, texts, &mut nodes));
     }
     if let Some((id, node)) = announcement {
@@ -94,9 +101,16 @@ fn terminal(
     id
 }
 
-fn tab_list(bar: &Bar, nodes: &mut Vec<(NodeId, Node)>) {
+fn tab_list(bar: &Bar, met: &mut HashSet<NodeId>, nodes: &mut Vec<(NodeId, Node)>) {
     let mut children = Vec::with_capacity(bar.items.len());
     for item in &bar.items {
+        let id = match item {
+            BarItem::Tab { id, .. } => ids::tab(id.get()),
+            BarItem::Chip { id, .. } => ids::chip(id.get()),
+        };
+        if !met.insert(id) {
+            continue;
+        }
         match item {
             BarItem::Tab {
                 id,

@@ -93,12 +93,19 @@ impl Lines {
         let Some(screen) = screen else {
             self.before = None;
             self.talk = Talk::default();
+            self.returned = false;
             return None;
         };
+        if self.returned {
+            self.talk.calm();
+        }
         let seen = match &self.before {
             Some(before) if before != screen => {
                 let seen = lines::finished(before, screen, limit, self.returned);
-                self.returned = false;
+                // An echo of the last key typed may come before the line ends.
+                if seen.passed {
+                    self.returned = false;
+                }
                 seen
             }
             _ => Seen::default(),

@@ -33,14 +33,21 @@ struct Key {
 impl PaneText {
     /// Brings the runs up to date with `pane`. The caret moves to the cursor only when
     /// `follow` says so, or the first time, so it stays put while output streams past.
-    /// With `lines`, the screen is kept as text too, where new lines would be said: the
-    /// main screen of a shell without marks, nothing scrolled back, not in copy mode.
+    /// With `lines`, the screen is kept as text too, where new lines would be said: on the
+    /// main screen, nothing scrolled back, not in copy mode, and not while a command the
+    /// shell's plugin vouched for runs.
     /// Returns whether the screen changed since the last read.
     pub fn refresh(&mut self, pane: &Pane, grid: Grid, follow: bool, lines: bool) -> bool {
         // The screen before the marks, as the reader locks them.
         let screen = pane.screen();
         let term = screen.term();
-        let shown = Shown::of(term, &pane.marks());
+        let (shown, marked) = {
+            let marks = pane.marks();
+            let marked = marks
+                .last_command()
+                .is_some_and(|last| last.trusted_and_running());
+            (Shown::of(term, &marks), marked)
+        };
         self.copying = term.mode().contains(TermMode::VI);
         let caret = match &self.key {
             Some(key) if !follow => key.caret,
@@ -60,8 +67,9 @@ impl PaneText {
         if self.key.as_ref() == Some(&key) {
             return changed;
         }
+        // A command the shell's plugin vouched for has its end said instead.
         let said = lines
-            && shown.blocks.is_empty()
+            && !marked
             && !term.mode().intersects(TermMode::ALT_SCREEN | TermMode::VI)
             && term.grid().display_offset() == 0;
         self.screen = said.then(|| lines::screenful(term));

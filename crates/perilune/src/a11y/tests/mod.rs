@@ -469,6 +469,19 @@ fn only_the_rows_that_changed_are_sent_again() {
 }
 
 #[test]
+fn a_pane_met_twice_is_one_terminal_and_the_tree_holds() {
+    let mut state = split_window();
+    state.floating = Some(1);
+    let tree = consumer(&gather(&state), &HashMap::new());
+    let panel = node(&tree, ids::TAB_PANEL);
+    assert_eq!(child_ids(&panel), [ids::terminal(1), ids::terminal(2)]);
+    assert!(
+        !child_ids(&tree.state().root()).contains(&ids::terminal(1)),
+        "not floating as well"
+    );
+}
+
+#[test]
 fn a_window_without_panes_keeps_focus_on_itself() {
     let mut state = WindowState::new();
     state.size = Size::new(400.0, 300.0);

@@ -1,7 +1,7 @@
 //! What a screen reader asks done, turned into what a click would have done: focusing a
 //! pane, picking or closing a tab, folding a group, or opening a tab's menu or a group's
 //! panel. Nodes are found by the ids they were sent with, so a tab that moved since is
-//! still the one meant.
+//! still the one meant. A tab's menu opens at the pointer, as menus do.
 
 use iced::widget::pane_grid;
 use iced::{Task, window};
@@ -49,25 +49,38 @@ pub fn decide(state: &WindowState, request: &ActionRequest) -> Option<Act> {
     }
 }
 
-/// Does what a screen reader asked of `window`, through the messages a click sends.
+/// Does what a screen reader asked of `window` at once, as the click it stands for
+/// would, so nothing handled in between can make the tab or pane it found stale.
 pub fn perform(app: &mut App, window: window::Id, request: &ActionRequest) -> Task<Message> {
-    let Some(state) = app.windows.get_mut(&window) else {
+    let Some(act) = app
+        .windows
+        .get(&window)
+        .and_then(|state| decide(state, request))
+    else {
         return Task::none();
     };
-    let Some(act) = decide(state, request) else {
-        return Task::none();
-    };
-    let message = match act {
-        Act::FocusPane(handle) => Message::PaneClicked(window, handle),
-        // A click on a tab selects it in place, with nothing to send.
-        Act::SelectTab(index) => {
-            state.select(index);
-            return Task::none();
+    match act {
+        Act::FocusPane(handle) => {
+            if let Some(tab) = app
+                .windows
+                .get_mut(&window)
+                .and_then(WindowState::active_tab_mut)
+                .filter(|tab| tab.grid.get(handle).is_some())
+            {
+                tab.focus = handle;
+            }
+            app.unfocus_files(window);
+            Task::none()
         }
-        Act::TabMenu(index) => Message::Tabs(window, TabMessage::Menu(index)),
-        Act::CloseTab(index) => Message::CloseTab(window, index),
-        Act::ToggleGroup(id) => Message::Tabs(window, TabMessage::ToggleGroup(id)),
-        Act::GroupPanel(id) => Message::Tabs(window, TabMessage::OpenPanel(id)),
-    };
-    Task::done(message)
+        Act::SelectTab(index) => {
+            if let Some(state) = app.windows.get_mut(&window) {
+                state.select(index);
+            }
+            Task::none()
+        }
+        Act::TabMenu(index) => app.on_tabs(window, TabMessage::Menu(index)),
+        Act::CloseTab(index) => app.close_tab(window, index),
+        Act::ToggleGroup(id) => app.on_tabs(window, TabMessage::ToggleGroup(id)),
+        Act::GroupPanel(id) => app.on_tabs(window, TabMessage::OpenPanel(id)),
+    }
 }

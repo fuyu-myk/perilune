@@ -95,6 +95,22 @@ impl Mark {
     }
 }
 
+/// The latest command to start in a pane.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LastCommand {
+    pub block: u64,
+    /// Named only when its start carried the session's key.
+    pub name: Option<Arc<str>>,
+    pub ended: bool,
+}
+
+impl LastCommand {
+    /// A command the shell's plugin vouched for, still running: its end will be said.
+    pub fn trusted_and_running(&self) -> bool {
+        self.name.is_some() && !self.ended
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct PromptMarks {
     marks: VecDeque<Mark>,
@@ -365,17 +381,21 @@ impl PromptMarks {
         self.marks.clear();
     }
 
-    /// The blocks, oldest first; the last one runs down to `bottom`.
-    /// The latest command to start, by its block's id, with its name when its start
-    /// carried the session's key.
-    pub fn last_command(&self) -> Option<(u64, Option<Arc<str>>)> {
+    /// The latest command to start: its block's id, its name when its start carried the
+    /// session's key, and whether it has ended.
+    pub fn last_command(&self) -> Option<LastCommand> {
         self.marks
             .iter()
             .rev()
             .find(|mark| mark.output.is_some())
-            .map(|mark| (mark.id, mark.command.clone()))
+            .map(|mark| LastCommand {
+                block: mark.id,
+                name: mark.command.clone(),
+                ended: mark.ended,
+            })
     }
 
+    /// The blocks, oldest first; the last one runs down to `bottom`.
     pub fn blocks(&self, bottom: i64) -> Vec<Block> {
         let mut blocks = Vec::with_capacity(self.marks.len());
         let mut marks = self.marks.iter().peekable();
