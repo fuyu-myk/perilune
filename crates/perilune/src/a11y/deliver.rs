@@ -56,7 +56,12 @@ pub(super) fn deliver(
             reading.held = None;
         }
     }
-    let into_text = [reading.typed, reading.entered].into_iter().any(|at| {
+    // Stepping into a pane's text counts only for the pane focus is on.
+    let entered = reading
+        .entered
+        .filter(|(pane, _)| natural == ids::terminal(*pane))
+        .map(|(_, at)| at);
+    let into_text = [reading.typed, entered].into_iter().any(|at| {
         reading
             .landed_after
             .map_or(at.is_some(), |landed| after(at, landed))

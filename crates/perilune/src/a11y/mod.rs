@@ -115,6 +115,17 @@ impl A11y {
                 .is_some_and(|at| now.saturating_duration_since(at) < LIGHT_IDLE)
     }
 
+    /// Someone is about, as an assistive app asking or acting, the mode changing, or keys
+    /// and the pointer: trees keep up for a while yet, and catch up with everything
+    /// should they have been resting.
+    fn wake(&mut self, now: Instant) {
+        if !self.keeping_up(now) {
+            self.dirty = true;
+            self.check = true;
+        }
+        self.asked_at = Some(now);
+    }
+
     fn key_for(&mut self, window: window::Id) -> u64 {
         self.next_key += 1;
         self.keys.insert(window, self.next_key);
@@ -152,7 +163,7 @@ struct Reading {
     /// When a key was last typed at the focused pane, and when a screen reader last
     /// stepped into a pane's text.
     typed: Option<Instant>,
-    entered: Option<Instant>,
+    entered: Option<(PaneId, Instant)>,
     /// An ending holding focus.
     held: Option<focus::Held>,
     /// New lines said as they come, where there are no marks.
@@ -273,7 +284,7 @@ pub fn on_event(app: &mut App, event: AccessEvent) -> Task<Message> {
             if app.a11y.voiceover.is_none() {
                 app.a11y.voiceover = platform::watch_voiceover();
             }
-            app.a11y.asked_at = Some(Instant::now());
+            app.a11y.wake(Instant::now());
             // The mode first, so the new window is sent its tree once.
             switch_mode(app, platform::voiceover_on());
             let reading = Reading {
@@ -289,17 +300,15 @@ pub fn on_event(app: &mut App, event: AccessEvent) -> Task<Message> {
             Task::none()
         }
         AccessEvent::Action(window, request) => {
-            app.a11y.asked_at = Some(Instant::now());
-            // Focus asked for on a pane's text itself, not its group, steps into the text.
-            let text = match ids::target(request.target_node) {
-                Some(ids::Target::Terminal(pane)) => request.target_node == ids::terminal(pane),
-                _ => false,
-            };
+            let now = Instant::now();
+            app.a11y.wake(now);
+            // Focus asked for on a pane's text steps into it; on its group, back out.
             if request.action == perilune_a11y::accesskit::Action::Focus
-                && text
+                && let Some(ids::Target::Terminal(pane)) = ids::target(request.target_node)
                 && let Some(reading) = app.a11y.reading.get_mut(&window)
             {
-                reading.entered = Some(Instant::now());
+                reading.entered =
+                    (request.target_node == ids::terminal(pane)).then_some((pane, now));
             }
             app.a11y.dirty = true;
             actions::perform(app, window, &request)
@@ -315,7 +324,7 @@ fn switch_mode(app: &mut App, full: bool) {
         return;
     }
     app.a11y.full = full;
-    app.a11y.asked_at = Some(Instant::now());
+    app.a11y.wake(Instant::now());
     let windows: Vec<window::Id> = app.a11y.reading.keys().copied().collect();
     for window in windows {
         if let Some(reading) = app.a11y.reading.get_mut(&window) {
@@ -412,6 +421,11 @@ pub fn note(app: &mut App, message: &Message) {
     if !frequent {
         app.a11y.check = true;
     }
+    // Zoom, Hover Text and Voice Control's numbers follow the user without asking or
+    // acting, so keys and the pointer keep trees up too.
+    if typed || matches!(message, Message::Pointer(..)) {
+        app.a11y.wake(Instant::now());
+    }
     if let Message::Keyboard(
         window,
         keyboard::Event::KeyPressed {
@@ -449,8 +463,8 @@ fn is_modifier(key: &keyboard::Key) -> bool {
 /// changed on the next tick.
 pub fn follow(app: &mut App) {
     if !app.a11y.on()
-        || !std::mem::take(&mut app.a11y.check)
         || !app.a11y.keeping_up(Instant::now())
+        || !std::mem::take(&mut app.a11y.check)
     {
         return;
     }

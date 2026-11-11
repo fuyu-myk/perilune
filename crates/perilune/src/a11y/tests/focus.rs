@@ -193,7 +193,7 @@ fn a_quick_key_or_a_step_into_the_text_moves_focus_past_the_group() {
                     window.carets.typed(2, now);
                 }
             }
-            2000 if step => window.reading.entered = Some(now),
+            2000 if step => window.reading.entered = Some((2, now)),
             _ => {}
         });
         let moves: Vec<(u64, Told)> = heard
@@ -300,5 +300,23 @@ fn an_ending_due_during_a_hold_is_held_after_it() {
             (4000, Told::Focus(ids::terminal(2))),
             (4000, Told::Focus(ids::announcement(2))),
         ]
+    );
+}
+
+/// Stepping into one pane's text says nothing of another's: focus on pane 2 stays on its
+/// group after a step into pane 1's.
+#[test]
+fn a_step_into_one_panes_text_leaves_anothers_group_focused() {
+    let (mut window, one, two) = split(Style::Group);
+    let heard = run(&mut window, &[&one, &two], |window, tick, now| match tick {
+        1000 => window.focus(2),
+        1500 => window.reading.entered = Some((1, now)),
+        _ => {}
+    });
+    assert!(
+        heard
+            .iter()
+            .all(|(_, told)| !told.contains(&Told::Focus(ids::terminal(2)))),
+        "{heard:?}"
     );
 }

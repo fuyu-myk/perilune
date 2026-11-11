@@ -61,15 +61,16 @@ pub enum Marker {
 /// Whether a command line replaces the shell with another program, as `exec` given a
 /// program does: the one command after which a prompt without the plugin's key can be a
 /// new shell's. `exec` with only redirections, as `exec >log`, keeps the shell. Only a
-/// line that is a single `exec` and nothing more counts: one holding a separator,
-/// pipe, background `&`, subshell or substitution anywhere, quoted or not, never does,
-/// nor does `exec` after anything else, so the shell's marks without the key stay output.
+/// line that is one plain `exec` counts: words of letters, digits and `-_./~+:,@%`,
+/// redirections, spaces and tabs. Anything a shell could read as more, a separator,
+/// quote, escape, expansion, glob or comment, never counts, nor does `exec` after
+/// anything else, so the shell's marks without the key stay output.
 pub fn replaces_the_shell(command: &str) -> bool {
-    const MORE: [&str; 8] = [";", "&", "|", "(", ")", "\n", "`", "$("];
-    if MORE.iter().any(|more| command.contains(more)) {
+    let plain = |c: char| c.is_alphanumeric() || " \t-_./~+:,@%<>".contains(c);
+    if !command.chars().all(plain) {
         return false;
     }
-    let mut words = command.split_whitespace();
+    let mut words = command.split([' ', '\t']).filter(|word| !word.is_empty());
     match words.next() {
         Some("exec") => {}
         Some("builtin" | "command") if words.next() == Some("exec") => {}
@@ -77,22 +78,24 @@ pub fn replaces_the_shell(command: &str) -> bool {
     }
     while let Some(word) = words.next() {
         let target = redirection(word);
-        // `-a NAME` and `> FILE` take the next word; other options and redirections don't.
-        if word == "-a" || target == Some("") {
+        if let Some(flags) = word.strip_prefix('-') {
+            // `-a NAME`, alone or among other flags, takes the next word.
+            if flags.contains('a') {
+                words.next();
+            }
+        } else if target == Some("") {
+            // `> FILE` takes the next word.
             words.next();
-        } else if !word.starts_with('-') && target.is_none() {
+        } else if target.is_none() {
             return true;
         }
     }
     false
 }
 
-/// What a redirection word such as `>log`, `3<` or `{fd}>log` names, when it is one.
+/// What a redirection word such as `>log` or `3<` names, when it is one.
 fn redirection(word: &str) -> Option<&str> {
-    let operator = match word.strip_prefix('{') {
-        Some(named) => named.split_once('}')?.1,
-        None => word.trim_start_matches(|c: char| c.is_ascii_digit()),
-    };
+    let operator = word.trim_start_matches(|c: char| c.is_ascii_digit());
     let target = operator.strip_prefix(['<', '>'])?;
     Some(target.trim_start_matches(['<', '>']))
 }
@@ -370,6 +373,8 @@ mod tests {
             "exec > log fish",
             "exec 2>log fish",
             "exec -- fish",
+            "exec -la name fish",
+            "exec\tfish",
         ] {
             assert!(replaces_the_shell(line), "{line}");
         }
@@ -396,6 +401,21 @@ mod tests {
             "exec fish &",
             "exec `which fish`",
             "exec $(which fish)",
+            "exec $UNSET",
+            r#"exec "$@""#,
+            r#"exec """#,
+            r#"exec >"a b""#,
+            r#"exec <<< "a b""#,
+            "exec <<<word",
+            "exec >! log",
+            "exec # x",
+            "exec -la name",
+            "exec\u{a0}fish",
+            "exec\rfish",
+            "exec\x0bfish",
+            "exec fsh*",
+            r"exec \fish",
+            "FOO=1 exec fish",
         ] {
             assert!(!replaces_the_shell(line), "{line}");
         }

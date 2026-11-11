@@ -563,6 +563,12 @@ fn trees_keep_up_for_any_assistive_app_and_a_change_of_mode_drops_old_news() {
         !a11y.keeping_up(now + super::LIGHT_IDLE),
         "nothing asked for a while: trees rest"
     );
+    a11y.wake(now + super::LIGHT_IDLE);
+    assert!(
+        a11y.dirty && a11y.check,
+        "waking, they catch up with everything"
+    );
+    assert!(a11y.keeping_up(now + super::LIGHT_IDLE));
     a11y.full = true;
     assert!(
         a11y.keeping_up(now + super::LIGHT_IDLE * 2),
