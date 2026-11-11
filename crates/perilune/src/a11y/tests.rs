@@ -5,15 +5,16 @@ use std::sync::{Arc, RwLock};
 
 use iced::widget::pane_grid::Axis;
 use iced::{Rectangle, Size};
-use perilune_a11y::accesskit::{Affine, Role};
+use perilune_a11y::accesskit::{Affine, Live, Role};
 use perilune_a11y::diff::TreeCache;
 use perilune_a11y::ids;
 use perilune_a11y::text::Runs;
 use perilune_config::{Paths, Theme};
-use perilune_proto::{SessionId, WinSize};
+use perilune_proto::{CommandRecord, SessionId, WinSize};
 use perilune_term::alacritty_terminal::term::Config as TermConfig;
 
 use super::pane::PaneText;
+use super::speak::{self, Heard};
 use super::tree::{self, Scene};
 use crate::colors::RenderPalette;
 use crate::pane::{Origin, Pane, PaneId, StartOptions};
@@ -79,7 +80,7 @@ fn read(pane: &Pane, scene: &Scene, follow: bool, text: &mut PaneText) -> Runs {
 }
 
 fn consumer(cache: &mut TreeCache, scene: &Scene, runs: &Runs) -> accesskit_consumer::Tree {
-    let built = tree::build(scene, runs);
+    let built = tree::build(scene, runs, None);
     accesskit_consumer::Tree::new(cache.update(ids::WINDOW, built.focus, built.nodes), true)
 }
 
@@ -177,20 +178,112 @@ fn only_the_rows_that_changed_are_sent_again() {
     let mut text = PaneText::default();
     let mut cache = TreeCache::default();
     let runs = read(&pane, &scene, false, &mut text);
-    let first = tree::build(&scene, &runs);
+    let first = tree::build(&scene, &runs, None);
     let mut tree =
         accesskit_consumer::Tree::new(cache.update(ids::WINDOW, first.focus, first.nodes), true);
-    let again = tree::build(&scene, &read(&pane, &scene, false, &mut text));
+    let again = tree::build(&scene, &read(&pane, &scene, false, &mut text), None);
     let unchanged = cache.update(ids::WINDOW, again.focus, again.nodes);
     assert!(unchanged.nodes.is_empty(), "nothing changed, nothing sent");
     write(&pane, "\x1b[2;1Htwo!");
-    let edited = tree::build(&scene, &read(&pane, &scene, false, &mut text));
+    let edited = tree::build(&scene, &read(&pane, &scene, false, &mut text), None);
     let update = cache.update(ids::WINDOW, edited.focus, edited.nodes);
     let sent: Vec<_> = update.nodes.iter().map(|(id, _)| *id).collect();
     assert_eq!(sent, [ids::run(2, 1, 0)], "only the second row");
     tree.update_and_process_changes(update, &mut Ignore);
     let terminal = tree.state().focus().expect("the terminal");
     assert_eq!(terminal.document_range().text(), "one\ntwo!\n\n");
+}
+
+#[test]
+fn an_announcement_is_added_with_its_words_live_and_said_again_when_repeated() {
+    let state = split_window();
+    let pane = pane(2, "$ make");
+    let scene = scene(&state, &pane);
+    let runs = read(&pane, &scene, true, &mut PaneText::default());
+    let mut cache = TreeCache::default();
+    let mut tree = consumer(&mut cache, &scene, &runs);
+    let record = CommandRecord {
+        command: Some("make all".to_owned()),
+        exit_code: Some(2),
+        duration_ms: 1200,
+    };
+    let words = speak::words(Heard::Focused, &record);
+    for sequence in [1, 2] {
+        let said = (
+            ids::announcement(sequence),
+            perilune_a11y::speech::announcement(&words),
+        );
+        let built = tree::build(&scene, &runs, Some(&said));
+        let update = cache.update(ids::WINDOW, built.focus, built.nodes);
+        let mut spoken = Spoken::default();
+        tree.update_and_process_changes(update, &mut spoken);
+        assert_eq!(
+            spoken.spoken,
+            [("make failed, exit 2".to_owned(), Live::Polite)],
+            "added once more, so spoken once more"
+        );
+    }
+    let terminal = tree.state().focus().expect("focus stays");
+    assert_eq!(terminal.role(), Role::Terminal);
+}
+
+#[test]
+fn only_panes_in_view_in_the_focused_window_are_heard() {
+    let mut state = split_window();
+    assert_eq!(speak::heard(&state, BODY, 2), Some(Heard::Focused));
+    assert_eq!(speak::heard(&state, BODY, 1), Some(Heard::Beside(1)));
+    let record = CommandRecord {
+        command: Some("cargo test".to_owned()),
+        exit_code: Some(0),
+        duration_ms: 10,
+    };
+    assert_eq!(
+        speak::words(Heard::Beside(1), &record),
+        "pane 1: cargo finished"
+    );
+    state.tabs.push(Tab::new(3));
+    assert_eq!(speak::heard(&state, BODY, 3), None, "a tab behind");
+    state.floating = Some(4);
+    assert_eq!(speak::heard(&state, BODY, 4), Some(Heard::Focused));
+    assert_eq!(
+        speak::heard(&state, BODY, 1),
+        None,
+        "covered by the floating pane"
+    );
+    state.floating = None;
+    state.focused = false;
+    assert_eq!(
+        speak::heard(&state, BODY, 2),
+        None,
+        "another window has the keyboard"
+    );
+}
+
+/// What a consumer was asked to speak, as a platform adapter would be.
+#[derive(Default)]
+struct Spoken {
+    spoken: Vec<(String, Live)>,
+}
+
+impl accesskit_consumer::TreeChangeHandler for Spoken {
+    fn node_added(&mut self, node: &accesskit_consumer::NodeRef) {
+        if let Some(value) = node.value().filter(|_| node.live() != Live::Off) {
+            self.spoken.push((value, node.live()));
+        }
+    }
+    fn node_updated(
+        &mut self,
+        _old: &accesskit_consumer::NodeRef,
+        _new: &accesskit_consumer::NodeRef,
+    ) {
+    }
+    fn focus_moved(
+        &mut self,
+        _old: Option<&accesskit_consumer::NodeRef>,
+        _new: Option<&accesskit_consumer::NodeRef>,
+    ) {
+    }
+    fn node_removed(&mut self, _node: &accesskit_consumer::NodeRef) {}
 }
 
 struct Ignore;

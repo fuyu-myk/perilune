@@ -4,6 +4,7 @@
 
 mod pane;
 mod platform;
+mod speak;
 #[cfg(test)]
 mod tests;
 mod tree;
@@ -20,6 +21,8 @@ use perilune_a11y::throttle::Recent;
 use crate::app::{App, Message};
 use crate::pane::PaneId;
 use pane::PaneText;
+use perilune_a11y::accesskit::{Node, NodeId};
+use perilune_proto::CommandRecord;
 
 pub use platform::ATTACH_BEFORE_SHOWING;
 
@@ -51,6 +54,8 @@ pub struct A11y {
     dirty: bool,
     /// Keys typed or commands ended lately, while carets follow cursors.
     moved: Recent,
+    /// The last announcement's number; each is a node of its own.
+    announced: u64,
 }
 
 impl Default for A11y {
@@ -61,6 +66,7 @@ impl Default for A11y {
             live: HashMap::new(),
             dirty: false,
             moved: Recent::new(CARET_FOLLOWS),
+            announced: 0,
         }
     }
 }
@@ -87,6 +93,8 @@ struct Live {
     text: Option<(PaneId, PaneText)>,
     /// What the tree was last built for.
     shape: Option<Shape>,
+    /// The latest announcement, kept until the next replaces it.
+    announcement: Option<(NodeId, Node)>,
 }
 
 /// What a window's tree depends on besides its panes' text.
@@ -229,6 +237,35 @@ pub fn dirty(app: &mut App, pane: PaneId) {
     }
 }
 
+/// A command ended in `pane`: the caret may follow its cursor again, and a screen reader
+/// in view of the pane hears how it went, from the session's record alone.
+pub fn finished(app: &mut App, pane: PaneId, record: &CommandRecord) {
+    if !app.a11y.on() {
+        return;
+    }
+    app.a11y.moved.note(Instant::now());
+    let Some(window) = crate::workspace::window_of(app.windows.iter(), pane) else {
+        return;
+    };
+    let Some(state) = app.windows.get(&window) else {
+        return;
+    };
+    let body = app.body_bounds(window, state);
+    let Some(heard) = speak::heard(state, body, pane) else {
+        return;
+    };
+    let Some(live) = app.a11y.live.get_mut(&window) else {
+        return;
+    };
+    app.a11y.announced += 1;
+    let words = speak::words(heard, record);
+    live.announcement = Some((
+        ids::announcement(app.a11y.announced),
+        perilune_a11y::speech::announcement(&words),
+    ));
+    push(app, window);
+}
+
 /// Builds `window`'s tree and sends what changed. The cache only changes inside the
 /// reader's call, which skips it when nothing listens, so the two never disagree.
 fn push(app: &mut App, window: window::Id) {
@@ -240,8 +277,8 @@ fn push(app: &mut App, window: window::Id) {
     };
     if let Some(scene) = tree::scene(app, window) {
         let follow = app.a11y.moved.within(Instant::now());
-        let runs = refresh_text(app, &mut live, scene.focused.as_ref(), follow);
-        let built = tree::build(&scene, runs);
+        let runs = refresh_text(app, &mut live.text, scene.focused.as_ref(), follow);
+        let built = tree::build(&scene, runs, live.announcement.as_ref());
         let cache = &mut live.cache;
         platform::update(key, move || {
             cache.update(ids::WINDOW, built.focus, built.nodes)
@@ -254,7 +291,7 @@ fn push(app: &mut App, window: window::Id) {
 /// The focused pane's runs, read again where they may have changed.
 fn refresh_text<'a>(
     app: &App,
-    live: &'a mut Live,
+    kept: &'a mut Option<(PaneId, PaneText)>,
     focused: Option<&tree::Placed>,
     follow: bool,
 ) -> &'a Runs {
@@ -263,15 +300,15 @@ fn refresh_text<'a>(
         caret: None,
     };
     let Some(placed) = focused else {
-        live.text = None;
+        *kept = None;
         return &NONE;
     };
-    let mut text = match live.text.take() {
+    let mut text = match kept.take() {
         Some((pane, text)) if pane == placed.pane => text,
         _ => PaneText::default(),
     };
     if let Some(pane) = app.panes.get(&placed.pane) {
         text.refresh(pane, placed.grid, follow);
     }
-    &live.text.insert((placed.pane, text)).1.runs
+    &kept.insert((placed.pane, text)).1.runs
 }

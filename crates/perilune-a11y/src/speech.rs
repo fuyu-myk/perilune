@@ -1,0 +1,159 @@
+//! What is spoken, made fit to speak. Text from programs passes through here first.
+
+use accesskit::{Live, Node, Role};
+use perilune_safety::text::strip;
+
+/// The most characters spoken at once.
+const MOST_CHARACTERS: usize = 400;
+/// The most characters of a command's name.
+const NAME_CHARACTERS: usize = 32;
+/// Punctuation repeated this often or more is said once.
+const REPEATED: usize = 4;
+
+/// Text from a program made fit to speak: escapes and invisible characters removed, runs
+/// of box drawing, block and braille characters dropped, whitespace and punctuation
+/// repeated four or more times collapsed, and the whole cut to 400 characters.
+pub fn sanitise(text: &str) -> String {
+    let stripped = strip(text);
+    let mut chars = stripped
+        .chars()
+        .map(|c| {
+            if c.is_whitespace() || is_drawing(c) {
+                ' '
+            } else {
+                c
+            }
+        })
+        .peekable();
+    let mut spoken = String::new();
+    let mut count = 0;
+    while let Some(c) = chars.next() {
+        let mut run = 1;
+        while chars.next_if_eq(&c).is_some() {
+            run += 1;
+        }
+        let said = if c == ' ' || (is_punctuation(c) && run >= REPEATED) {
+            1
+        } else {
+            run
+        };
+        if c == ' ' && spoken.is_empty() {
+            continue;
+        }
+        for _ in 0..said {
+            if count == MOST_CHARACTERS {
+                return spoken.trim_end().to_owned();
+            }
+            spoken.push(c);
+            count += 1;
+        }
+    }
+    spoken.trim_end().to_owned()
+}
+
+/// Box drawing, block elements and braille patterns, which draw rather than say.
+fn is_drawing(c: char) -> bool {
+    matches!(c, '\u{2500}'..='\u{259f}' | '\u{2800}'..='\u{28ff}')
+}
+
+fn is_punctuation(c: char) -> bool {
+    !c.is_alphanumeric() && !c.is_whitespace()
+}
+
+/// The name a command is known by: its first word that sets no variable, without its
+/// directory, fit to speak and at most 32 characters.
+pub fn command_name(command: &str) -> Option<String> {
+    let command = strip(command);
+    let word = command
+        .split_whitespace()
+        .find(|word| !word.contains('='))?;
+    let base = word.rsplit_once('/').map_or(word, |(_, base)| base);
+    let name: String = sanitise(base).chars().take(NAME_CHARACTERS).collect();
+    (!name.is_empty()).then_some(name)
+}
+
+/// What is said when a command ends: "make finished", or "make failed, exit 2".
+pub fn finished(command: Option<&str>, exit: Option<i32>) -> String {
+    let name = command
+        .and_then(command_name)
+        .unwrap_or_else(|| "Command".to_owned());
+    match exit {
+        Some(code) if code != 0 => format!("{name} failed, exit {code}"),
+        _ => format!("{name} finished"),
+    }
+}
+
+/// A node a screen reader speaks as it is added, politely, after what it is saying.
+/// Each needs an id of its own, so the same words added again are spoken again.
+pub fn announcement(text: &str) -> Node {
+    let mut node = Node::new(Role::Label);
+    node.set_value(text);
+    node.set_live(Live::Polite);
+    node
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hidden_characters_and_escapes_are_never_spoken() {
+        assert_eq!(
+            sanitise("\x1b[31mred\x1b[0m a\u{200b}b\u{202e}c\x07"),
+            "red abc"
+        );
+    }
+
+    #[test]
+    fn drawing_characters_go_and_whitespace_and_long_punctuation_collapse() {
+        assert_eq!(sanitise("│ cell ├──┤ ▓▓▓ ⣿⣿ done"), "cell done");
+        assert_eq!(sanitise("  a \t\n  b  "), "a b");
+        assert_eq!(sanitise("=====  passed !!! ????"), "= passed !!! ?");
+        assert_eq!(sanitise("1000 items..."), "1000 items...");
+    }
+
+    #[test]
+    fn speech_is_cut_at_four_hundred_characters_on_a_character() {
+        let long = "é".repeat(500);
+        let spoken = sanitise(&long);
+        assert_eq!(spoken.chars().count(), 400);
+        assert!(spoken.chars().all(|c| c == 'é'));
+    }
+
+    #[test]
+    fn a_command_is_named_by_its_first_word_that_sets_nothing() {
+        assert_eq!(command_name("make -j8").as_deref(), Some("make"));
+        assert_eq!(
+            command_name("RUST_LOG=debug CI=1 /usr/bin/cargo test").as_deref(),
+            Some("cargo")
+        );
+        assert_eq!(
+            command_name("./scripts/release.sh").as_deref(),
+            Some("release.sh")
+        );
+        assert_eq!(
+            command_name(&format!("{} -v", "x".repeat(50))).map(|name| name.len()),
+            Some(32)
+        );
+        assert_eq!(command_name("\x1b]0;evil\x07ls").as_deref(), Some("ls"));
+        assert_eq!(command_name("   "), None);
+        assert_eq!(command_name("A=1 B=2"), None);
+        assert_eq!(command_name("dir/"), None);
+    }
+
+    #[test]
+    fn a_finish_says_whether_it_failed_and_how() {
+        assert_eq!(finished(Some("make"), Some(0)), "make finished");
+        assert_eq!(finished(Some("make all"), Some(2)), "make failed, exit 2");
+        assert_eq!(finished(Some("sleep 9"), None), "sleep finished");
+        assert_eq!(finished(None, Some(1)), "Command failed, exit 1");
+    }
+
+    #[test]
+    fn an_announcement_is_a_polite_live_label_holding_its_words() {
+        let node = announcement("make finished");
+        assert_eq!(node.role(), Role::Label);
+        assert_eq!(node.value(), Some("make finished"));
+        assert_eq!(node.live(), Some(Live::Polite));
+    }
+}

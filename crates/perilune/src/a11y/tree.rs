@@ -147,9 +147,10 @@ fn rect(bounds: Rectangle) -> Rect {
     }
 }
 
-/// The window's whole tree, with `runs` as the focused pane's text.
-pub fn build(scene: &Scene, runs: &Runs) -> Built {
-    let mut nodes = Vec::with_capacity(runs.nodes.len() + 2);
+/// The window's whole tree, with `runs` as the focused pane's text, and the latest
+/// announcement last.
+pub fn build(scene: &Scene, runs: &Runs, announcement: Option<&(NodeId, Node)>) -> Built {
+    let mut nodes = Vec::with_capacity(runs.nodes.len() + 3);
     let mut children = Vec::new();
     let mut focus = ids::WINDOW;
     if let Some(placed) = &scene.focused {
@@ -158,6 +159,10 @@ pub fn build(scene: &Scene, runs: &Runs) -> Built {
         focus = id;
         nodes.push((id, text::terminal(&placed.label, rect(placed.bounds), runs)));
         nodes.extend(runs.nodes.iter().cloned());
+    }
+    if let Some((id, node)) = announcement {
+        children.push(*id);
+        nodes.push((*id, node.clone()));
     }
     let mut window = Node::new(Role::Window);
     window.set_label(scene.title.as_str());
