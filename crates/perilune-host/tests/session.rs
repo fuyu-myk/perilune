@@ -199,7 +199,9 @@ fn a_client_coming_back_takes_over_only_from_its_own_lost_link() {
     let sandbox = Sandbox::new();
     let id = sandbox.spawn(&["/bin/sh"]);
     let owner = OwnerToken::random().unwrap();
-    let (lost, lost_messages) = sandbox.attach_as(id, owner, true).unwrap();
+    let (lost, lost_messages) = sandbox
+        .attach_as(id, owner, false)
+        .expect("a session nobody has attached takes any owner");
     drop((lost, lost_messages));
 
     let (_back, back_messages) = sandbox

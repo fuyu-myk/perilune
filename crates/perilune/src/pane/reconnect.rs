@@ -145,8 +145,8 @@ pub(super) struct Way {
     /// The pane's token as its session's owner, so coming back takes the session over only
     /// from the pane's own lost link. None once its host proves older than owners.
     owner: Option<OwnerToken>,
-    /// Whether the next attach takes the session from whoever has it, as the first one
-    /// and Reattach do.
+    /// Whether the next attach takes the session from whoever has it: the first, when it
+    /// opens a session asked for by name or id, and the one after Reattach.
     take: bool,
 }
 
@@ -158,13 +158,13 @@ impl Way {
             ssh: remote.ssh.clone(),
             request: remote.request.clone(),
             timeouts: 0,
-            // Without a token the pane attaches as panes did before owners.
-            owner: OwnerToken::random()
-                .inspect_err(|err| {
-                    eprintln!("perilune: attaching without an owner's token: {err}");
-                })
-                .ok(),
-            take: true,
+            owner: remote.owner,
+            // A pane restored at launch comes back only from its own lost link, and a new
+            // session has nobody else to take it from.
+            take: matches!(
+                remote.request,
+                ProxyRequest::Attach { or_spawn: None, .. } | ProxyRequest::Open { .. }
+            ),
         }
     }
 
@@ -196,7 +196,8 @@ impl Way {
         self.owner = None;
     }
 
-    pub(super) fn attached(&mut self) {
+    /// A try was made, so the next takes nothing over unless Reattach asks again.
+    pub(super) fn tried(&mut self) {
         self.take = false;
     }
 
@@ -569,16 +570,28 @@ mod tests {
         );
     }
 
-    fn way() -> Way {
+    fn way(request: ProxyRequest) -> Way {
         let host: HostAlias = "devbox".parse().unwrap();
         Way::new(&RemoteOrigin {
             ssh: SshSettings::new(&perilune_config::RemoteConfig::default(), &host),
             host,
-            request: ProxyRequest::Attach {
-                id: SessionId::random(),
-                or_spawn: None,
-            },
+            request,
+            owner: perilune_proto::OwnerToken::random().ok(),
         })
+    }
+
+    fn restored() -> ProxyRequest {
+        ProxyRequest::Attach {
+            id: SessionId::random(),
+            or_spawn: Some(perilune_proto::RemoteSpawn {
+                cwd: None,
+                name: None,
+                typed_command: None,
+                size: perilune_proto::WinSize::cells(80, 24),
+                scrollback: 100,
+                colors: None,
+            }),
+        }
     }
 
     #[test]
@@ -591,31 +604,40 @@ mod tests {
         );
         let mut tries = Tries::default();
         assert_eq!(
-            tries.judge(&mut way(), &ClientError::Taken, now),
+            tries.judge(&mut way(restored()), &ClientError::Taken, now),
             Next::Elsewhere
         );
         assert_eq!(tries.failed, 0, "not a failed try");
     }
 
     #[test]
-    fn only_the_first_attach_and_reattach_take_the_session_over() {
-        let mut way = way();
-        assert!(way.take && way.owner.is_some());
-        way.attached();
+    fn only_an_asked_for_session_and_reattach_take_it_over_and_only_once() {
+        let mut back = way(restored());
         assert!(
-            !way.take,
-            "coming back takes over only from its own lost link"
+            !back.take,
+            "a pane restored at launch comes back from its own link alone"
         );
-        way.without_owners();
+        let id = SessionId::random();
+        let mut opened = way(ProxyRequest::Attach { id, or_spawn: None });
+        assert!(opened.take, "a session asked for by id");
+        opened.tried();
+        assert!(!opened.take, "the next try takes nothing over");
+        back.take = true;
+        back.tried();
         assert!(
-            way.owner.is_none(),
+            !back.take,
+            "Reattach counts for one try, whatever came of it"
+        );
+        back.without_owners();
+        assert!(
+            back.owner.is_none(),
             "a host from before owners is attached plainly"
         );
     }
 
     #[test]
     fn a_silent_link_tries_next_without_the_master_connection() {
-        let mut way = way();
+        let mut way = way(restored());
         let host = way.host.clone();
         let mut tries = Tries::default();
         let silent = remote(RemoteError::Silent { host });

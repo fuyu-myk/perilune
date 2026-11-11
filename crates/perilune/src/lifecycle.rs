@@ -126,7 +126,7 @@ impl App {
     ) -> PaneId {
         // A remote pane's host says whether its session still runs.
         if let Some(host) = seed.host {
-            return self.remote_pane(window, host, seed.session, seed.cwd);
+            return self.remote_pane(window, host, seed.session, seed.cwd, seed.owner);
         }
         match seed.session.filter(|id| attachable.contains(id)) {
             Some(session) => self.attach_pane(window, session),
@@ -168,6 +168,9 @@ impl App {
             session: pane.and_then(Pane::saved_session),
             cwd: pane.and_then(|pane| pane.cwd.clone()),
             host: pane.and_then(|pane| pane.host().cloned()),
+            owner: pane
+                .and_then(|pane| pane.machine.as_ref())
+                .and_then(|machine| machine.owner),
         }
     }
 

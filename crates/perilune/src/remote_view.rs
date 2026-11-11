@@ -10,7 +10,7 @@ use iced::{Background, Color, Element, Fill, Subscription, Task, time};
 use crate::app::{App, Message};
 use crate::chrome::{card_style, sentence};
 use crate::lifecycle::Closing;
-use crate::pane::{Pane, PaneId, PaneState};
+use crate::pane::{Dropped, Pane, PaneId, PaneState};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReconnectAction {
@@ -139,6 +139,8 @@ impl App {
                     .get(&pane)
                     .filter(|pane| pane.state == PaneState::Elsewhere)
                 {
+                    // Another client may have left a line half typed at the prompt.
+                    pane.drop_held(Dropped::Taken);
                     pane.reattach();
                 }
                 Task::none()

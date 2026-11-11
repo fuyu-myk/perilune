@@ -26,7 +26,7 @@ use crate::marks::PromptMarks;
 use crate::triggers::highlight::{HighlightCache, Highlights};
 use crate::triggers::{Hit, SharedRules};
 pub use held::Dropped;
-use held::Held;
+use held::{Held, Moment};
 use reader::Reader;
 use reconnect::Nudge;
 pub use remote::{Arrival, Machine, RemoteOrigin};
@@ -178,6 +178,7 @@ impl Pane {
                 host: remote.host.clone(),
                 hostname: None,
                 reported: None,
+                owner: remote.owner,
             }),
             Origin::New(_) | Origin::Attach(_) => None,
         };
@@ -317,7 +318,7 @@ impl Pane {
                 }
             }
             None if matches!(self.state, PaneState::Reconnecting { .. }) => {
-                self.held().hold(bytes, std::time::SystemTime::now());
+                self.held().hold(bytes, Moment::now());
             }
             None => {}
         }
@@ -332,7 +333,7 @@ impl Pane {
     /// What was typed while reconnecting, to send now the pane is back, or why none is.
     /// `mismatch` says why the session it came back to is not the one typed at.
     pub fn take_held(&self, mismatch: Option<Dropped>) -> Result<Vec<u8>, Dropped> {
-        self.held().take(std::time::SystemTime::now(), mismatch)
+        self.held().take(Moment::now(), mismatch)
     }
 
     /// Forgets what was typed while reconnecting, as retrying has stopped.

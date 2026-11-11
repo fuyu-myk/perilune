@@ -112,14 +112,17 @@ pub enum ClientMessage {
     /// `MarkKey`; hosts older than this end the connection, so ask on a connection of
     /// its own.
     QueryMarkKey,
-    /// Attaches as `owner`. Unless `take`, only while no other client attached since
-    /// `owner` last did, so a client coming back after its link dropped never takes the
-    /// session from one that took it up meanwhile. Answered with `Owned`, then as `Attach`
-    /// is, or with `Taken`; hosts older than this end the connection.
+    // Variants from here on were added later, each after those before it, so older peers
+    // read the rest as before. Any added later come after these.
+    /// Attaches as `owner`. Unless `take`, only a session nobody has attached yet, or one
+    /// `owner` attached last, so a client coming back after its link dropped never takes
+    /// the session from one that took it up meanwhile. Answered with `Owned`, then as
+    /// `Attach` is, or with `Taken`; hosts older than this end the connection. The request
+    /// comes last, as it may gain fields.
     AttachAs {
-        request: AttachRequest,
         owner: OwnerToken,
         take: bool,
+        request: AttachRequest,
     },
 }
 
@@ -150,6 +153,7 @@ pub enum HostMessage {
     Typed,
     /// The session's mark key, if it has one.
     MarkKey(Option<MarkKey>),
+    // Added later, after those before them; any added later come after these.
     /// An `AttachAs` went ahead.
     Owned,
     /// An `AttachAs` was turned down, as another client attached since.
@@ -250,17 +254,22 @@ mod tests {
         // Older peers read these by their place in the enum, so new ones come last.
         assert_eq!(encode(&ClientMessage::QueryMarkKey).unwrap()[4], 11);
         assert_eq!(encode(&HostMessage::MarkKey(None)).unwrap()[4], 13);
+        let owner = OwnerToken::random().unwrap();
         let attach = ClientMessage::AttachAs {
+            owner,
+            take: true,
             request: AttachRequest {
                 size: WinSize::cells(80, 24),
                 env: Vec::new(),
                 replay_scrollback: true,
             },
-            owner: OwnerToken::random().unwrap(),
-            take: false,
         };
         let wire = encode(&attach).unwrap();
         assert_eq!(wire[4], 12);
+        // The request comes last, so fields it gains stay at the end.
+        let token = &encode(&owner).unwrap()[4..];
+        assert_eq!(&wire[5..5 + token.len()], token);
+        assert_eq!(wire[5 + token.len()], 1, "take");
         assert_eq!(decode::<ClientMessage>(&wire[4..]).unwrap(), attach);
         for (answer, place) in [(HostMessage::Owned, 14), (HostMessage::Taken, 15)] {
             let wire = encode(&answer).unwrap();

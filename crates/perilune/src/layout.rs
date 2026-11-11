@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use iced::widget::pane_grid::{self, Axis, Configuration, Node};
 use perilune_config::SavedGroup;
-use perilune_proto::{HostAlias, SessionId};
+use perilune_proto::{HostAlias, OwnerToken, SessionId};
 
 pub use perilune_config::{SavedLayout, SavedNode, SavedWindow};
 
@@ -19,6 +19,8 @@ pub struct PaneSeed {
     pub session: Option<SessionId>,
     pub cwd: Option<String>,
     pub host: Option<HostAlias>,
+    /// The token a remote pane attaches its session with.
+    pub owner: Option<OwnerToken>,
 }
 
 /// Rebuilds a tab, asking `start` for a pane per leaf.
@@ -31,9 +33,17 @@ fn into_configuration(
     start: &mut impl FnMut(PaneSeed) -> PaneId,
 ) -> Configuration<PaneId> {
     match node {
-        SavedNode::Pane { session, cwd, host } => {
-            Configuration::Pane(start(PaneSeed { session, cwd, host }))
-        }
+        SavedNode::Pane {
+            session,
+            cwd,
+            host,
+            owner,
+        } => Configuration::Pane(start(PaneSeed {
+            session,
+            cwd,
+            host,
+            owner,
+        })),
         SavedNode::Split {
             vertical,
             ratio,
@@ -136,13 +146,23 @@ fn capture_node(
 ) -> SavedNode {
     match node {
         Node::Pane(handle) => {
-            let PaneSeed { session, cwd, host } =
-                grid.get(*handle).map(|id| seed(*id)).unwrap_or(PaneSeed {
-                    session: None,
-                    cwd: None,
-                    host: None,
-                });
-            SavedNode::Pane { session, cwd, host }
+            let PaneSeed {
+                session,
+                cwd,
+                host,
+                owner,
+            } = grid.get(*handle).map(|id| seed(*id)).unwrap_or(PaneSeed {
+                session: None,
+                cwd: None,
+                host: None,
+                owner: None,
+            });
+            SavedNode::Pane {
+                session,
+                cwd,
+                host,
+                owner,
+            }
         }
         Node::Split {
             axis, ratio, a, b, ..
@@ -180,6 +200,7 @@ mod tests {
             session: (id == 1 || id == 2).then_some(session),
             cwd: Some(format!("/dir/{id}")),
             host: (id == 2).then(|| devbox.clone()),
+            owner: None,
         });
         let layout = SavedLayout {
             version: SavedLayout::VERSION,
@@ -220,6 +241,7 @@ mod tests {
                 session: Some(session),
                 cwd: None,
                 host: None,
+                owner: None,
             }],
             active: 0,
             ..SavedWindow::default()
@@ -254,6 +276,7 @@ mod tests {
             session: None,
             cwd: None,
             host: None,
+            owner: None,
         }
     }
 
@@ -337,6 +360,7 @@ mod tests {
                     session: None,
                     cwd: None,
                     host: None,
+                    owner: None,
                 };
                 2
             ],

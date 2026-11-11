@@ -3,7 +3,7 @@
 use std::sync::atomic::Ordering;
 
 use perilune_client::{ClientError, SshSettings};
-use perilune_proto::{AttachRequest, ClientMessage, HostAlias, ProxyRequest};
+use perilune_proto::{AttachRequest, ClientMessage, HostAlias, OwnerToken, ProxyRequest};
 
 use super::Pane;
 use super::reader::{Attached, Reader};
@@ -25,6 +25,8 @@ pub struct Machine {
     pub hostname: Option<String>,
     /// The machine the shell last said it is on, reporting its folder.
     pub reported: Option<String>,
+    /// The token the pane attaches its session with, kept for the next launch.
+    pub owner: Option<OwnerToken>,
 }
 
 impl Machine {
@@ -43,11 +45,13 @@ impl Machine {
     }
 }
 
-/// A host, how to reach it, and what to ask the proxy there.
+/// A host, how to reach it, what to ask the proxy there, and the token the pane attaches
+/// its session with.
 pub struct RemoteOrigin {
     pub host: HostAlias,
     pub ssh: SshSettings,
     pub request: ProxyRequest,
+    pub owner: Option<OwnerToken>,
 }
 
 impl Reader {
@@ -63,9 +67,9 @@ impl Reader {
                 self.try_remote(way, replay_scrollback)
             }
             tried => tried,
-        }?;
-        way.attached();
-        Ok(attached)
+        };
+        way.tried();
+        attached
     }
 
     /// Everything after the proxy's answer, the mark key included, goes over the one link.
@@ -160,6 +164,7 @@ mod tests {
             ssh: SshSettings::new(&config, &host),
             host,
             request,
+            owner: None,
         };
         let theme = Theme::builtin(perilune_config::BUILTIN_THEMES[0]).unwrap();
         let options = StartOptions {
@@ -232,6 +237,7 @@ mod tests {
             host: "devbox".parse().unwrap(),
             hostname: hostname.map(Into::into),
             reported: reported.map(Into::into),
+            owner: None,
         };
         assert!(machine(Some("devbox.lan"), Some("devbox.lan")).shell_at_home());
         assert!(machine(Some("devbox.lan"), Some("DEVBOX")).shell_at_home());

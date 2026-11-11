@@ -416,6 +416,7 @@ mod tests {
         let here = id("abcdefgh");
         let pane = |session: Option<SessionId>, cwd: &str| SavedNode::Pane {
             host: None,
+            owner: None,
             session,
             cwd: Some(cwd.into()),
         };

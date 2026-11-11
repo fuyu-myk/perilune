@@ -147,6 +147,7 @@ impl<F: Fn(SessionId) -> Option<SessionName>> Convert<'_, F> {
                 session,
                 cwd,
                 host: None,
+                ..
             } => {
                 let name = session
                     .and_then(&self.name_of)

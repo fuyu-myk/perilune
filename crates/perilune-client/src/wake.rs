@@ -10,6 +10,19 @@ use std::time::{Duration, Instant, SystemTime};
 const SLEEP_GAP: Duration = Duration::from_secs(5);
 const CHECK_EVERY: Duration = Duration::from_secs(2);
 
+/// Time on a clock that runs on through sleep and never jumps: CLOCK_MONOTONIC on macOS,
+/// CLOCK_BOOTTIME on Linux, where CLOCK_MONOTONIC stops during sleep.
+pub fn since_boot() -> Duration {
+    #[cfg(target_os = "linux")]
+    let clock = rustix::time::ClockId::Boottime;
+    #[cfg(not(target_os = "linux"))]
+    let clock = rustix::time::ClockId::Monotonic;
+    let now = rustix::time::clock_gettime(clock);
+    let seconds = u64::try_from(now.tv_sec).unwrap_or(0);
+    let nanos = u32::try_from(now.tv_nsec).unwrap_or(0);
+    Duration::new(seconds, nanos)
+}
+
 /// How many times the machine has woken, for waiters to notice.
 #[derive(Default)]
 pub struct Wakes {

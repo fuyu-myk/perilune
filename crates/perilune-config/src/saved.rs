@@ -6,7 +6,7 @@ use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
-use perilune_proto::{HostAlias, SessionId};
+use perilune_proto::{HostAlias, OwnerToken, SessionId};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -97,6 +97,10 @@ pub enum SavedNode {
         /// The host a remote pane's session runs on; its session and folder are there.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         host: Option<HostAlias>,
+        /// The token a remote pane attaches its session with, so after a relaunch it takes
+        /// the session back only from its own lost link.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        owner: Option<OwnerToken>,
     },
     Split {
         vertical: bool,
@@ -175,6 +179,7 @@ mod tests {
             session: session.map(|id| id.parse().unwrap()),
             cwd: Some("/tmp".into()),
             host: None,
+            owner: None,
         }
     }
 
@@ -239,9 +244,14 @@ mod tests {
             session: Some("abcdefgh".parse().unwrap()),
             cwd: Some("/home/me/project".into()),
             host: Some("me@devbox".parse().unwrap()),
+            owner: Some(OwnerToken::random().unwrap()),
         };
         let json = serde_json::to_string(&remote).unwrap();
         assert!(json.contains(r#""host":"me@devbox""#), "{json}");
+        assert!(
+            json.contains(r#""owner":["#),
+            "its token comes back with it: {json}"
+        );
         assert_eq!(serde_json::from_str::<SavedNode>(&json).unwrap(), remote);
 
         let local = serde_json::to_string(&pane(None)).unwrap();
@@ -266,6 +276,7 @@ mod tests {
                         session: Some("bbbbbbbb".parse().unwrap()),
                         cwd: None,
                         host: Some("devbox".parse().unwrap()),
+                        owner: None,
                     },
                 ],
                 ..SavedWindow::default()

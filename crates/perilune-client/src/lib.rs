@@ -235,9 +235,9 @@ impl Connection {
         take: bool,
     ) -> Result<(SessionSender, SessionReceiver)> {
         let asked = ClientMessage::AttachAs {
-            request,
             owner,
             take,
+            request,
         };
         match self.request(&asked) {
             Ok(HostMessage::Owned) => self.split(),

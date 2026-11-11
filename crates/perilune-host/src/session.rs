@@ -7,7 +7,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 use perilune_proto::{
-    AttachRequest, ClientMessage, CommandRecord, ExitStatus, HostMessage, MarkKey, OwnerToken,
+    AttachRequest, ClientMessage, CommandRecord, ExitStatus, HostMessage, MarkKey,
     PROTOCOL_VERSION, REFRESHABLE_ENV, SessionId, SessionInfo, SessionName, WinSize,
 };
 use perilune_pty::{Pty, PtySize};
@@ -26,9 +26,11 @@ use crate::shell_env::shell_command;
 use crate::socket;
 
 mod agents;
+mod owner;
 mod typed;
 
 use agents::AgentWatch;
+use owner::Owner;
 use typed::TypedCommand;
 
 const SNAPSHOT_CHUNK: usize = 256 * 1024;
@@ -207,8 +209,7 @@ struct Session {
     size: WinSize,
     clients: HashMap<ConnId, ClientHandle>,
     attached: Option<ConnId>,
-    /// Who attached last, when they said; a client that did not leaves none.
-    owner: Option<OwnerToken>,
+    owner: Owner,
     cwd: Option<String>,
     title: Option<String>,
     running: Option<RunningCommand>,
@@ -264,7 +265,7 @@ impl Session {
             size: config.size,
             clients: HashMap::new(),
             attached: None,
-            owner: None,
+            owner: Owner::default(),
             cwd: Some(config.cwd.display().to_string()),
             title: None,
             running: None,
@@ -450,16 +451,16 @@ impl Session {
         match message {
             ClientMessage::Hello { .. } => {}
             ClientMessage::Attach(request) => {
-                self.owner = None;
+                self.owner = Owner::Unnamed;
                 self.attach(conn, request).await;
             }
             ClientMessage::AttachAs {
-                request,
                 owner,
                 take,
+                request,
             } => {
-                if take || self.owner == Some(owner) {
-                    self.owner = Some(owner);
+                if self.owner.admits(owner, take) {
+                    self.owner = Owner::Named(owner);
                     self.reply(conn, HostMessage::Owned);
                     self.attach(conn, request).await;
                 } else {

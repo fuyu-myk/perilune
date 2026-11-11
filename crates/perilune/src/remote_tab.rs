@@ -9,8 +9,8 @@ use perilune_client::SshSettings;
 use perilune_client::layout::RemoteStart;
 use perilune_config::{Config, Palette, Rgb};
 use perilune_proto::{
-    ClientMessage, HostAlias, ProxyRequest, RemoteSpawn, SessionId, SessionInfo, SpawnColors,
-    WinSize,
+    ClientMessage, HostAlias, OwnerToken, ProxyRequest, RemoteSpawn, SessionId, SessionInfo,
+    SpawnColors, WinSize,
 };
 
 use crate::app::{App, Message};
@@ -299,6 +299,7 @@ impl App {
             ssh: SshSettings::new(&self.config.remote, &host),
             host,
             request,
+            owner: new_owner(),
         };
         let pane = self.start_pane(Origin::Remote(Box::new(origin)), Some(window));
         self.remote.pending.insert(pane, Pending { window, from });
@@ -371,7 +372,7 @@ impl App {
 
     /// A tab with a new session on `host`, in its own shell and home folder.
     pub fn open_remote_tab(&mut self, window: window::Id, host: HostAlias) {
-        let pane = self.remote_pane(window, host, None, None);
+        let pane = self.remote_pane(window, host, None, None, None);
         if let Some(state) = self.windows.get_mut(&window) {
             state.add_tab(pane);
         }
@@ -386,11 +387,16 @@ impl App {
         host: HostAlias,
         session: Option<SessionId>,
         cwd: Option<String>,
+        owner: Option<OwnerToken>,
     ) -> PaneId {
         let size = self
             .estimated_grid(window)
             .unwrap_or(WinSize::cells(80, 24));
         let origin = remote_origin(&self.config, &self.theme.palette, host, size, session, cwd);
+        let origin = RemoteOrigin {
+            owner: owner.or_else(new_owner),
+            ..origin
+        };
         self.start_pane(Origin::Remote(Box::new(origin)), Some(window))
     }
 
@@ -411,6 +417,7 @@ impl App {
             ssh: SshSettings::new(&self.config.remote, &start.host),
             host: start.host,
             request,
+            owner: new_owner(),
         };
         self.start_pane(Origin::Remote(Box::new(origin)), Some(window))
     }
@@ -491,7 +498,16 @@ fn remote_origin(
         ssh: SshSettings::new(&config.remote, &host),
         host,
         request,
+        owner: None,
     }
+}
+
+/// A new pane's token as its session's owner. Without one it attaches as panes did
+/// before owners.
+fn new_owner() -> Option<OwnerToken> {
+    OwnerToken::random()
+        .inspect_err(|err| eprintln!("perilune: attaching without an owner's token: {err}"))
+        .ok()
 }
 
 /// A new session on another machine, in `cwd` there, with this window's size and colors.

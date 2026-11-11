@@ -174,7 +174,15 @@ mod tests {
         stdout.read_to_string(&mut rest).unwrap();
         assert_eq!(rest, "", "nothing in the group lived to write");
         assert!(started.elapsed() < Duration::from_secs(5));
-        assert!(process.has_exited());
+        // The pipe closes as the processes end, a moment before the kernel reports them.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !process.has_exited() {
+            assert!(
+                Instant::now() < deadline,
+                "the wrapper was never seen to end"
+            );
+            std::thread::sleep(POLL);
+        }
         assert_eq!(process.exit_code(Duration::ZERO), None, "ended by a signal");
     }
 

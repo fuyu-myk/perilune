@@ -72,7 +72,7 @@ impl App {
                 };
                 // A split from a remote pane opens on its host, in its folder.
                 let pane = match self.focused_remote(window) {
-                    Some((host, cwd)) => self.remote_pane(window, host, None, cwd),
+                    Some((host, cwd)) => self.remote_pane(window, host, None, cwd, None),
                     None => {
                         let start_in = self.config.session.start_in;
                         let cwd = start_dir(start_in, || self.focused_cwd(window));

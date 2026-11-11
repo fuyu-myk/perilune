@@ -4,6 +4,8 @@
 
 use std::time::{Duration, SystemTime};
 
+use perilune_client::wake::since_boot;
+
 /// Typing held while a pane reconnects, at most.
 const MAX_HELD: usize = 64 * 1024;
 /// Typing held longer than this, sleep included, is no longer meant.
@@ -46,11 +48,42 @@ impl Dropped {
     }
 }
 
+/// When something was typed, by the wall clock and by one that counts sleep but never
+/// jumps, so neither a clock set back nor a long sleep makes old typing look fresh.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Moment {
+    pub wall: SystemTime,
+    pub since_boot: Duration,
+}
+
+impl Moment {
+    pub fn now() -> Self {
+        Self {
+            wall: SystemTime::now(),
+            since_boot: since_boot(),
+        }
+    }
+
+    /// Whether `self` is over a minute after `then` by either clock; a clock that went
+    /// back tells nothing, so it counts as too long.
+    fn long_after(self, then: Moment) -> bool {
+        let wall = self
+            .wall
+            .duration_since(then.wall)
+            .map_or(true, |age| age > MAX_AGE);
+        let slept = self
+            .since_boot
+            .checked_sub(then.since_boot)
+            .is_none_or(|age| age > MAX_AGE);
+        wall || slept
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct Held {
     bytes: Vec<u8>,
     /// When the first of it was typed, by the wall clock, which runs on through sleep.
-    since: Option<SystemTime>,
+    since: Option<Moment>,
     /// Why none of it is to be sent, once that is known.
     dropped: Option<Dropped>,
     /// Whether anything was typed at all.
@@ -58,7 +91,7 @@ pub struct Held {
 }
 
 impl Held {
-    pub fn hold(&mut self, input: &[u8], now: SystemTime) {
+    pub fn hold(&mut self, input: &[u8], now: Moment) {
         self.typed = true;
         if self.dropped.is_some() {
             return;
@@ -80,7 +113,7 @@ impl Held {
 
     /// What to send now the pane is back, or why nothing is. `mismatch` says why the
     /// session it came back to is not the one typed at, if it is not.
-    pub fn take(&mut self, now: SystemTime, mismatch: Option<Dropped>) -> Result<Vec<u8>, Dropped> {
+    pub fn take(&mut self, now: Moment, mismatch: Option<Dropped>) -> Result<Vec<u8>, Dropped> {
         let held = std::mem::take(self);
         if !held.typed {
             return Ok(Vec::new());
@@ -88,9 +121,7 @@ impl Held {
         if let Some(why) = held.dropped {
             return Err(why);
         }
-        let stale = held
-            .since
-            .is_some_and(|since| now.duration_since(since).is_ok_and(|age| age > MAX_AGE));
+        let stale = held.since.is_some_and(|since| now.long_after(since));
         if stale {
             return Err(Dropped::Stale);
         }
@@ -107,9 +138,16 @@ impl Held {
 mod tests {
     use super::*;
 
+    fn at(wall: u64, since_boot: u64) -> Moment {
+        Moment {
+            wall: SystemTime::UNIX_EPOCH + Duration::from_secs(wall),
+            since_boot: Duration::from_secs(since_boot),
+        }
+    }
+
     #[test]
     fn typing_is_held_whole_or_not_at_all() {
-        let now = SystemTime::now();
+        let now = Moment::now();
         let mut held = Held::default();
         held.hold(&vec![b'a'; MAX_HELD - 1], now);
         held.hold(b"b", now);
@@ -132,12 +170,18 @@ mod tests {
 
     #[test]
     fn held_typing_goes_only_while_fresh_and_to_what_it_was_typed_at() {
-        let typed = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
-        let soon = typed + Duration::from_secs(5);
+        let typed = at(1_000_000, 500);
+        let soon = at(1_000_005, 505);
         let mut held = Held::default();
         held.hold(b"make deploy\r", typed);
-        let overnight = typed + Duration::from_secs(8 * 3600);
+        let overnight = at(1_000_000 + 8 * 3600, 500 + 8 * 3600);
         assert_eq!(held.take(overnight, None), Err(Dropped::Stale));
+
+        // Neither a wall clock set back nor one that misses a sleep makes it fresh.
+        held.hold(b"make deploy\r", typed);
+        assert_eq!(held.take(at(999_000, 505), None), Err(Dropped::Stale));
+        held.hold(b"make deploy\r", typed);
+        assert_eq!(held.take(at(1_000_005, 4000), None), Err(Dropped::Stale));
 
         held.hold(b"make deploy\r", typed);
         let changed = Some(Dropped::Changed);
@@ -149,7 +193,7 @@ mod tests {
 
     #[test]
     fn typing_after_a_line_that_may_be_lost_is_not_sent() {
-        let now = SystemTime::now();
+        let now = Moment::now();
         let mut held = Held::default();
         held.drop_all(Dropped::Unheard);
         assert_eq!(held.dropped(), Some(Dropped::Unheard), "the card says so");
