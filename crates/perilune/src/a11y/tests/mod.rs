@@ -22,6 +22,7 @@ use crate::colors::RenderPalette;
 use crate::pane::{Origin, Pane, PaneId, StartOptions};
 use crate::workspace::{Tab, WindowState};
 
+mod events;
 mod overlays;
 mod speech;
 
@@ -176,7 +177,7 @@ fn the_window_is_titled_and_its_focused_pane_is_a_terminal_reading_its_screen() 
     assert_eq!(window.label().as_deref(), Some("build · Perilune"));
     assert_eq!(window.direct_transform(), Affine::scale(2.0));
     let terminal = tree.state().focus().expect("the focused pane");
-    assert_eq!(terminal.role(), Role::Terminal);
+    assert_eq!(terminal.role(), Role::MultilineTextInput);
     assert_eq!(terminal.label().as_deref(), Some("shell 2, pane 2 of 2"));
     assert_eq!(terminal.document_range().text(), "$ make\nok\n");
     let caret = terminal.text_selection_focus().expect("a caret");

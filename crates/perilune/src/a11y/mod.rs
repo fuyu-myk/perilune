@@ -40,8 +40,9 @@ const LIGHT_TICK: Duration = Duration::from_secs(1);
 /// Announcements are at least this far apart; a newer one waiting replaces an older.
 const ANNOUNCE_EVERY: Duration = Duration::from_secs(1);
 /// How long after focus moves an announcement waits: a screen reader says where focus
-/// went, a click's included, and that would cut the announcement short.
-const FOCUS_SETTLES: Duration = Duration::from_millis(600);
+/// went, a click's included, and that would cut the announcement short. Focus moving
+/// this soon after one went out cuts that one short, so it is said again.
+const FOCUS_SETTLES: Duration = Duration::from_millis(1500);
 
 #[derive(Debug, Clone)]
 pub enum AccessEvent {
@@ -111,6 +112,8 @@ struct Reading {
     scene: Option<Scene>,
     /// The announcement last sent, taken away with the next update.
     announcement: Option<(NodeId, Node)>,
+    /// The announcement last sent, and when, to say again should focus cut it short.
+    said: Option<(Instant, (NodeId, Node))>,
     /// The latest announcement waiting to go out.
     pending: Option<(NodeId, Node)>,
     /// The node focus was last sent on, and when it last moved.
@@ -138,6 +141,7 @@ impl Reading {
     /// tree was last sent, and the panes' text, still hold.
     fn resume(&mut self) {
         self.pending = None;
+        self.said = None;
         self.lines = speak::Lines::default();
         self.heard_notice = None;
         self.heard_cards.clear();
@@ -512,7 +516,8 @@ fn news(reading: &mut Reading, scene: &Scene) -> Option<String> {
 /// and text changes it would otherwise come before, which a screen reader would read over
 /// it. It waits a second after the one `announced_at`, and until focus has stayed put
 /// a moment, however focus moved: what a screen reader says of focus moving would cut it
-/// short too. Returns whether one went out.
+/// short too, so one focus moving soon after is said again unless a newer one waits.
+/// Returns whether one went out.
 fn deliver(
     reading: &mut Reading,
     scene: &Scene,
@@ -529,6 +534,13 @@ fn deliver(
         .is_some_and(|sent| sent != built.focus)
     {
         reading.focus_moved_at = Some(now);
+        let cut = reading
+            .said
+            .take()
+            .filter(|(at, _)| now.saturating_duration_since(*at) < FOCUS_SETTLES);
+        if reading.pending.is_none() {
+            reading.pending = cut.map(|(_, said)| said);
+        }
     }
     send(&mut reading.cache, built);
     let since = |at: Option<Instant>, wait: Duration| {
@@ -541,6 +553,7 @@ fn deliver(
         return false;
     };
     let built = tree::build(scene, &reading.texts, Some(&next));
+    reading.said = Some((now, next.clone()));
     reading.announcement = Some(next);
     send(&mut reading.cache, built);
     true

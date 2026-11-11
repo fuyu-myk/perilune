@@ -242,7 +242,8 @@ fn the_terminal_reads_its_runs_with_the_caret_collapsed() {
         y1: 50.0,
     };
     let node = terminal("zsh", bounds, &runs);
-    assert_eq!(node.role(), Role::Terminal);
+    assert_eq!(node.role(), Role::MultilineTextInput);
+    assert!(node.is_read_only());
     assert_eq!(node.label(), Some("zsh"));
     assert_eq!(node.children(), &[ids::run(PANE, 0, 0)]);
     let caret = runs.caret.expect("a caret");

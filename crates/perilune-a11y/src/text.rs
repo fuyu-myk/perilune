@@ -137,9 +137,13 @@ fn position_in(pane: u64, row: u16, count: usize, index: usize) -> Option<TextPo
 }
 
 /// A pane's terminal node, reading its runs, with the text selected as its selection, or
-/// else the caret as a collapsed one.
+/// else the caret as a collapsed one. On macOS a terminal's value is its whole text,
+/// which VoiceOver reads out every time the pane is focused; a read-only multiline text
+/// area is the same text area there but valueless, so focus says the pane's name and
+/// its text is read through its lines instead.
 pub fn terminal(label: &str, bounds: Rect, runs: &Runs) -> Node {
-    let mut node = Node::new(Role::Terminal);
+    let mut node = Node::new(Role::MultilineTextInput);
+    node.set_read_only();
     node.set_label(label);
     node.set_bounds(bounds);
     node.set_children(runs.ids().collect::<Vec<_>>());

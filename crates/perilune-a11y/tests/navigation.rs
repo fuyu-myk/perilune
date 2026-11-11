@@ -63,7 +63,13 @@ fn pieces<'a>(from: Position<'a>, step: impl Fn(&Position<'a>) -> Position<'a>) 
 fn focus_lands_on_the_terminal_which_reads_as_text() {
     let tree = tree("ab\r\ncd", 10, None);
     let terminal = tree.state().focus().expect("something has focus");
-    assert_eq!(terminal.role(), Role::Terminal);
+    assert_eq!(terminal.role(), Role::MultilineTextInput);
+    assert!(terminal.is_read_only());
+    assert_eq!(
+        terminal.value(),
+        None,
+        "focus reads its name, not all its text"
+    );
     assert_eq!(terminal.label().as_deref(), Some("zsh"));
     assert!(terminal.supports_text_ranges());
     assert_eq!(terminal.document_range().text(), "ab\ncd\n");

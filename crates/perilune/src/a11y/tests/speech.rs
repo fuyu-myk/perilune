@@ -114,7 +114,7 @@ fn a_command_ending_is_said_assertively_after_the_caret_moves_and_again_when_rep
     }
     assert_eq!(
         tree.state().focus().map(|node| node.role()),
-        Some(Role::Terminal)
+        Some(Role::MultilineTextInput)
     );
     let quiet = deliver(&mut live, &scene, true, &mut tree);
     assert_eq!(quiet, [Vec::new()], "nothing new, nothing said");
@@ -263,14 +263,14 @@ fn an_ending_is_said_alike_whether_focus_moved_by_click_or_key() {
             Live::Assertive,
         )];
         let mut said = Vec::new();
-        for tick in [2000, 2100, 2300, 2700] {
+        for tick in [2000, 2100, 2300, 3400, 3500] {
             for update in deliver_at(&mut reading, &in_two, at(tick), None, &mut tree) {
                 if !update.is_empty() {
                     said.push((tick, update));
                 }
             }
         }
-        let when = if clicked { 2700 } else { 2000 };
+        let when = if clicked { 3500 } else { 2000 };
         assert_eq!(said, [(when, words.to_vec())], "clicked: {clicked}");
     }
 }

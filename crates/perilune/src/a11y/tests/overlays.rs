@@ -156,7 +156,7 @@ fn the_files_sidebar_is_a_tree_whose_selected_row_has_the_keyboard_when_it_does(
     let unfocused = consumer(&scene, &HashMap::new());
     assert_eq!(
         unfocused.state().focus().map(|focus| focus.role()),
-        Some(Role::Terminal),
+        Some(Role::MultilineTextInput),
         "the pane keeps the keyboard"
     );
 }
