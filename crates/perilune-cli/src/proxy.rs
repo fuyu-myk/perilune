@@ -18,9 +18,9 @@ use perilune_client::{
 };
 use perilune_config::Paths;
 use perilune_proto::{
-    ClientMessage, MarkKey, PROTOCOL_VERSION, PROXY_EXIT_NO_OWNERS, PROXY_MAGIC, PROXY_VERSION,
-    ProxyHello, ProxyReply, ProxyRequest, RemoteSpawn, SessionId, SessionName, decode_client,
-    read_frame, read_payload, write_frame,
+    ClientMessage, FrameError, MarkKey, PROTOCOL_VERSION, PROXY_EXIT_NO_OWNERS, PROXY_MAGIC,
+    PROXY_VERSION, ProxyHello, ProxyReply, ProxyRequest, RemoteSpawn, SessionId, SessionName,
+    decode_client, read_frame, read_payload, write_frame,
 };
 
 /// Longest directory or command the app may ask a new session for.
@@ -87,19 +87,46 @@ const END_TRIES: u32 = 4;
 const END_BACKOFF: std::time::Duration = std::time::Duration::from_millis(500);
 
 fn end_session(paths: &Paths, id: SessionId) {
-    let mut failed = None;
-    for attempt in 0..END_TRIES {
-        if attempt > 0 {
-            std::thread::sleep(END_BACKOFF * attempt);
-        }
-        match Connection::open(paths, id).and_then(Connection::kill) {
+    end_unless(paths, id, |_| Ok(false));
+}
+
+/// Ends session `id` unless `in_use` finds it in use, asked on the same connection just
+/// before, so a client that attaches between tries keeps it. Only a host too busy to
+/// answer in time is tried again; anything else would fail the same way.
+fn end_unless(
+    paths: &Paths,
+    id: SessionId,
+    in_use: impl Fn(&mut Connection) -> perilune_client::Result<bool>,
+) {
+    for attempt in 1..=END_TRIES {
+        let tried = Connection::open(paths, id).and_then(|mut connection| {
+            if in_use(&mut connection)? {
+                return Ok(());
+            }
+            connection.kill()
+        });
+        match tried {
             Ok(()) | Err(ClientError::NotRunning(_)) => return,
-            Err(err) => failed = Some(err),
+            Err(err) if timed_out(&err) && attempt < END_TRIES => {
+                std::thread::sleep(END_BACKOFF * attempt);
+            }
+            Err(err) => {
+                eprintln!("peri proxy: could not end session {id}: {err}");
+                return;
+            }
         }
     }
-    if let Some(err) = failed {
-        eprintln!("peri proxy: could not end session {id}: {err}");
-    }
+}
+
+/// The host did not answer within the time a query waits.
+fn timed_out(err: &ClientError) -> bool {
+    let (ClientError::Io(err) | ClientError::Frame(FrameError::Io(err))) = err else {
+        return false;
+    };
+    matches!(
+        err.kind(),
+        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+    )
 }
 
 /// A session the proxy started, which ends unless the app attaches it, whichever way the
@@ -118,17 +145,17 @@ impl Unseen {
         if self.attached.load(Ordering::Acquire) || self.ended.swap(true, Ordering::AcqRel) {
             return;
         }
-        let in_use = Connection::open(&self.paths, self.id)
-            .map(|mut connection| {
-                connection.info().attached
-                    || connection
-                        .viewers()
-                        .is_ok_and(|viewers| viewers.count() > 0)
-            })
-            .unwrap_or(false);
-        if !in_use {
-            end_session(&self.paths, self.id);
-        }
+        end_unless(&self.paths, self.id, |connection| {
+            if self.attached.load(Ordering::Acquire) || connection.info().attached {
+                return Ok(true);
+            }
+            match connection.viewers() {
+                Ok(viewers) => Ok(viewers.count() > 0),
+                Err(err) if timed_out(&err) => Err(err),
+                // Hosts older than viewers have none.
+                Err(_) => Ok(false),
+            }
+        });
     }
 }
 
@@ -401,6 +428,25 @@ fn is_gone(err: &io::Error) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_a_host_too_busy_to_answer_is_tried_again() {
+        let io = |kind| io::Error::from(kind);
+        assert!(super::timed_out(&ClientError::Io(io(
+            io::ErrorKind::WouldBlock
+        ))));
+        assert!(super::timed_out(&ClientError::Frame(
+            perilune_proto::FrameError::Io(io(io::ErrorKind::TimedOut))
+        )));
+        let id: SessionId = "abcdefgh".parse().expect("a session id");
+        for err in [
+            ClientError::NotRunning(id),
+            ClientError::Closed,
+            ClientError::Io(io(io::ErrorKind::PermissionDenied)),
+        ] {
+            assert!(!super::timed_out(&err), "{err}");
+        }
+    }
+
     use super::*;
     use perilune_proto::{AttachRequest, SpawnColors, WinSize, encode};
 
