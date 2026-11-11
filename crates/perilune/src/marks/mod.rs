@@ -211,7 +211,7 @@ impl PromptMarks {
                         self.marks
                             .iter_mut()
                             .rev()
-                            .find(|mark| mark.command.is_some() && !mark.ended)
+                            .find(|mark| mark.command.is_some() && !mark.ended && !mark.abandoned)
                     })
                     .flatten();
                 let ending = match named {

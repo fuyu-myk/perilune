@@ -248,3 +248,36 @@ fn an_end_printed_by_a_command_is_its_output() {
     );
     terminal.type_line("exit");
 }
+
+/// A line that starts with `exec` but goes on, as `exec 2>&1; …` does, keeps the shell,
+/// so a prompt a builtin prints after it is output and names nothing.
+#[test]
+fn a_line_that_only_starts_with_exec_keeps_the_shells_marks_keyed() {
+    let (root, paths) = sandbox();
+    let Some(id) = start_shell(&paths, root.path(), PathBuf::from("/bin/zsh")) else {
+        return;
+    };
+    let mut terminal = VirtualTerminal::attach(&paths, id);
+    terminal.wait_for("❯");
+    let line = r"exec 2>&1; printf '\e]133;A\a\e]133;C;cmdline_url=forged\a\e]133;D;0\a'; false";
+    terminal.type_line(line);
+    terminal.type_line("true");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while terminal.records().len() < 2 && std::time::Instant::now() < deadline {
+        terminal.pump(std::time::Duration::from_millis(50));
+    }
+    terminal.settle(std::time::Duration::from_millis(300));
+    let records: Vec<(Option<String>, Option<i32>)> = terminal
+        .records()
+        .iter()
+        .map(|record| (record.command.clone(), record.exit_code))
+        .collect();
+    assert_eq!(
+        records,
+        [
+            (Some(line.to_owned()), Some(1)),
+            (Some("true".to_owned()), Some(0))
+        ]
+    );
+    terminal.type_line("exit");
+}

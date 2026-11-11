@@ -60,10 +60,15 @@ pub enum Marker {
 
 /// Whether a command line replaces the shell with another program, as `exec` given a
 /// program does: the one command after which a prompt without the plugin's key can be a
-/// new shell's. `exec` with only redirections, as `exec >log`, keeps the shell. Only
-/// `exec` as the line's first word counts, so after anything else the shell's marks
-/// without the key stay output.
+/// new shell's. `exec` with only redirections, as `exec >log`, keeps the shell. Only a
+/// line that is a single `exec` and nothing more counts: one holding a separator,
+/// pipe, background `&`, subshell or substitution anywhere, quoted or not, never does,
+/// nor does `exec` after anything else, so the shell's marks without the key stay output.
 pub fn replaces_the_shell(command: &str) -> bool {
+    const MORE: [&str; 8] = [";", "&", "|", "(", ")", "\n", "`", "$("];
+    if MORE.iter().any(|more| command.contains(more)) {
+        return false;
+    }
     let mut words = command.split_whitespace();
     match words.next() {
         Some("exec") => {}
@@ -82,11 +87,14 @@ pub fn replaces_the_shell(command: &str) -> bool {
     false
 }
 
-/// What a redirection word such as `>log`, `2>&1` or `3<` names, when it is one.
+/// What a redirection word such as `>log`, `3<` or `{fd}>log` names, when it is one.
 fn redirection(word: &str) -> Option<&str> {
-    let operator = word.trim_start_matches(|c: char| c.is_ascii_digit() || c == '&');
+    let operator = match word.strip_prefix('{') {
+        Some(named) => named.split_once('}')?.1,
+        None => word.trim_start_matches(|c: char| c.is_ascii_digit()),
+    };
     let target = operator.strip_prefix(['<', '>'])?;
-    Some(target.trim_start_matches(['<', '>', '&', '|']))
+    Some(target.trim_start_matches(['<', '>']))
 }
 
 /// Session ids are eight characters of a-z and 2-7.
@@ -359,8 +367,8 @@ mod tests {
             "builtin exec sh",
             "command exec bash",
             "exec -a login -l bash",
-            "exec 2>&1 fish",
             "exec > log fish",
+            "exec 2>log fish",
             "exec -- fish",
         ] {
             assert!(replaces_the_shell(line), "{line}");
@@ -374,9 +382,20 @@ mod tests {
             "exec",
             "exec >log",
             "exec > log",
-            "exec 3<notes 2>&1",
-            "exec >>log 2>&-",
+            "exec 3<notes 2>log",
+            "exec >>log",
             "exec -a name",
+            "exec 2>&1 fish",
+            r"exec 2>&1; printf '\e]133;A\a\e]133;C;cmdline_url=forged\a\e]133;D;0\a'; false",
+            "exec >log && make",
+            "exec 3>&1 | cat",
+            "exec 2>&1\ncat x",
+            "exec {fd}>log",
+            "exec {fd}> log",
+            "exec > >(tee log)",
+            "exec fish &",
+            "exec `which fish`",
+            "exec $(which fish)",
         ] {
             assert!(!replaces_the_shell(line), "{line}");
         }

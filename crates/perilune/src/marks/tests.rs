@@ -721,3 +721,20 @@ fn a_keyed_end_alone_puts_unkeyed_marks_in_their_place() {
         marks.last_command()
     );
 }
+
+/// A keyed end after `exec` gave way to a new shell ends nothing the exec started: that
+/// command stopped counting when the new shell prompted.
+#[test]
+fn a_keyed_end_after_exec_ends_nothing_the_exec_left() {
+    let (mut shown, mut marks) = (screen(40, 12, 100), keyed());
+    let exec =
+        format!("{PROMPT}exec fish\r\n\x1b]133;C;cmdline_url=exec%20fish;perilune_key={KEY}\x07");
+    feed(&mut shown, &mut marks, &exec);
+    feed(&mut shown, &mut marks, "\x1b]133;A\x07$ ");
+    feed(
+        &mut shown,
+        &mut marks,
+        &format!("\x1b]133;D;0;perilune_key={KEY}\x07"),
+    );
+    assert_eq!(marks.last_ended(), None, "exec fish never said it ended");
+}
