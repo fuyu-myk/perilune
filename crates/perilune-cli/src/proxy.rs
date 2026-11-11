@@ -80,10 +80,25 @@ fn mark_key(paths: &Paths, id: SessionId) -> Option<MarkKey> {
     }
 }
 
+/// How often, and how far apart, ending a session is tried before giving up: a host
+/// busy enough to miss the three seconds a query waits must not keep a session nobody
+/// saw running.
+const END_TRIES: u32 = 4;
+const END_BACKOFF: std::time::Duration = std::time::Duration::from_millis(500);
+
 fn end_session(paths: &Paths, id: SessionId) {
-    match Connection::open(paths, id).and_then(Connection::kill) {
-        Ok(()) | Err(ClientError::NotRunning(_)) => {}
-        Err(err) => eprintln!("peri proxy: could not end session {id}: {err}"),
+    let mut failed = None;
+    for attempt in 0..END_TRIES {
+        if attempt > 0 {
+            std::thread::sleep(END_BACKOFF * attempt);
+        }
+        match Connection::open(paths, id).and_then(Connection::kill) {
+            Ok(()) | Err(ClientError::NotRunning(_)) => return,
+            Err(err) => failed = Some(err),
+        }
+    }
+    if let Some(err) = failed {
+        eprintln!("peri proxy: could not end session {id}: {err}");
     }
 }
 
