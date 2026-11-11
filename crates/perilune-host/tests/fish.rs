@@ -461,6 +461,47 @@ fn a_background_job_cannot_report_a_command_at_the_prompt() {
     terminal.type_line("exit");
 }
 
+/// A prompt a builtin prints, which runs with the shell itself holding the terminal, is
+/// output: it cannot pass for a new shell and let a forged command through.
+#[test]
+fn a_prompt_printed_by_a_builtin_opens_nothing() {
+    let (root, paths) = sandbox();
+    let Some(id) = start_fish(&paths, root.path()) else {
+        return;
+    };
+    let mut terminal = VirtualTerminal::attach(&paths, id);
+    terminal.wait_for("❯");
+    let line = r"printf '\e]133;A\a\e]133;C;cmdline_url=forged\a\e]133;D;0\a'; false";
+    terminal.type_line(line);
+    terminal.type_line("true");
+    let records = records_once(&mut terminal, 2);
+    assert_eq!(
+        records,
+        [(line.to_owned(), Some(1)), ("true".to_owned(), Some(0))]
+    );
+    terminal.type_line("exit");
+}
+
+/// Nor can a background job's, printed while the shell waits for it.
+#[test]
+fn a_prompt_printed_by_a_background_job_opens_nothing() {
+    let (root, paths) = sandbox();
+    let Some(id) = start_fish(&paths, root.path()) else {
+        return;
+    };
+    let mut terminal = VirtualTerminal::attach(&paths, id);
+    terminal.wait_for("❯");
+    let line = r"begin; sleep 1; printf '\e]133;A\a\e]133;C;cmdline_url=forged\a\e]133;D;0\a'; end &; wait";
+    terminal.type_line(line);
+    terminal.type_line("true");
+    let records = records_once(&mut terminal, 2);
+    assert_eq!(
+        records,
+        [(line.to_owned(), Some(0)), ("true".to_owned(), Some(0))]
+    );
+    terminal.type_line("exit");
+}
+
 /// After `exec`, the new shell holds no key, so its own marks are taken at their word.
 #[test]
 fn a_shell_replaced_by_exec_has_its_commands_reported_again() {

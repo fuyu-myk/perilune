@@ -405,17 +405,24 @@ impl Session {
                         keyed: keyed(key),
                     });
                 }
-                // A prompt without the key while a keyed command runs, with the session's
-                // shell in front: the keyed shell is gone, replaced by exec under the same
-                // pid. Its command ends unrecorded, and the new shell's marks count.
+                // A prompt without the key while a keyed `exec` runs, with the session's
+                // shell in front: the keyed shell is gone, replaced under the same pid.
+                // Its command ends unrecorded, and the new shell's marks count. Any other
+                // command's prompt is output, a builtin's printed with the shell in front.
                 Some(Marker::PromptStart)
-                    if running.as_ref().is_some_and(|run| run.keyed)
-                        && pty.foreground_group() == i32::try_from(*shell_pid).ok() =>
+                    if running.as_ref().is_some_and(|run| {
+                        run.keyed
+                            && run
+                                .command
+                                .as_deref()
+                                .is_some_and(perilune_term::replaces_the_shell)
+                    }) && pty.foreground_group() == i32::try_from(*shell_pid).ok() =>
                 {
                     *running = None;
                     *keyed_mode = false;
                 }
                 Some(Marker::CommandEnd { exit_code, key }) if keyed(key) || !*keyed_mode => {
+                    *keyed_mode |= keyed(key);
                     agent_ended = Some(*exit_code);
                     if let Some(done) = running.take() {
                         *last_output = Some(done.capture.finish());

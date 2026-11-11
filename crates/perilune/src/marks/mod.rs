@@ -202,6 +202,7 @@ impl PromptMarks {
             }
             Some(Marker::CommandEnd { exit_code, key }) => {
                 let keyed = self.vouches_for(key.as_deref());
+                self.keyed_mode |= keyed;
                 // A command the plugin named ends only at the plugin's own end, even after
                 // prompts its output drew; an end printed in its output is output, and so
                 // is one without the key once the plugin keys its ends.
@@ -229,16 +230,21 @@ impl PromptMarks {
         }
     }
 
-    /// A prompt while a command the plugin named runs is a new shell's: `exec` replaced the
-    /// plugin's, or a shell started inside prompts. That command stops counting as running
-    /// and the new shell's marks count, though its commands are never named. Its keyed
-    /// end, should the plugin's shell come back, still ends it.
+    /// A prompt while an `exec` the plugin named runs is a new shell's, which replaced the
+    /// plugin's. That command stops counting as running and the new shell's marks count,
+    /// though its commands are never named. Any other command's prompt is its output, or
+    /// a shell started inside it, whose marks are output until it exits.
     fn leave_keyed_mode_for_a_new_shell(&mut self) {
         if let Some(running) = self
             .marks
             .iter_mut()
             .rev()
             .find(|mark| mark.command.is_some() && !mark.ended && !mark.abandoned)
+            .filter(|mark| {
+                mark.command
+                    .as_deref()
+                    .is_some_and(perilune_term::replaces_the_shell)
+            })
         {
             running.abandoned = true;
             self.keyed_mode = false;

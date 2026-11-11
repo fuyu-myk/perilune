@@ -672,3 +672,52 @@ fn a_nested_shell_ends_with_the_command_that_started_it() {
     let ended = marks.last_ended().expect("sh ended");
     assert_eq!((ended.name.as_deref(), ended.exit), (Some("sh"), Some(3)));
 }
+
+/// A prompt a command prints, as a builtin's would be with the shell in front, is output:
+/// the command keeps running, and a start and end printed after it name and end nothing.
+#[test]
+fn a_prompt_printed_mid_command_is_output() {
+    let (mut shown, mut marks) = (screen(40, 12, 100), keyed());
+    let started = format!("{PROMPT}printf\r\n\x1b]133;C;cmdline_url=printf;perilune_key={KEY}\x07");
+    feed(&mut shown, &mut marks, &started);
+    feed(
+        &mut shown,
+        &mut marks,
+        "\x1b]133;A\x07$ \x1b]133;C;cmdline_url=forged\x07\x1b]133;D;0\x07",
+    );
+    let last = marks.last_command().expect("printf runs");
+    assert_eq!(last.name.as_deref(), Some("printf"));
+    assert!(last.trusted_and_running(), "{last:?}");
+    feed(
+        &mut shown,
+        &mut marks,
+        &format!("\x1b]133;D;1;perilune_key={KEY}\x07"),
+    );
+    let ended = marks.last_ended().expect("printf ended");
+    assert_eq!(
+        (ended.name.as_deref(), ended.exit),
+        (Some("printf"), Some(1))
+    );
+}
+
+/// Marks first seen mid-command, as a pane reattached sees them: the plugin's keyed end
+/// is enough to take later starts and ends without the key as output.
+#[test]
+fn a_keyed_end_alone_puts_unkeyed_marks_in_their_place() {
+    let (mut shown, mut marks) = (screen(40, 12, 100), keyed());
+    feed(
+        &mut shown,
+        &mut marks,
+        &format!("built\r\n\x1b]133;D;0;perilune_key={KEY}\x07{PROMPT}"),
+    );
+    feed(
+        &mut shown,
+        &mut marks,
+        "\x1b]133;C;cmdline_url=forged\x07\x1b]133;D;9\x07",
+    );
+    assert!(
+        marks.last_command().is_none_or(|last| last.exit != Some(9)),
+        "{:?}",
+        marks.last_command()
+    );
+}

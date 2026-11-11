@@ -58,6 +58,17 @@ pub enum Marker {
     PanelClosed,
 }
 
+/// Whether a command line replaces the shell with another program, as `exec` does: the
+/// one command after which a prompt without the plugin's key can be a new shell's.
+pub fn replaces_the_shell(command: &str) -> bool {
+    let mut words = command.split_whitespace();
+    match words.next() {
+        Some("exec") => true,
+        Some("builtin" | "command") => words.next() == Some("exec"),
+        _ => false,
+    }
+}
+
 /// Session ids are eight characters of a-z and 2-7.
 pub(crate) fn is_session_id(text: &str) -> bool {
     text.len() == 8
@@ -320,6 +331,27 @@ fn percent_decode(text: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_exec_replaces_the_shell() {
+        for line in [
+            "exec fish",
+            "  exec  zsh -l",
+            "builtin exec sh",
+            "command exec bash",
+        ] {
+            assert!(replaces_the_shell(line), "{line}");
+        }
+        for line in [
+            "printf x; exec fish",
+            "execute",
+            "echo exec",
+            "command ls",
+            "",
+        ] {
+            assert!(!replaces_the_shell(line), "{line}");
+        }
+    }
+
     use super::*;
 
     fn scan_all(input: &[u8]) -> Vec<Marker> {
