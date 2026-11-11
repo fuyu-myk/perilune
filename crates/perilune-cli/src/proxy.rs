@@ -87,24 +87,21 @@ const END_TRIES: u32 = 4;
 const END_BACKOFF: std::time::Duration = std::time::Duration::from_millis(500);
 
 fn end_session(paths: &Paths, id: SessionId) {
-    end_unless(paths, id, |_| Ok(false));
+    end_unless(paths, id, |connection| Ok(Some(connection)));
 }
 
-/// Ends session `id` unless `in_use` finds it in use, asked on the same connection just
-/// before, so a client that attaches between tries keeps it. Only a host too busy to
-/// answer in time is tried again; anything else would fail the same way.
+/// Ends session `id` through the connection `unused` hands back, asked on each try just
+/// before, so a client that attaches between tries keeps the session. Only a host too
+/// busy to answer in time is tried again; anything else would fail the same way.
 fn end_unless(
     paths: &Paths,
     id: SessionId,
-    in_use: impl Fn(&mut Connection) -> perilune_client::Result<bool>,
+    unused: impl Fn(Connection) -> perilune_client::Result<Option<Connection>>,
 ) {
     for attempt in 1..=END_TRIES {
-        let tried = Connection::open(paths, id).and_then(|mut connection| {
-            if in_use(&mut connection)? {
-                return Ok(());
-            }
-            connection.kill()
-        });
+        let tried = Connection::open(paths, id)
+            .and_then(&unused)
+            .and_then(|connection| connection.map_or(Ok(()), Connection::kill));
         match tried {
             Ok(()) | Err(ClientError::NotRunning(_)) => return,
             Err(err) if timed_out(&err) && attempt < END_TRIES => {
@@ -145,15 +142,17 @@ impl Unseen {
         if self.attached.load(Ordering::Acquire) || self.ended.swap(true, Ordering::AcqRel) {
             return;
         }
-        end_unless(&self.paths, self.id, |connection| {
+        end_unless(&self.paths, self.id, |mut connection| {
             if self.attached.load(Ordering::Acquire) || connection.info().attached {
-                return Ok(true);
+                return Ok(None);
             }
             match connection.viewers() {
-                Ok(viewers) => Ok(viewers.count() > 0),
+                Ok(viewers) if viewers.count() > 0 => Ok(None),
+                Ok(_) => Ok(Some(connection)),
                 Err(err) if timed_out(&err) => Err(err),
-                // Hosts older than viewers have none.
-                Err(_) => Ok(false),
+                // A host older than viewers has none, and ends the connection on the
+                // question, so the session is ended through another.
+                Err(_) => Connection::open(&self.paths, self.id).map(Some),
             }
         });
     }
