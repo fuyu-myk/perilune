@@ -13,7 +13,7 @@ use crate::{MarkKey, SessionId, SessionName, WinSize};
 pub const PROXY_MAGIC: [u8; 8] = *b"\0PERIPXY";
 
 /// The shape of the messages in this module. Both ends must agree exactly.
-pub const PROXY_VERSION: u16 = 4;
+pub const PROXY_VERSION: u16 = 5;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProxyHello {

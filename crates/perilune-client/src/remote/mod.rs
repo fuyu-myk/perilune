@@ -80,10 +80,7 @@ impl Connection {
             }
         };
         let mut link = Link::Ssh(Box::new(link));
-        let info = welcome(&mut link).map_err(|err| match &link {
-            Link::Ssh(ssh) => ssh.explain(err),
-            Link::Unix(_) => err,
-        })?;
+        let info = welcome(&mut link).map_err(|err| link.explain(err))?;
         // The host behind the proxy must be the session the proxy named.
         if info.id != ready {
             return Err(ClientError::UnexpectedReply);

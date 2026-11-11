@@ -19,7 +19,7 @@ use std::time::Duration;
 
 use perilune_config::{PathError, Paths};
 use perilune_proto::{
-    AttachRequest, ClientMessage, FrameError, HostMessage, MarkKey, PROTOCOL_VERSION,
+    AttachRequest, ClientMessage, FrameError, HostMessage, MarkKey, OwnerToken, PROTOCOL_VERSION,
     REFRESHABLE_ENV, SessionId, SessionInfo, SessionName, WinSize, encode, read_frame, write_frame,
 };
 
@@ -48,6 +48,10 @@ pub enum ClientError {
     UnexpectedReply,
     #[error("the session host closed the connection")]
     Closed,
+    #[error("another window or terminal took up the session since")]
+    Taken,
+    #[error("the session host predates attaching as an owner")]
+    PredatesOwners,
     #[error("could not start a session: {0}")]
     Spawn(String),
     #[error("the session host declined: {0}")]
@@ -72,6 +76,24 @@ pub struct Connection {
 enum Link {
     Unix(UnixStream),
     Ssh(Box<remote::SshLink>),
+}
+
+impl Link {
+    /// Says why a remote link ended, as only ssh can tell.
+    fn explain(&self, err: ClientError) -> ClientError {
+        match self {
+            Link::Unix(_) => err,
+            Link::Ssh(ssh) => ssh.explain(err),
+        }
+    }
+
+    /// Whether the host itself ended the connection, rather than the link failing.
+    fn ended_cleanly(&self) -> bool {
+        match self {
+            Link::Unix(_) => true,
+            Link::Ssh(ssh) => ssh.ended_cleanly(),
+        }
+    }
 }
 
 impl Read for Link {
@@ -199,6 +221,35 @@ impl Connection {
     /// Takes over the session, returning the halves used to drive it.
     pub fn attach(mut self, request: AttachRequest) -> Result<(SessionSender, SessionReceiver)> {
         write_frame(&mut self.link, &ClientMessage::Attach(request))?;
+        self.split()
+    }
+
+    /// Attaches as `owner`; unless `take`, only while no other client attached the session
+    /// since `owner` last did, which is `Taken` otherwise. A host from before owners ends
+    /// the connection rather than answer, which is `PredatesOwners`.
+    pub fn attach_as(
+        mut self,
+        request: AttachRequest,
+        owner: OwnerToken,
+        take: bool,
+    ) -> Result<(SessionSender, SessionReceiver)> {
+        let asked = ClientMessage::AttachAs {
+            request,
+            owner,
+            take,
+        };
+        match self.request(&asked) {
+            Ok(HostMessage::Owned) => self.split(),
+            Ok(HostMessage::Taken) => Err(ClientError::Taken),
+            Ok(_) => Err(ClientError::UnexpectedReply),
+            Err(ClientError::Closed) if self.link.ended_cleanly() => {
+                Err(ClientError::PredatesOwners)
+            }
+            Err(err) => Err(self.link.explain(err)),
+        }
+    }
+
+    fn split(self) -> Result<(SessionSender, SessionReceiver)> {
         let (sink, source) = match self.link {
             Link::Unix(stream) => {
                 stream.set_read_timeout(None)?;
@@ -357,5 +408,60 @@ fn ignore_not_connected(err: io::Error) -> io::Result<()> {
         Ok(())
     } else {
         Err(err)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A connection to a host that answers an attach as `answer` does.
+    fn attach_against(
+        answer: impl FnOnce(&mut UnixStream) + Send + 'static,
+    ) -> Result<(SessionSender, SessionReceiver)> {
+        let (ours, mut theirs) = UnixStream::pair().unwrap();
+        std::thread::spawn(move || {
+            let asked: Option<ClientMessage> = read_frame(&mut theirs).unwrap();
+            assert!(matches!(
+                asked,
+                Some(ClientMessage::AttachAs { take: false, .. })
+            ));
+            answer(&mut theirs);
+        });
+        let info = SessionInfo {
+            id: SessionId::random(),
+            name: None,
+            host_pid: 1,
+            shell_pid: 2,
+            cwd: None,
+            title: None,
+            created_unix: 0,
+            attached: false,
+            foreground: None,
+        };
+        let connection = Connection {
+            link: Link::Unix(ours),
+            info,
+        };
+        let request = AttachRequest {
+            size: WinSize::cells(80, 24),
+            env: Vec::new(),
+            replay_scrollback: false,
+        };
+        connection.attach_as(request, OwnerToken::random().unwrap(), false)
+    }
+
+    #[test]
+    fn an_owner_hears_whether_it_may_come_back() {
+        let owned = attach_against(|host| write_frame(host, &HostMessage::Owned).unwrap());
+        assert!(owned.is_ok());
+        let taken = attach_against(|host| write_frame(host, &HostMessage::Taken).unwrap());
+        assert!(matches!(taken, Err(ClientError::Taken)));
+    }
+
+    #[test]
+    fn a_host_from_before_owners_is_told_by_how_it_hangs_up() {
+        let old = attach_against(|_| {});
+        assert!(matches!(old, Err(ClientError::PredatesOwners)));
     }
 }

@@ -4,11 +4,11 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use perilune_client::{
-    Connection, SessionEntry, SessionReceiver, SessionSender, SpawnOptions, list_sessions,
-    live_sessions, prune_stale, spawn_host,
+    ClientError, Connection, SessionEntry, SessionReceiver, SessionSender, SpawnOptions,
+    list_sessions, live_sessions, prune_stale, spawn_host,
 };
 use perilune_config::Paths;
-use perilune_proto::{AgentStatus, AttachRequest, HostMessage, SessionId, WinSize};
+use perilune_proto::{AgentStatus, AttachRequest, HostMessage, OwnerToken, SessionId, WinSize};
 
 const WAIT: Duration = Duration::from_secs(10);
 
@@ -75,6 +75,33 @@ impl Sandbox {
             .attach(request)
             .unwrap();
         (sender, pump(receiver))
+    }
+
+    fn attach_as(
+        &self,
+        id: SessionId,
+        owner: OwnerToken,
+        take: bool,
+    ) -> perilune_client::Result<(SessionSender, mpsc::Receiver<HostMessage>)> {
+        let request = AttachRequest {
+            size: WinSize::cells(80, 24),
+            env: Vec::new(),
+            replay_scrollback: false,
+        };
+        let (sender, receiver) =
+            Connection::open(&self.paths, id)?.attach_as(request, owner, take)?;
+        Ok((sender, pump(receiver)))
+    }
+}
+
+fn wait_for_elsewhere(messages: &mpsc::Receiver<HostMessage>) {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        match messages.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok(HostMessage::AttachedElsewhere) => return,
+            Ok(_) => {}
+            Err(_) => panic!("the client was never told"),
+        }
     }
 }
 
@@ -165,6 +192,36 @@ fn a_new_attach_takes_over_from_the_previous_client() {
         }
     }
     second.input(b"exit\n").unwrap();
+}
+
+#[test]
+fn a_client_coming_back_takes_over_only_from_its_own_lost_link() {
+    let sandbox = Sandbox::new();
+    let id = sandbox.spawn(&["/bin/sh"]);
+    let owner = OwnerToken::random().unwrap();
+    let (lost, lost_messages) = sandbox.attach_as(id, owner, true).unwrap();
+    drop((lost, lost_messages));
+
+    let (_back, back_messages) = sandbox
+        .attach_as(id, owner, false)
+        .expect("its own lost link is taken over");
+    // Then the session is taken up elsewhere, as `peri attach` does.
+    let (desktop, _desktop_messages) = sandbox.attach(id);
+    wait_for_elsewhere(&back_messages);
+
+    assert!(matches!(
+        sandbox.attach_as(id, owner, false),
+        Err(ClientError::Taken)
+    ));
+    let stranger = OwnerToken::random().unwrap();
+    assert!(matches!(
+        sandbox.attach_as(id, stranger, false),
+        Err(ClientError::Taken)
+    ));
+    sandbox
+        .attach_as(id, owner, true)
+        .expect("taking it over on purpose");
+    desktop.input(b"exit\n").ok();
 }
 
 #[test]

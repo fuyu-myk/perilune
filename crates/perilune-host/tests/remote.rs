@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 use perilune_client::{ClientError, Connection, RemoteError, SshSettings, live_sessions};
 use perilune_config::{Config, Paths};
 use perilune_proto::{
-    AttachRequest, ClientMessage, HostAlias, HostMessage, PROTOCOL_VERSION, PROXY_MAGIC,
-    ProxyHello, ProxyRequest, RemoteSpawn, SessionId, WinSize, encode,
+    AttachRequest, ClientMessage, HostAlias, HostMessage, OwnerToken, PROTOCOL_VERSION,
+    PROXY_MAGIC, ProxyHello, ProxyRequest, RemoteSpawn, SessionId, WinSize, encode,
 };
 use support::{CELL_HEIGHT, CELL_WIDTH, COLUMNS, ROWS, VirtualTerminal, peri_built};
 
@@ -128,6 +128,24 @@ impl Remote {
         )
     }
 
+    /// Attaches session `id` over ssh as `owner`, taking it from whoever has it if `take`.
+    fn attach_as(
+        &self,
+        id: SessionId,
+        owner: OwnerToken,
+        take: bool,
+    ) -> perilune_client::Result<VirtualTerminal> {
+        let request = ProxyRequest::Attach { id, or_spawn: None };
+        let (connection, hello) = self.connect("devbox", request)?;
+        let request = AttachRequest {
+            size: size(),
+            env: hello.env,
+            replay_scrollback: false,
+        };
+        let (sender, receiver) = connection.attach_as(request, owner, take)?;
+        Ok(VirtualTerminal::over(&self.paths(), id, sender, receiver))
+    }
+
     /// Each command line the fake ssh was run with, one per run.
     fn command_lines(&self) -> Vec<String> {
         std::fs::read_to_string(self.root.path().join("argv"))
@@ -239,6 +257,47 @@ fn killing_ssh_leaves_the_session_to_attach_again() {
     assert_eq!(again, id);
     second.wait_for("still-here");
     drop(first);
+}
+
+#[test]
+fn coming_back_over_ssh_never_takes_the_session_from_whoever_took_it_up() {
+    let Some(remote) = Remote::new() else {
+        return;
+    };
+    let (mut first, id) = remote.attach("devbox", ProxyRequest::Spawn(spawn()));
+    wait_for_prompt(&mut first);
+    first.lose();
+    let owner = OwnerToken::random().unwrap();
+    let mut pane = remote
+        .attach_as(id, owner, true)
+        .expect("the pane attaches");
+    pane.type_line("printf '%s-%s\\n' typed here");
+    pane.wait_for("typed-here");
+    pane.lose();
+
+    let mut back = remote
+        .attach_as(id, owner, false)
+        .expect("its own lost link is taken over");
+    back.wait_for("typed-here");
+    back.lose();
+    // `peri attach` on the host takes the session up meanwhile.
+    let (desktop, _) = Connection::open(&remote.paths(), id)
+        .unwrap()
+        .attach(AttachRequest {
+            size: size(),
+            env: Vec::new(),
+            replay_scrollback: false,
+        })
+        .unwrap();
+    assert!(matches!(
+        remote.attach_as(id, owner, false),
+        Err(ClientError::Taken)
+    ));
+    let mut reattached = remote
+        .attach_as(id, owner, true)
+        .expect("Reattach takes it back");
+    reattached.wait_for("typed-here");
+    drop(desktop);
 }
 
 #[test]

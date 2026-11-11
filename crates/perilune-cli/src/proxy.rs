@@ -247,7 +247,10 @@ fn forward_until_attach(
         let Some(payload) = read_payload(input)? else {
             return Ok(false);
         };
-        let attaching = matches!(decode(&payload), Ok(ClientMessage::Attach(_)));
+        let attaching = matches!(
+            decode(&payload),
+            Ok(ClientMessage::Attach(_) | ClientMessage::AttachAs { .. })
+        );
         if attaching && let Some(attached) = attached {
             attached.store(true, Ordering::Release);
         }

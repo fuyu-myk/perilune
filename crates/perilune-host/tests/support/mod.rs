@@ -267,6 +267,11 @@ impl VirtualTerminal {
         self.detached = true;
     }
 
+    /// Goes as a link that drops does, without detaching, leaving the session running.
+    pub fn lose(mut self) {
+        self.detached = true;
+    }
+
     pub fn send(&mut self, bytes: &[u8]) {
         self.sender.input(bytes).unwrap();
     }

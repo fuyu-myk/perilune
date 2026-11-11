@@ -8,6 +8,7 @@ mod agent;
 mod frame;
 mod id;
 mod mark_key;
+mod owner;
 mod proxy;
 
 pub use agent::{AgentRun, AgentState, AgentStatus};
@@ -16,6 +17,7 @@ pub use frame::{FrameError, MAX_FRAME_LEN, decode, encode, read_frame, read_payl
 pub use frame::{read_frame_async, write_frame_async};
 pub use id::{HostAlias, InvalidHost, InvalidName, InvalidSessionId, SessionId, SessionName};
 pub use mark_key::{InvalidMarkKey, MarkKey};
+pub use owner::OwnerToken;
 pub use proxy::{
     PROXY_MAGIC, PROXY_VERSION, ProxyHello, ProxyReply, ProxyRequest, ProxyVersions, RemoteSpawn,
     SpawnColors,
@@ -110,6 +112,15 @@ pub enum ClientMessage {
     /// `MarkKey`; hosts older than this end the connection, so ask on a connection of
     /// its own.
     QueryMarkKey,
+    /// Attaches as `owner`. Unless `take`, only while no other client attached since
+    /// `owner` last did, so a client coming back after its link dropped never takes the
+    /// session from one that took it up meanwhile. Answered with `Owned`, then as `Attach`
+    /// is, or with `Taken`; hosts older than this end the connection.
+    AttachAs {
+        request: AttachRequest,
+        owner: OwnerToken,
+        take: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -139,6 +150,10 @@ pub enum HostMessage {
     Typed,
     /// The session's mark key, if it has one.
     MarkKey(Option<MarkKey>),
+    /// An `AttachAs` went ahead.
+    Owned,
+    /// An `AttachAs` was turned down, as another client attached since.
+    Taken,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -228,6 +243,30 @@ mod tests {
         assert_eq!(query, ClientMessage::QueryMarkKey);
         let answer: HostMessage = read_frame(&mut reader).unwrap().unwrap();
         assert_eq!(answer, HostMessage::MarkKey(Some(key)));
+    }
+
+    #[test]
+    fn attaching_as_an_owner_leaves_older_messages_as_they_were() {
+        // Older peers read these by their place in the enum, so new ones come last.
+        assert_eq!(encode(&ClientMessage::QueryMarkKey).unwrap()[4], 11);
+        assert_eq!(encode(&HostMessage::MarkKey(None)).unwrap()[4], 13);
+        let attach = ClientMessage::AttachAs {
+            request: AttachRequest {
+                size: WinSize::cells(80, 24),
+                env: Vec::new(),
+                replay_scrollback: true,
+            },
+            owner: OwnerToken::random().unwrap(),
+            take: false,
+        };
+        let wire = encode(&attach).unwrap();
+        assert_eq!(wire[4], 12);
+        assert_eq!(decode::<ClientMessage>(&wire[4..]).unwrap(), attach);
+        for (answer, place) in [(HostMessage::Owned, 14), (HostMessage::Taken, 15)] {
+            let wire = encode(&answer).unwrap();
+            assert_eq!(wire[4], place);
+            assert_eq!(decode::<HostMessage>(&wire[4..]).unwrap(), answer);
+        }
     }
 
     #[test]

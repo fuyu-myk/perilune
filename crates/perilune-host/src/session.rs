@@ -7,7 +7,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 use perilune_proto::{
-    AttachRequest, ClientMessage, CommandRecord, ExitStatus, HostMessage, MarkKey,
+    AttachRequest, ClientMessage, CommandRecord, ExitStatus, HostMessage, MarkKey, OwnerToken,
     PROTOCOL_VERSION, REFRESHABLE_ENV, SessionId, SessionInfo, SessionName, WinSize,
 };
 use perilune_pty::{Pty, PtySize};
@@ -207,6 +207,8 @@ struct Session {
     size: WinSize,
     clients: HashMap<ConnId, ClientHandle>,
     attached: Option<ConnId>,
+    /// Who attached last, when they said; a client that did not leaves none.
+    owner: Option<OwnerToken>,
     cwd: Option<String>,
     title: Option<String>,
     running: Option<RunningCommand>,
@@ -262,6 +264,7 @@ impl Session {
             size: config.size,
             clients: HashMap::new(),
             attached: None,
+            owner: None,
             cwd: Some(config.cwd.display().to_string()),
             title: None,
             running: None,
@@ -446,7 +449,23 @@ impl Session {
         let is_attached = self.attached == Some(conn);
         match message {
             ClientMessage::Hello { .. } => {}
-            ClientMessage::Attach(request) => self.attach(conn, request).await,
+            ClientMessage::Attach(request) => {
+                self.owner = None;
+                self.attach(conn, request).await;
+            }
+            ClientMessage::AttachAs {
+                request,
+                owner,
+                take,
+            } => {
+                if take || self.owner == Some(owner) {
+                    self.owner = Some(owner);
+                    self.reply(conn, HostMessage::Owned);
+                    self.attach(conn, request).await;
+                } else {
+                    self.reply(conn, HostMessage::Taken);
+                }
+            }
             ClientMessage::Input(bytes) if is_attached => {
                 self.write_pty(bytes);
                 self.agents_after_input();

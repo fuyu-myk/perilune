@@ -280,6 +280,12 @@ impl SshLink {
         self.state.explain(err)
     }
 
+    /// Whether ssh left with the far side's success, as when the host there ended the
+    /// connection and the proxy with it, rather than the link failing.
+    pub(crate) fn ended_cleanly(&self) -> bool {
+        self.state.process().exit_code(GRACE) == Some(0)
+    }
+
     /// Closes ssh's input, so the proxy ends, and stops ssh if it lingers.
     pub(crate) fn close(&mut self) {
         self.writer = None;
