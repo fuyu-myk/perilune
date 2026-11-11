@@ -235,6 +235,8 @@ pub(super) struct Window {
     pub(super) carets: Carets,
     pub(super) reading: Reading,
     pub(super) tree: Option<Tree>,
+    /// What shows over the window and beside its panes, as the app would gather it.
+    pub(super) extras: super::super::extras::Extras,
 }
 
 impl Window {
@@ -248,6 +250,7 @@ impl Window {
             carets: Carets::default(),
             reading: Reading::default(),
             tree: None,
+            extras: super::super::extras::Extras::default(),
         }
     }
 
@@ -257,7 +260,8 @@ impl Window {
 
     /// One look at `now`, returning what each update told macOS.
     pub(super) fn look(&mut self, panes: &[&Pane], now: Instant) -> Vec<Vec<Told>> {
-        let scene = scene::gather(&self.state, &frame(false), &Named(&self.names));
+        let mut scene = scene::gather(&self.state, &frame(false), &Named(&self.names));
+        scene.extras = self.extras.clone();
         for shown in panes {
             let placed = scene
                 .panes()
@@ -276,7 +280,7 @@ impl Window {
         }
         self.reading.typed = scene.focused.and_then(|pane| self.carets.typed_at(pane));
         let mut updates = Vec::new();
-        super::super::deliver(&mut self.reading, &scene, now, None, |cache, built| {
+        super::super::deliver::deliver(&mut self.reading, &scene, now, None, |cache, built| {
             updates.push(cache.update(ids::WINDOW, built.focus, built.nodes));
         });
         let mut told = Vec::new();

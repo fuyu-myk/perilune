@@ -43,7 +43,7 @@ fn deliver_at(
     tree: &mut Tree,
 ) -> Vec<Vec<Change>> {
     let mut updates = Vec::new();
-    super::super::deliver(reading, scene, now, announced_at, |cache, built| {
+    super::super::deliver::deliver(reading, scene, now, announced_at, |cache, built| {
         updates.push(cache.update(ids::WINDOW, built.focus, built.nodes));
     });
     updates
@@ -216,7 +216,7 @@ fn an_ending_beside_moves_nothing_in_the_focused_pane() {
         .map(|node| node.id())
         .collect();
     let mut touched = Touched::default();
-    super::super::deliver(&mut reading, &scene, now, None, |cache, built| {
+    super::super::deliver::deliver(&mut reading, &scene, now, None, |cache, built| {
         let update = cache.update(ids::WINDOW, built.focus, built.nodes);
         tree.update_and_process_changes(update, &mut touched);
     });

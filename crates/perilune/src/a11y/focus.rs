@@ -10,8 +10,10 @@ use std::time::{Duration, Instant};
 use perilune_a11y::accesskit::{Action, Node, NodeId, Role};
 use perilune_a11y::ids::{self, Target};
 
-/// How long an ending holds focus before handing it back.
+/// How long an ending holds focus before handing it back, and how long before a key can
+/// take it back sooner.
 pub const HOLD: Duration = Duration::from_secs(2);
+pub const HOLD_AT_LEAST: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Style {

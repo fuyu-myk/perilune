@@ -140,7 +140,7 @@ fn a_group_takes_focus_and_a_key_moves_it_into_the_text() {
 fn an_ending_due_as_focus_settles_holds_focus_for_a_moment() {
     let status = ids::announcement(1);
     let second = ids::terminal(2);
-    for (key, back) in [(None, 4000), (Some(2500), 2500)] {
+    for (key, back) in [(None, 4000), (Some(2100), 3000), (Some(3500), 3500)] {
         let (mut window, one, two) = split(Style::Hold);
         let heard = run(&mut window, &[&one, &two], |window, tick, now| {
             match tick {
@@ -177,4 +177,128 @@ fn an_ending_due_as_focus_settles_holds_focus_for_a_moment() {
                 .is_none()
         );
     }
+}
+
+/// A key typed at the pane just after a click, before the tree next looks, still moves
+/// focus into its text; so does a screen reader stepping into the text itself.
+#[test]
+fn a_quick_key_or_a_step_into_the_text_moves_focus_past_the_group() {
+    for step in [false, true] {
+        let (mut window, one, two) = split(Style::Group);
+        let heard = run(&mut window, &[&one, &two], |window, tick, now| match tick {
+            // The key comes after the click but before the tree looks.
+            1000 => {
+                window.focus(2);
+                if !step {
+                    window.carets.typed(2, now);
+                }
+            }
+            2000 if step => window.reading.entered = Some(now),
+            _ => {}
+        });
+        let moves: Vec<(u64, Told)> = heard
+            .into_iter()
+            .flat_map(|(tick, told)| told.into_iter().map(move |told| (tick, told)))
+            .filter(|(_, told)| matches!(told, Told::Focus(_)))
+            .collect();
+        let expected = if step {
+            vec![
+                (1000, Told::Focus(ids::pane(2))),
+                (2000, Told::Focus(ids::terminal(2))),
+            ]
+        } else {
+            vec![(1000, Told::Focus(ids::terminal(2)))]
+        };
+        assert_eq!(moves, expected, "step: {step}");
+    }
+}
+
+/// Focus moving during a hold ends it, and the ending, cut short, is held once more,
+/// worded for where focus went.
+#[test]
+fn a_hold_ends_when_focus_moves_and_its_ending_is_held_once_more() {
+    let (mut window, one, two) = split(Style::Hold);
+    let mut label = None;
+    let heard = run(&mut window, &[&one, &two], |window, tick, now| match tick {
+        1000 => window.focus(2),
+        2000 => end(window, &one, now),
+        2500 => window.focus(1),
+        2600 => {
+            label = window.tree.as_ref().and_then(|tree| {
+                tree.state()
+                    .node_by_tree_local_id(
+                        ids::announcement(1),
+                        perilune_a11y::accesskit::TreeId::ROOT,
+                    )
+                    .and_then(|status| status.label())
+            });
+        }
+        _ => {}
+    });
+    let status = ids::announcement(1);
+    let after: Vec<&(u64, Vec<Told>)> = heard.iter().filter(|(tick, _)| *tick >= 2500).collect();
+    assert_eq!(
+        after,
+        [
+            &(
+                2500,
+                vec![
+                    Told::Focus(ids::terminal(1)),
+                    Told::Title(ids::TAB_PANEL),
+                    Told::Destroyed(status)
+                ]
+            ),
+            &(2500, vec![Told::Focus(status)]),
+            &(
+                4500,
+                vec![Told::Focus(ids::terminal(1)), Told::Destroyed(status)]
+            ),
+        ]
+    );
+    assert_eq!(label.as_deref(), Some(ALONE));
+}
+
+/// With a field over the window holding the keyboard, an ending waits for focus to settle
+/// rather than take focus from the field.
+#[test]
+fn an_ending_never_takes_focus_from_a_field() {
+    let (mut window, one, two) = split(Style::Hold);
+    let heard = run(&mut window, &[&one, &two], |window, tick, now| match tick {
+        1000 => window.extras.palette = Some(super::overlays::palette()),
+        2000 => end(window, &one, now),
+        _ => {}
+    });
+    assert!(
+        heard
+            .iter()
+            .all(|(_, told)| !told.contains(&Told::Focus(ids::announcement(1)))),
+        "{heard:?}"
+    );
+    assert_eq!(said(&heard), [(2500, ALONE.to_owned())]);
+}
+
+/// An ending due during a hold waits for it, then is held in turn.
+#[test]
+fn an_ending_due_during_a_hold_is_held_after_it() {
+    let (mut window, one, two) = split(Style::Hold);
+    let heard = run(&mut window, &[&one, &two], |window, tick, now| match tick {
+        1000 => window.focus(2),
+        2000 => end(window, &one, now),
+        2500 => window.reading.announce_endings(2, vec![(1, false_ended())]),
+        _ => {}
+    });
+    let held: Vec<(u64, Told)> = heard
+        .into_iter()
+        .flat_map(|(tick, told)| told.into_iter().map(move |told| (tick, told)))
+        .filter(|(_, told)| matches!(told, Told::Focus(_)))
+        .collect();
+    assert_eq!(
+        held,
+        [
+            (1000, Told::Focus(ids::terminal(2))),
+            (2000, Told::Focus(ids::announcement(1))),
+            (4000, Told::Focus(ids::terminal(2))),
+            (4000, Told::Focus(ids::announcement(2))),
+        ]
+    );
 }

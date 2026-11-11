@@ -15,7 +15,7 @@ fn spot() -> Rectangle {
     Rectangle::new(Point::new(10.0, 40.0), Size::new(100.0, 20.0))
 }
 
-fn palette() -> Palette {
+pub(super) fn palette() -> Palette {
     Palette {
         label: "Type a command".to_owned(),
         query: "spl".to_owned(),

@@ -6,6 +6,7 @@
 //! an app last asked or acted.
 
 mod actions;
+mod deliver;
 mod extras;
 mod focus;
 mod overlays;
@@ -140,14 +141,18 @@ struct Reading {
     /// says and an announcement waits for.
     focus_sent: Option<NodeId>,
     focus_moved_at: Option<Instant>,
-    /// Where focus last landed of its own accord, and when that moved: a move the user
-    /// made, not one to a pane's text area or an ending's status.
+    /// Where focus last landed of its own accord, a move the user made rather than one
+    /// to a pane's text area or an ending's status, and the last look before it did.
     landed: Option<NodeId>,
-    landed_at: Option<Instant>,
+    landed_after: Option<Instant>,
+    /// When the tree was last looked at.
+    looked_at: Option<Instant>,
     /// How focus lands on a pane.
     style: focus::Style,
-    /// When a key was last typed at the focused pane.
+    /// When a key was last typed at the focused pane, and when a screen reader last
+    /// stepped into a pane's text.
     typed: Option<Instant>,
+    entered: Option<Instant>,
     /// An ending holding focus.
     held: Option<focus::Held>,
     /// New lines said as they come, where there are no marks.
@@ -285,6 +290,17 @@ pub fn on_event(app: &mut App, event: AccessEvent) -> Task<Message> {
         }
         AccessEvent::Action(window, request) => {
             app.a11y.asked_at = Some(Instant::now());
+            // Focus asked for on a pane's text itself, not its group, steps into the text.
+            let text = match ids::target(request.target_node) {
+                Some(ids::Target::Terminal(pane)) => request.target_node == ids::terminal(pane),
+                _ => false,
+            };
+            if request.action == perilune_a11y::accesskit::Action::Focus
+                && text
+                && let Some(reading) = app.a11y.reading.get_mut(&window)
+            {
+                reading.entered = Some(Instant::now());
+            }
             app.a11y.dirty = true;
             actions::perform(app, window, &request)
         }
@@ -543,7 +559,7 @@ fn push(app: &mut App, window: window::Id) {
             .focused
             .and_then(|pane| app.a11y.carets.typed_at(pane));
         let announced_at = app.a11y.announced_at;
-        let announced = deliver(&mut reading, scene, now, announced_at, |cache, built| {
+        let announced = deliver::deliver(&mut reading, scene, now, announced_at, |cache, built| {
             platform::update(key, move || {
                 cache.update(ids::WINDOW, built.focus, built.nodes)
             });
@@ -593,122 +609,6 @@ fn news(reading: &mut Reading, scene: &Scene) -> Option<String> {
             .collect::<Vec<_>>()
             .join("\n")
     })
-}
-
-/// Sends `scene`'s tree through `send`, taking away the announcement sent last time. A
-/// waiting announcement follows in an update of its own, so it is raised after the caret
-/// and text changes it would otherwise come before, which a screen reader would read over
-/// it. It waits a second after the one `announced_at`, and until focus has stayed put
-/// a moment, however focus moved: what a screen reader says of focus moving would cut it
-/// short too, so endings focus moved soon after are said once more unless something
-/// newer waits. Endings are worded for where focus is as they go out. In the hold style
-/// an ending does not wait for focus: it takes focus as a status, and hands it back after
-/// a moment or a key. Returns whether one went out.
-fn deliver(
-    reading: &mut Reading,
-    scene: &Scene,
-    now: Instant,
-    announced_at: Option<Instant>,
-    mut send: impl FnMut(&mut TreeCache, tree::Built),
-) -> bool {
-    reading.announcement = None;
-    let grouped = reading.style == focus::Style::Group;
-    let mut built = tree::build_as(scene, &reading.texts, None, grouped);
-    let natural = built.focus;
-    // The first focus sent is where a screen reader starts, not a move.
-    if reading
-        .landed
-        .replace(natural)
-        .is_some_and(|landed| landed != natural)
-    {
-        reading.landed_at = Some(now);
-        reading.held = None;
-        let cut = reading
-            .said
-            .take()
-            .filter(|(at, _)| now.saturating_duration_since(*at) < FOCUS_SETTLES);
-        if reading.pending.is_none() {
-            reading.pending = cut.map(|(_, said)| said);
-        }
-    }
-    let typed_after = |at: Instant| reading.typed.is_some_and(|typed| typed > at);
-    if reading.held.as_ref().is_some_and(|held| {
-        now.saturating_duration_since(held.since) >= focus::HOLD || typed_after(held.since)
-    }) {
-        reading.held = None;
-    }
-    let typed = reading
-        .typed
-        .is_some_and(|typed| reading.landed_at.is_none_or(|at| typed > at));
-    let placed = focus::place(reading.style, natural, typed);
-    if let Some(held) = &reading.held {
-        built = tree::build_as(scene, &reading.texts, Some(&held.status), grouped);
-        built.focus = held.status.0;
-        send_tree(reading, built, now, &mut send);
-        return false;
-    }
-    built.focus = placed;
-    send_tree(reading, built, now, &mut send);
-    let since = |at: Option<Instant>, wait: Duration| {
-        at.is_none_or(|at| now.saturating_duration_since(at) >= wait)
-    };
-    if !since(announced_at, ANNOUNCE_EVERY) {
-        return false;
-    }
-    let settled = since(reading.focus_moved_at, FOCUS_SETTLES);
-    let hold = reading.style == focus::Style::Hold
-        && reading
-            .pending
-            .as_ref()
-            .is_some_and(speak::Pending::is_ending);
-    if !settled && !hold {
-        return false;
-    }
-    let Some(next) = reading.pending.take() else {
-        return false;
-    };
-    let Some((words, live)) = next.words(scene) else {
-        return false;
-    };
-    reading.said = (next.is_ending() && !next.again).then(|| {
-        let again = speak::Pending {
-            again: true,
-            ..next.clone()
-        };
-        (now, again)
-    });
-    let id = ids::announcement(next.sequence);
-    if !settled {
-        let status = focus::status(id, &words);
-        let mut built = tree::build_as(scene, &reading.texts, Some(&status), grouped);
-        built.focus = id;
-        reading.held = Some(focus::Held { since: now, status });
-        send_tree(reading, built, now, &mut send);
-        return true;
-    }
-    let node = (id, perilune_a11y::speech::announcement(&words, live));
-    let mut built = tree::build_as(scene, &reading.texts, Some(&node), grouped);
-    built.focus = placed;
-    reading.announcement = Some(node);
-    send_tree(reading, built, now, &mut send);
-    true
-}
-
-/// Sends a tree, noting when the focus a screen reader is told of moves.
-fn send_tree(
-    reading: &mut Reading,
-    built: tree::Built,
-    now: Instant,
-    send: &mut impl FnMut(&mut TreeCache, tree::Built),
-) {
-    if reading
-        .focus_sent
-        .replace(built.focus)
-        .is_some_and(|sent| sent != built.focus)
-    {
-        reading.focus_moved_at = Some(now);
-    }
-    send(&mut reading.cache, built);
 }
 
 /// Reads again the text of each pane in view where it may have changed, forgetting panes
