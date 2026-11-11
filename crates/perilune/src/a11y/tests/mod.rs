@@ -23,6 +23,7 @@ use crate::pane::{Origin, Pane, PaneId, StartOptions};
 use crate::workspace::{Tab, WindowState};
 
 mod events;
+mod focus;
 mod overlays;
 mod speech;
 

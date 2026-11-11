@@ -18,7 +18,7 @@ use crate::workspace::{Tab, WindowState};
 
 /// One notification, on the node it names.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-enum Told {
+pub(super) enum Told {
     Focus(NodeId),
     Value(NodeId),
     SelectedText(NodeId),
@@ -229,16 +229,16 @@ impl Source for Named<'_> {
 
 /// A window a screen reader reads, looked at as `push` looks: each pane's text read
 /// again, then the tree delivered, with what macOS was told of each update kept.
-struct Window {
+pub(super) struct Window {
     state: WindowState,
-    names: HashMap<PaneId, String>,
-    carets: Carets,
-    reading: Reading,
-    tree: Option<Tree>,
+    pub(super) names: HashMap<PaneId, String>,
+    pub(super) carets: Carets,
+    pub(super) reading: Reading,
+    pub(super) tree: Option<Tree>,
 }
 
 impl Window {
-    fn new(state: WindowState, names: &[(PaneId, &str)]) -> Self {
+    pub(super) fn new(state: WindowState, names: &[(PaneId, &str)]) -> Self {
         Self {
             state,
             names: names
@@ -251,12 +251,12 @@ impl Window {
         }
     }
 
-    fn focus(&mut self, pane: PaneId) {
+    pub(super) fn focus(&mut self, pane: PaneId) {
         self.state.tabs[0].focus = self.state.tabs[0].handle_of(pane).expect("in the tab");
     }
 
     /// One look at `now`, returning what each update told macOS.
-    fn look(&mut self, panes: &[&Pane], now: Instant) -> Vec<Vec<Told>> {
+    pub(super) fn look(&mut self, panes: &[&Pane], now: Instant) -> Vec<Vec<Told>> {
         let scene = scene::gather(&self.state, &frame(false), &Named(&self.names));
         for shown in panes {
             let placed = scene
@@ -274,6 +274,7 @@ impl Window {
                 self.carets.changed(shown.id);
             }
         }
+        self.reading.typed = scene.focused.and_then(|pane| self.carets.typed_at(pane));
         let mut updates = Vec::new();
         super::super::deliver(&mut self.reading, &scene, now, None, |cache, built| {
             updates.push(cache.update(ids::WINDOW, built.focus, built.nodes));
@@ -293,12 +294,12 @@ impl Window {
     }
 }
 
-const ENDED: &str = "pane 1: false failed, exit 1";
+pub(super) const ENDED: &str = "pane 1: false failed, exit 1";
 /// The same, said in pane 1 itself.
-const ALONE: &str = "false failed, exit 1";
+pub(super) const ALONE: &str = "false failed, exit 1";
 
 /// `false`, ended as the shell's plugin said.
-fn false_ended() -> LastCommand {
+pub(super) fn false_ended() -> LastCommand {
     LastCommand {
         block: 4,
         name: Some("false".into()),

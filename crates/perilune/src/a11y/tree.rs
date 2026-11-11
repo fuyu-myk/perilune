@@ -23,10 +23,22 @@ pub struct Built {
 /// The window's whole tree. `texts` holds each pane's text, and the announcement comes
 /// last, after everything it speaks of. A node only ever has one parent, which a screen
 /// reader's tree insists on, so anything met twice is left out the second time.
+#[cfg(test)]
 pub fn build(
     scene: &Scene,
     texts: &HashMap<PaneId, PaneText>,
     announcement: Option<&(NodeId, Node)>,
+) -> Built {
+    build_as(scene, texts, announcement, false)
+}
+
+/// As `build`, with each pane's terminal held in a group named after the pane when
+/// `grouped`. Focus is where it lands of its own accord, on the terminal.
+pub fn build_as(
+    scene: &Scene,
+    texts: &HashMap<PaneId, PaneText>,
+    announcement: Option<&(NodeId, Node)>,
+    grouped: bool,
 ) -> Built {
     let mut nodes = Vec::new();
     let mut children = Vec::new();
@@ -51,7 +63,7 @@ pub fn build(
         .iter()
         .filter(|placed| met.insert(ids::terminal(placed.pane)))
         .flat_map(|placed| {
-            let terminal = terminal(placed, texts, &mut nodes);
+            let terminal = terminal(placed, texts, grouped, &mut nodes);
             [Some(terminal), card_of(placed.pane)]
         })
         .flatten()
@@ -66,7 +78,7 @@ pub fn build(
         .as_ref()
         .filter(|floating| met.insert(ids::terminal(floating.pane)))
     {
-        children.push(terminal(floating, texts, &mut nodes));
+        children.push(terminal(floating, texts, grouped, &mut nodes));
         children.extend(card_of(floating.pane));
     }
     children.extend(added.children);
@@ -89,10 +101,12 @@ pub fn build(
     Built { nodes, focus }
 }
 
-/// A pane's terminal with its runs, returning its id.
+/// A pane's terminal with its runs, held in a group when `grouped`, returning the id of
+/// the outermost.
 fn terminal(
     placed: &Placed,
     texts: &HashMap<PaneId, PaneText>,
+    grouped: bool,
     nodes: &mut Vec<(NodeId, Node)>,
 ) -> NodeId {
     static NONE: Runs = Runs {
@@ -111,12 +125,24 @@ fn terminal(
         (false, _) => placed.description.clone(),
     };
     if !description.is_empty() {
-        node.set_description(description);
+        node.set_description(description.as_str());
     }
     node.add_action(Action::Focus);
     nodes.push((id, node));
     nodes.extend(runs.nodes.iter().cloned());
-    id
+    if !grouped {
+        return id;
+    }
+    let mut group = Node::new(Role::Group);
+    group.set_label(placed.label.as_str());
+    if !description.is_empty() {
+        group.set_description(description);
+    }
+    group.set_bounds(rect(placed.bounds));
+    group.set_children([id]);
+    group.add_action(Action::Focus);
+    nodes.push((ids::pane(placed.pane), group));
+    ids::pane(placed.pane)
 }
 
 fn tab_list(bar: &Bar, met: &mut HashSet<NodeId>, nodes: &mut Vec<(NodeId, Node)>) {

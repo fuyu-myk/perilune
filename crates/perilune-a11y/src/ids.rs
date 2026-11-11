@@ -35,6 +35,7 @@ enum Kind {
     NoticeButton = 22,
     Card = 23,
     CardButton = 24,
+    Pane = 25,
 }
 
 /// What a node a screen reader acts on stands for.
@@ -65,6 +66,11 @@ pub const WINDOW: NodeId = id(Kind::Window, 0);
 
 pub fn terminal(pane: u64) -> NodeId {
     id(Kind::Terminal, pane)
+}
+
+/// A group named after a pane, holding its terminal, where focus can land instead.
+pub fn pane(pane: u64) -> NodeId {
+    id(Kind::Pane, pane)
 }
 
 /// Chunk `chunk` of drawn row `row` in a pane: rows longer than a run holds take several.
@@ -140,7 +146,7 @@ pub fn target(node: NodeId) -> Option<Target> {
     let entity = node.0 & ENTITY;
     let kind = node.0 >> KIND_SHIFT;
     let target = match kind {
-        k if k == Kind::Terminal as u64 => Target::Terminal(entity),
+        k if k == Kind::Terminal as u64 || k == Kind::Pane as u64 => Target::Terminal(entity),
         k if k == Kind::Tab as u64 => Target::Tab(entity),
         k if k == Kind::CloseTab as u64 => Target::CloseTab(entity),
         k if k == Kind::Chip as u64 => Target::Chip(entity),
@@ -185,6 +191,7 @@ mod tests {
         let ids = [
             WINDOW,
             terminal(1),
+            pane(1),
             run(1, 0, 0),
             run(1, 0, 1),
             run(1, 1, 0),
@@ -205,6 +212,11 @@ mod tests {
     #[test]
     fn nodes_acted_on_say_what_they_stand_for() {
         assert_eq!(target(terminal(7)), Some(Target::Terminal(7)));
+        assert_eq!(
+            target(pane(7)),
+            Some(Target::Terminal(7)),
+            "a pane's group too"
+        );
         assert_eq!(target(tab(3)), Some(Target::Tab(3)));
         assert_eq!(target(close_tab(3)), Some(Target::CloseTab(3)));
         assert_eq!(target(chip(2)), Some(Target::Chip(2)));

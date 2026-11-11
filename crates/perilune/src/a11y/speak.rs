@@ -7,8 +7,7 @@ use std::collections::HashMap;
 use std::time::Instant;
 
 use crate::marks::LastCommand;
-use perilune_a11y::accesskit::{Live, Node, NodeId};
-use perilune_a11y::ids;
+use perilune_a11y::accesskit::Live;
 use perilune_a11y::lines::{self, Screenful, Seen};
 use perilune_a11y::speech;
 use perilune_a11y::throttle::Talk;
@@ -67,9 +66,9 @@ impl Pending {
         matches!(self.saying, Saying::Endings(_))
     }
 
-    /// The announcement to send in `scene`, unless nothing in it is heard there now.
-    pub fn node(&self, scene: &Scene) -> Option<(NodeId, Node)> {
-        let (said, live) = match &self.saying {
+    /// The words to say in `scene`, and how, unless nothing in them is heard there now.
+    pub fn words(&self, scene: &Scene) -> Option<(String, Live)> {
+        match &self.saying {
             Saying::Endings(ended) => {
                 let said: Vec<String> = ended
                     .iter()
@@ -77,17 +76,10 @@ impl Pending {
                         heard(scene, *pane).map(|heard| words(heard, command))
                     })
                     .collect();
-                if said.is_empty() {
-                    return None;
-                }
-                (said.join("\n"), Live::Assertive)
+                (!said.is_empty()).then(|| (said.join("\n"), Live::Assertive))
             }
-            Saying::Words(words) => (words.clone(), Live::Polite),
-        };
-        Some((
-            ids::announcement(self.sequence),
-            speech::announcement(&said, live),
-        ))
+            Saying::Words(words) => Some((words.clone(), Live::Polite)),
+        }
     }
 }
 
