@@ -35,7 +35,8 @@ impl PaneText {
     /// `follow` says so, or the first time, so it stays put while output streams past.
     /// With `lines`, the screen is kept as text too, where new lines would be said: the
     /// main screen of a shell without marks, nothing scrolled back, not in copy mode.
-    pub fn refresh(&mut self, pane: &Pane, grid: Grid, follow: bool, lines: bool) {
+    /// Returns whether the screen changed since the last read.
+    pub fn refresh(&mut self, pane: &Pane, grid: Grid, follow: bool, lines: bool) -> bool {
         // The screen before the marks, as the reader locks them.
         let screen = pane.screen();
         let term = screen.term();
@@ -52,8 +53,12 @@ impl PaneText {
             caret,
             lines,
         };
+        let changed = self
+            .key
+            .as_ref()
+            .is_none_or(|last| last.generation != key.generation);
         if self.key.as_ref() == Some(&key) {
-            return;
+            return changed;
         }
         let said = lines
             && shown.blocks.is_empty()
@@ -73,6 +78,7 @@ impl PaneText {
             .collect();
         self.runs = text::runs(term, &rows, pane.id, grid, caret);
         self.key = Some(key);
+        changed
     }
 }
 

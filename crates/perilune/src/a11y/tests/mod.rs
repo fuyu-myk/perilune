@@ -3,26 +3,26 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, RwLock};
-use std::time::{Duration, Instant};
 
 use accesskit_consumer::{NodeRef, Tree, TreeChangeHandler};
 use iced::widget::pane_grid::Axis;
 use iced::{Rectangle, Size};
-use perilune_a11y::accesskit::{Action, ActionRequest, Affine, Live, NodeId, Role, TreeId};
+use perilune_a11y::accesskit::{Action, ActionRequest, Affine, NodeId, Role, TreeId};
 use perilune_a11y::diff::TreeCache;
 use perilune_a11y::ids;
 use perilune_config::{Paths, Theme};
-use perilune_proto::{CommandRecord, SessionId, WinSize};
+use perilune_proto::{SessionId, WinSize};
 use perilune_term::alacritty_terminal::term::Config as TermConfig;
 
 use super::actions::{self, Act};
 use super::pane::PaneText;
 use super::scene::{self, Frame, PaneFacts, Scene, Source};
-use super::speak::{self, Heard, Lines};
 use super::tree;
 use crate::colors::RenderPalette;
 use crate::pane::{Origin, Pane, PaneId, StartOptions};
 use crate::workspace::{Tab, WindowState};
+
+mod speech;
 
 const BAND: Rectangle = Rectangle {
     x: 0.0,
@@ -149,23 +149,6 @@ struct Ignore;
 
 impl TreeChangeHandler for Ignore {
     fn node_added(&mut self, _node: &NodeRef) {}
-    fn node_updated(&mut self, _old: &NodeRef, _new: &NodeRef) {}
-    fn focus_moved(&mut self, _old: Option<&NodeRef>, _new: Option<&NodeRef>) {}
-    fn node_removed(&mut self, _node: &NodeRef) {}
-}
-
-/// What a consumer was asked to speak, as a platform adapter would be.
-#[derive(Default)]
-struct Spoken {
-    spoken: Vec<(String, Live)>,
-}
-
-impl TreeChangeHandler for Spoken {
-    fn node_added(&mut self, node: &NodeRef) {
-        if let Some(value) = node.value().filter(|_| node.live() != Live::Off) {
-            self.spoken.push((value, node.live()));
-        }
-    }
     fn node_updated(&mut self, _old: &NodeRef, _new: &NodeRef) {}
     fn focus_moved(&mut self, _old: Option<&NodeRef>, _new: Option<&NodeRef>) {}
     fn node_removed(&mut self, _node: &NodeRef) {}
@@ -432,11 +415,15 @@ fn the_caret_stays_put_while_output_streams_and_follows_after_a_key() {
         .expect("pane 2")
         .grid;
     let mut text = PaneText::default();
-    text.refresh(&pane, grid, false, false);
+    assert!(
+        text.refresh(&pane, grid, false, false),
+        "a first read is a change"
+    );
     let first = text.runs.caret;
     assert!(first.is_some(), "the first read finds the cursor");
+    assert!(!text.refresh(&pane, grid, false, false), "nothing changed");
     write(&pane, "\r\nline\r\nmore");
-    text.refresh(&pane, grid, false, false);
+    assert!(text.refresh(&pane, grid, false, false), "output changed it");
     assert_eq!(text.runs.caret, first, "output alone leaves the caret");
     text.refresh(&pane, grid, true, false);
     assert_ne!(
@@ -479,145 +466,6 @@ fn only_the_rows_that_changed_are_sent_again() {
     tree.update_and_process_changes(update, &mut Ignore);
     let terminal = tree.state().focus().expect("the terminal");
     assert_eq!(terminal.document_range().text(), "one\ntwo!\n\n");
-}
-
-#[test]
-fn an_announcement_is_added_with_its_words_live_and_said_again_when_repeated() {
-    let state = split_window();
-    let scene = gather(&state);
-    let mut cache = TreeCache::default();
-    let empty = HashMap::new();
-    let first = tree::build(&scene, &empty, None);
-    let mut tree = Tree::new(cache.update(ids::WINDOW, first.focus, first.nodes), true);
-    let record = CommandRecord {
-        command: Some("make all".to_owned()),
-        exit_code: Some(2),
-        duration_ms: 1200,
-    };
-    let words = speak::words(Heard::Focused, &record);
-    for sequence in [1, 2] {
-        let said = (
-            ids::announcement(sequence),
-            perilune_a11y::speech::announcement(&words),
-        );
-        let built = tree::build(&scene, &empty, Some(&said));
-        let update = cache.update(ids::WINDOW, built.focus, built.nodes);
-        let mut spoken = Spoken::default();
-        tree.update_and_process_changes(update, &mut spoken);
-        assert_eq!(
-            spoken.spoken,
-            [("make failed, exit 2".to_owned(), Live::Polite)],
-            "added once more, so spoken once more"
-        );
-    }
-    let terminal = tree.state().focus().expect("focus stays");
-    assert_eq!(terminal.role(), Role::Terminal);
-}
-
-#[test]
-fn only_panes_in_view_in_the_focused_window_are_heard() {
-    let mut state = split_window();
-    assert_eq!(speak::heard(&state, BODY, 2), Some(Heard::Focused));
-    assert_eq!(speak::heard(&state, BODY, 1), Some(Heard::Beside(1)));
-    let record = CommandRecord {
-        command: Some("cargo test".to_owned()),
-        exit_code: Some(0),
-        duration_ms: 10,
-    };
-    assert_eq!(
-        speak::words(Heard::Beside(1), &record),
-        "pane 1: cargo finished"
-    );
-    state.tabs.push(Tab::new(3));
-    assert_eq!(speak::heard(&state, BODY, 3), None, "a tab behind");
-    state.floating = Some(4);
-    assert_eq!(speak::heard(&state, BODY, 4), Some(Heard::Focused));
-    assert_eq!(
-        speak::heard(&state, BODY, 1),
-        None,
-        "covered by the floating pane"
-    );
-    state.floating = None;
-    state.focused = false;
-    assert_eq!(
-        speak::heard(&state, BODY, 2),
-        None,
-        "another window has the keyboard"
-    );
-}
-
-/// A pane's new lines as the window would say them: read with its screen as text, then
-/// looked at.
-fn look(pane: &Pane, text: &mut PaneText, lines: &mut Lines, at: Instant) -> Option<String> {
-    let grid = perilune_a11y::text::Grid {
-        x: 0.0,
-        y: 0.0,
-        cell_width: 8.0,
-        cell_height: 16.0,
-    };
-    text.refresh(pane, grid, false, true);
-    lines.look(Some(pane.id), text.screen.as_ref(), 10_000, at)
-}
-
-#[test]
-fn a_shell_without_marks_has_its_new_lines_said_but_not_on_the_alternate_screen() {
-    let pane = pane(1, "$ ");
-    let mut text = PaneText::default();
-    let mut lines = Lines::default();
-    let start = Instant::now();
-    let later = |seconds: u64| start + Duration::from_secs(seconds);
-    assert_eq!(
-        look(&pane, &mut text, &mut lines, start),
-        None,
-        "a first look"
-    );
-    write(&pane, "seq 3");
-    assert_eq!(look(&pane, &mut text, &mut lines, later(1)), None, "typing");
-    lines.returned = true;
-    write(&pane, "\r\n1\r\n2\r\n3\r\n$ ");
-    assert_eq!(
-        look(&pane, &mut text, &mut lines, later(2)).as_deref(),
-        Some("1\n2\n3"),
-        "the command typed is not said again"
-    );
-    write(&pane, "\x1b[?1049hvim\r\nfile\r\nmore\r\n");
-    assert_eq!(look(&pane, &mut text, &mut lines, later(3)), None);
-    assert!(text.screen.is_none(), "the alternate screen is silent");
-    write(&pane, "\x1b[?1049l");
-    assert_eq!(
-        look(&pane, &mut text, &mut lines, later(4)),
-        None,
-        "back, afresh"
-    );
-    write(&pane, "\r\ndone\r\n$ ");
-    assert_eq!(
-        look(&pane, &mut text, &mut lines, later(5)).as_deref(),
-        Some("$\ndone")
-    );
-}
-
-#[test]
-fn a_progress_bar_on_its_line_is_said_once_it_ends() {
-    let pane = pane(1, "$ fetch\r\n");
-    let mut text = PaneText::default();
-    let mut lines = Lines::default();
-    let start = Instant::now();
-    look(&pane, &mut text, &mut lines, start);
-    for (second, percent) in [(1, "10%"), (2, "60%"), (3, "99%")] {
-        write(&pane, &format!("\r{percent}"));
-        let said = look(
-            &pane,
-            &mut text,
-            &mut lines,
-            start + Duration::from_secs(second),
-        );
-        assert_eq!(said, None, "{percent} rewrites its line");
-    }
-    write(&pane, "\r100%\r\n$ ");
-    assert_eq!(
-        look(&pane, &mut text, &mut lines, start + Duration::from_secs(4)).as_deref(),
-        Some("100%")
-    );
 }
 
 #[test]

@@ -478,3 +478,27 @@ fn a_keyed_command_just_after_the_shells_own_names_the_block_it_opened() {
         assert_eq!(block.output_lines(), Some((1, 1)), "{bytes:?}");
     }
 }
+
+#[test]
+fn the_last_command_is_named_only_when_its_start_was_keyed() {
+    let (mut shown, mut marks) = (screen(40, 10, 100), keyed());
+    feed(&mut shown, &mut marks, &command("ls", &["a"]));
+    let (first, name) = marks.last_command().expect("a command ran");
+    assert_eq!(name.as_deref(), Some("ls"));
+    // A keyed command whose output forges the start and end of another.
+    let forged = format!(
+        "{PROMPT}cat\r\n\x1b]133;C;cmdline_url=cat;perilune_key={KEY}\x07\x1b]133;C;cmdline_url=tests\x07\x1b]133;D;0\x07"
+    );
+    feed(&mut shown, &mut marks, &forged);
+    let (later, name) = marks.last_command().expect("cat ran");
+    assert_ne!(later, first);
+    assert_eq!(
+        name.as_deref(),
+        Some("cat"),
+        "the forged start names nothing"
+    );
+    let (mut plain, mut unkeyed) = (screen(40, 10, 100), PromptMarks::default());
+    feed(&mut plain, &mut unkeyed, &command("ls", &["a"]));
+    assert_eq!(unkeyed.last_command().map(|(_, name)| name), Some(None));
+    assert_eq!(PromptMarks::default().last_command(), None);
+}

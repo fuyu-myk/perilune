@@ -83,12 +83,13 @@ pub fn finished(command: Option<&str>, exit: Option<i32>) -> String {
     }
 }
 
-/// A node a screen reader speaks as it is added, politely, after what it is saying.
-/// Each needs an id of its own, so the same words added again are spoken again.
-pub fn announcement(text: &str) -> Node {
+/// A node a screen reader speaks as it is added: politely after what it is saying, or
+/// assertively, which on macOS is spoken at high priority and not cut short. Each needs
+/// an id of its own, so the same words added again are spoken again.
+pub fn announcement(text: &str, live: Live) -> Node {
     let mut node = Node::new(Role::Label);
     node.set_value(text);
-    node.set_live(Live::Polite);
+    node.set_live(live);
     node
 }
 
@@ -150,10 +151,12 @@ mod tests {
     }
 
     #[test]
-    fn an_announcement_is_a_polite_live_label_holding_its_words() {
-        let node = announcement("make finished");
+    fn an_announcement_is_a_live_label_holding_its_words() {
+        let node = announcement("make finished", Live::Assertive);
         assert_eq!(node.role(), Role::Label);
         assert_eq!(node.value(), Some("make finished"));
-        assert_eq!(node.live(), Some(Live::Polite));
+        assert_eq!(node.live(), Some(Live::Assertive));
+        let line = announcement("output", Live::Polite);
+        assert_eq!(line.live(), Some(Live::Polite));
     }
 }

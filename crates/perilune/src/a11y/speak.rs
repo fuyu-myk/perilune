@@ -41,6 +41,19 @@ pub fn heard(state: &WindowState, body: Rectangle, pane: PaneId) -> Option<Heard
     Some(Heard::Beside(index + 1))
 }
 
+/// The block whose command ending is to be said, if any. Anything printed can claim a
+/// command started or ended, and the session's record believes it, so the record must
+/// name the command the pane's own marks last trusted, which only the shell's plugin can
+/// key. Each block is said once, however often its end is claimed.
+pub fn trusted(
+    record: &CommandRecord,
+    last: Option<(u64, Option<&str>)>,
+    said: Option<u64>,
+) -> Option<u64> {
+    let (block, name) = last?;
+    (name.is_some() && record.command.as_deref() == name && said != Some(block)).then_some(block)
+}
+
 /// What is said of a command ending, which comes only from the session's record of it.
 pub fn words(heard: Heard, record: &CommandRecord) -> String {
     let said = speech::finished(record.command.as_deref(), record.exit_code);

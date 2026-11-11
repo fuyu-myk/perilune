@@ -378,7 +378,7 @@ impl App {
                 } else {
                     self.restore_or_start(window)
                 };
-                crate::a11y::opened(self, window, Task::batch([scale, chrome, content]))
+                crate::a11y::opened(self, window, Task::batch([scale, chrome]), content)
             }
             Message::ScaleFactor(window, scale) => {
                 if let Some(state) = self.windows.get_mut(&window) {

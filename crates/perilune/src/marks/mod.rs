@@ -366,6 +366,16 @@ impl PromptMarks {
     }
 
     /// The blocks, oldest first; the last one runs down to `bottom`.
+    /// The latest command to start, by its block's id, with its name when its start
+    /// carried the session's key.
+    pub fn last_command(&self) -> Option<(u64, Option<Arc<str>>)> {
+        self.marks
+            .iter()
+            .rev()
+            .find(|mark| mark.output.is_some())
+            .map(|mark| (mark.id, mark.command.clone()))
+    }
+
     pub fn blocks(&self, bottom: i64) -> Vec<Block> {
         let mut blocks = Vec::with_capacity(self.marks.len());
         let mut marks = self.marks.iter().peekable();
