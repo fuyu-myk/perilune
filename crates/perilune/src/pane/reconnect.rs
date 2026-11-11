@@ -145,8 +145,8 @@ pub(super) struct Way {
     /// The pane's token as its session's owner, so coming back takes the session over only
     /// from the pane's own lost link. None once its host proves older than owners.
     owner: Option<OwnerToken>,
-    /// Whether the next attach takes the session from whoever has it: the first, when it
-    /// opens a session asked for by name or id, and the one after Reattach.
+    /// Whether the next attach takes the session from whoever has it: the first, when a
+    /// program in the host's own session asked for it by id, and the one after Reattach.
     take: bool,
 }
 
@@ -159,12 +159,10 @@ impl Way {
             request: remote.request.clone(),
             timeouts: 0,
             owner: remote.owner,
-            // A pane restored at launch comes back only from its own lost link, and a new
-            // session has nobody else to take it from.
-            take: matches!(
-                remote.request,
-                ProxyRequest::Attach { or_spawn: None, .. } | ProxyRequest::Open { .. }
-            ),
+            // A pane restored at launch comes back only from its own lost link, a layout's
+            // named session attached elsewhere waits for Reattach, and a new session has
+            // nobody else to take it from.
+            take: matches!(remote.request, ProxyRequest::Attach { or_spawn: None, .. }),
         }
     }
 
@@ -180,25 +178,27 @@ impl Way {
 
     /// Attaches the session as the pane's owner, if its host knows owners.
     pub(super) fn attach(
-        &self,
+        &mut self,
         connection: Connection,
         request: AttachRequest,
     ) -> Result<(SessionSender, SessionReceiver), ClientError> {
+        let take = self.take_now();
         match self.owner {
-            Some(owner) => connection.attach_as(request, owner, self.take),
+            Some(owner) => connection.attach_as(request, owner, take),
             None => connection.attach(request),
         }
+    }
+
+    /// Whether this attach takes the session over: once asked, it is used up, whatever
+    /// comes of it, so only Reattach asks again.
+    fn take_now(&mut self) -> bool {
+        std::mem::take(&mut self.take)
     }
 
     /// The session's host ended the connection rather than answer an owner, as hosts from
     /// before owners do. A session keeps its host, so from now on it is attached plainly.
     pub(super) fn without_owners(&mut self) {
         self.owner = None;
-    }
-
-    /// A try was made, so the next takes nothing over unless Reattach asks again.
-    pub(super) fn tried(&mut self) {
-        self.take = false;
     }
 
     /// After a full master connection, handshakes that keep timing out, or a link that
@@ -229,6 +229,25 @@ impl Way {
             self.ssh = self.shared.alone();
         }
         false
+    }
+}
+
+/// What a pane does once its first try failed.
+#[derive(Debug, PartialEq, Eq)]
+enum First {
+    /// Another client has the session, so the pane waits for Reattach.
+    Reattach,
+    /// A pane coming back after a relaunch keeps trying.
+    Retry,
+    /// A new pane says why; one a program opened is dropped when its session is not there.
+    Fail,
+}
+
+fn first_step(next: &Next, comes_back: bool) -> First {
+    match next {
+        Next::Elsewhere => First::Reattach,
+        Next::Retry if comes_back => First::Retry,
+        _ => First::Fail,
     }
 }
 
@@ -292,8 +311,6 @@ impl Reader {
             self.went();
             return None;
         }
-        // Only a pane coming back after a relaunch keeps trying; one a program opened is
-        // dropped when its session is not there.
         let comes_back = matches!(
             way.request,
             ProxyRequest::Attach {
@@ -301,15 +318,18 @@ impl Reader {
                 ..
             }
         );
-        let now = Instant::now();
-        if comes_back && after_failure(&err, &way.host, None, now) == Next::Retry {
-            return self.reconnect(way, Lost::Link(err.to_string()));
+        let next = after_failure(&err, &way.host, None, Instant::now());
+        match first_step(&next, comes_back) {
+            First::Reattach => self.reconnect(way, Lost::Elsewhere),
+            First::Retry => self.reconnect(way, Lost::Link(err.to_string())),
+            First::Fail => {
+                events::send(AppEvent::Failed {
+                    pane: self.id,
+                    error: err.to_string(),
+                });
+                None
+            }
         }
-        events::send(AppEvent::Failed {
-            pane: self.id,
-            error: err.to_string(),
-        });
-        None
     }
 
     /// Tries `way` again and again, waiting longer each time, until the session is back
@@ -614,18 +634,35 @@ mod tests {
     fn only_an_asked_for_session_and_reattach_take_it_over_and_only_once() {
         let mut back = way(restored());
         assert!(
-            !back.take,
-            "a pane restored at launch comes back from its own link alone"
+            !back.take_now(),
+            "a pane restored at launch comes from its own link alone"
+        );
+        let open = ProxyRequest::Open {
+            name: "api".parse().unwrap(),
+            spawn: perilune_proto::RemoteSpawn {
+                cwd: None,
+                name: None,
+                typed_command: None,
+                size: perilune_proto::WinSize::cells(80, 24),
+                scrollback: 100,
+                colors: None,
+            },
+        };
+        assert!(
+            !way(open).take_now(),
+            "a layout's named session waits for Reattach"
         );
         let id = SessionId::random();
         let mut opened = way(ProxyRequest::Attach { id, or_spawn: None });
-        assert!(opened.take, "a session asked for by id");
-        opened.tried();
-        assert!(!opened.take, "the next try takes nothing over");
-        back.take = true;
-        back.tried();
         assert!(
-            !back.take,
+            opened.take_now(),
+            "a session its host's program asked for by id"
+        );
+        assert!(!opened.take_now(), "the next try takes nothing over");
+        back.take = true;
+        assert!(back.take_now());
+        assert!(
+            !back.take_now(),
             "Reattach counts for one try, whatever came of it"
         );
         back.without_owners();
@@ -633,6 +670,15 @@ mod tests {
             back.owner.is_none(),
             "a host from before owners is attached plainly"
         );
+    }
+
+    #[test]
+    fn a_first_try_that_finds_the_session_taken_waits_for_reattach() {
+        assert_eq!(first_step(&Next::Elsewhere, true), First::Reattach);
+        assert_eq!(first_step(&Next::Elsewhere, false), First::Reattach);
+        assert_eq!(first_step(&Next::Retry, true), First::Retry);
+        assert_eq!(first_step(&Next::Retry, false), First::Fail);
+        assert_eq!(first_step(&Next::Stop("gone".into()), true), First::Fail);
     }
 
     #[test]

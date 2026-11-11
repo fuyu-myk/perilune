@@ -3,7 +3,9 @@
 use std::sync::atomic::Ordering;
 
 use perilune_client::{ClientError, SshSettings};
-use perilune_proto::{AttachRequest, ClientMessage, HostAlias, OwnerToken, ProxyRequest};
+use perilune_proto::{
+    AttachRequest, ClientMessage, HostAlias, OwnerToken, ProxyRequest, SessionName,
+};
 
 use super::Pane;
 use super::reader::{Attached, Reader};
@@ -27,6 +29,8 @@ pub struct Machine {
     pub reported: Option<String>,
     /// The token the pane attaches its session with, kept for the next launch.
     pub owner: Option<OwnerToken>,
+    /// The session name a layout asked the host for, known before the host answers.
+    pub asked: Option<SessionName>,
 }
 
 impl Machine {
@@ -61,19 +65,17 @@ impl Reader {
         way: &mut Way,
         replay_scrollback: bool,
     ) -> Result<Attached, ClientError> {
-        let attached = match self.try_remote(way, replay_scrollback) {
+        match self.try_remote(way, replay_scrollback) {
             Err(ClientError::PredatesOwners) => {
                 way.without_owners();
                 self.try_remote(way, replay_scrollback)
             }
             tried => tried,
-        };
-        way.tried();
-        attached
+        }
     }
 
     /// Everything after the proxy's answer, the mark key included, goes over the one link.
-    fn try_remote(&self, way: &Way, replay_scrollback: bool) -> Result<Attached, ClientError> {
+    fn try_remote(&self, way: &mut Way, replay_scrollback: bool) -> Result<Attached, ClientError> {
         let (mut connection, hello) = way.reach()?;
         let info = connection.info().clone();
         // The remote session's own key, which its proxy asked for apart from the link, and
@@ -251,6 +253,7 @@ mod tests {
             hostname: hostname.map(Into::into),
             reported: reported.map(Into::into),
             owner: None,
+            asked: None,
         };
         assert!(machine(Some("devbox.lan"), Some("devbox.lan")).shell_at_home());
         assert!(machine(Some("devbox.lan"), Some("DEVBOX")).shell_at_home());

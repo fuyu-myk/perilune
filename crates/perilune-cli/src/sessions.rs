@@ -6,7 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result, bail};
 use perilune_client::{Connection, SpawnOptions, live_sessions, prune_stale, spawn_host};
 use perilune_config::Paths;
-use perilune_proto::{SessionId, SessionInfo, WinSize};
+use perilune_proto::{MarkKey, SessionId, SessionInfo, WinSize};
 use perilune_safety::text::reveal_line;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
@@ -44,12 +44,19 @@ pub fn current_session() -> Option<SessionId> {
     std::env::var("PERILUNE_SESSION").ok()?.parse().ok()
 }
 
-/// Asks the Perilune showing this pane to show session `id`. The request carries this
-/// session's key when it has one, which Perilune needs from a pane on another machine.
-pub fn open_request(paths: &Paths, id: SessionId) -> String {
-    let key = current_session()
-        .and_then(|session| Connection::open(paths, session).ok())
-        .and_then(|mut connection| connection.mark_key().ok().flatten());
+/// This session's mark key, which vouches for what peri asks Perilune; none outside a
+/// session, or in one whose host has none.
+pub fn own_key(paths: &Paths) -> Result<Option<MarkKey>> {
+    let Some(session) = current_session() else {
+        return Ok(None);
+    };
+    let mut connection = Connection::open(paths, session)?;
+    Ok(connection.mark_key()?)
+}
+
+/// Asks the Perilune showing this pane to show session `id`, vouched for by `key`, which a
+/// pane on another machine needs.
+pub fn open_request(id: SessionId, key: Option<&MarkKey>) -> String {
     match key {
         Some(key) => format!("\x1b]5379;open;{id};{}\x1b\\", key.as_str()),
         None => format!("\x1b]5379;open;{id}\x1b\\"),

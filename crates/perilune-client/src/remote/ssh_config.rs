@@ -25,6 +25,8 @@ const MAX_FILES: usize = 64;
 const MAX_HOSTS: usize = 1000;
 /// Folder entries looked at for every glob together.
 const MAX_SCANNED: usize = 4096;
+/// `Include` words followed in all, found or not.
+const MAX_INCLUDES: usize = 256;
 
 /// The hosts `~/.ssh/config` names, in the order it names them, each once.
 pub fn ssh_hosts(home: &Path) -> Vec<HostAlias> {
@@ -55,7 +57,10 @@ struct Reader<'a> {
 impl Reader<'_> {
     /// Whether no more is to be read.
     fn full(&self) -> bool {
-        self.read.len() >= MAX_FILES || self.hosts.len() >= MAX_HOSTS || self.scanned >= MAX_SCANNED
+        self.read.len() >= MAX_FILES
+            || self.hosts.len() >= MAX_HOSTS
+            || self.scanned >= MAX_SCANNED
+            || self.followed.len() >= MAX_INCLUDES
     }
 
     fn read(&mut self, path: &Path, depth: usize) {
@@ -427,6 +432,24 @@ mod tests {
         assert_eq!(reader.included("many/*").len(), 5);
         assert!(reader.full());
         assert!(reader.included("many/*").is_empty(), "followed already");
+    }
+
+    #[test]
+    fn includes_of_files_that_are_not_there_count_too() {
+        let home = Home::new();
+        let missing: String = (0..2000).map(|n| format!("Include gone{n}\n")).collect();
+        home.write(".ssh/config", &format!("{missing}Host after\n"));
+        let mut reader = Reader {
+            home: home.path(),
+            read: HashSet::new(),
+            followed: HashSet::new(),
+            scanned: 0,
+            known: HashSet::new(),
+            hosts: Vec::new(),
+        };
+        reader.read(&home.path().join(".ssh/config"), 0);
+        assert_eq!(reader.followed.len(), MAX_INCLUDES);
+        assert!(reader.hosts.is_empty(), "nothing more is read");
     }
 
     #[test]

@@ -143,7 +143,13 @@ fn open(paths: &Paths, name: &str) -> Result<ExitCode> {
     )?;
     // With nothing new to open, the tab already open comes forward.
     let request = match attached.first() {
-        Some(id) if tabs.is_empty() => sessions::open_request(paths, *id),
+        Some(id) if tabs.is_empty() => {
+            let key = sessions::own_key(paths).unwrap_or_else(|err| {
+                eprintln!("peri: could not ask this session for its key: {err}");
+                None
+            });
+            sessions::open_request(*id, key.as_ref())
+        }
         _ => layout_sequence(&tabs),
     };
     let mut out = std::io::stdout();

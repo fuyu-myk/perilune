@@ -488,6 +488,30 @@ fn a_layout_pane_opens_the_session_of_its_name_there_or_starts_it_from_home() {
 }
 
 #[test]
+fn two_layouts_opening_one_name_at_once_start_one_session() {
+    let Some(remote) = Remote::new() else {
+        return;
+    };
+    let open = || ProxyRequest::Open {
+        name: "race".parse().unwrap(),
+        spawn: spawn(),
+    };
+    // Both links stay up until counted, as a proxy ends a session nobody attached.
+    let links: Vec<(Connection, ProxyHello)> = std::thread::scope(|scope| {
+        let asks: Vec<_> = (0..2)
+            .map(|_| scope.spawn(|| remote.connect("devbox", open()).unwrap()))
+            .collect();
+        asks.into_iter().map(|ask| ask.join().unwrap()).collect()
+    });
+    assert_eq!(
+        links[0].0.info().id,
+        links[1].0.info().id,
+        "both found the one session started"
+    );
+    assert_eq!(live_sessions(&remote.paths()).unwrap().len(), 1);
+}
+
+#[test]
 fn a_session_gone_from_the_host_starts_again_in_its_folder() {
     let Some(remote) = Remote::new() else {
         return;

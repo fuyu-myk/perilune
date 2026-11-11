@@ -270,11 +270,19 @@ fn show(paths: &Paths, id: SessionId, label: &str) -> Opened {
     }
     if in_perilune() {
         let mut out = io::stdout();
-        let request = crate::sessions::open_request(paths, id);
+        // Without the key a pane on another machine is not heard, so the note says why.
+        let (key, unvouched) = match crate::sessions::own_key(paths) {
+            Ok(key) => (key, None),
+            Err(err) => (None, Some(err)),
+        };
+        let request = crate::sessions::open_request(id, key.as_ref());
         let asked = write!(out, "{request}").and_then(|()| out.flush());
-        return Opened::Note(match asked {
-            Ok(()) => format!("Opening {label} in Perilune."),
-            Err(err) => format!("Could not ask Perilune to open {label}: {err}"),
+        return Opened::Note(match (asked, unvouched) {
+            (Ok(()), None) => format!("Opening {label} in Perilune."),
+            (Ok(()), Some(err)) => {
+                format!("Opening {label} in Perilune, without this session's key: {err}")
+            }
+            (Err(err), _) => format!("Could not ask Perilune to open {label}: {err}"),
         });
     }
     Opened::Attach(id)

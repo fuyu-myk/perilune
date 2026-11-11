@@ -179,6 +179,10 @@ impl Pane {
                 hostname: None,
                 reported: None,
                 owner: remote.owner,
+                asked: match &remote.request {
+                    ProxyRequest::Open { name, .. } => Some(name.clone()),
+                    _ => None,
+                },
             }),
             Origin::New(_) | Origin::Attach(_) => None,
         };

@@ -134,26 +134,32 @@ fn answer(paths: &Paths, request: ProxyRequest) -> Result<Option<Found>> {
             (None, None) => Ok(None),
         },
         ProxyRequest::Spawn(spawn) => start(paths, spawn),
-        ProxyRequest::Open { name, spawn } => {
-            let found = match named(paths, &name)? {
-                Some(id) => connect(paths, id)?.map(|socket| Found {
-                    id,
-                    socket,
-                    started: false,
-                }),
-                None => None,
-            };
-            match found {
-                Some(found) => Ok(Some(found)),
-                None => start(
-                    paths,
-                    RemoteSpawn {
-                        name: Some(name),
-                        ..spawn
-                    },
-                ),
-            }
-        }
+        ProxyRequest::Open { name, spawn } => open(paths, name, spawn),
+    }
+}
+
+/// The running session called `name`, or one started under it. Opens wait on each other
+/// from looking the name up until its session runs, so two at once start one session.
+fn open(paths: &Paths, name: SessionName, spawn: RemoteSpawn) -> Result<Option<Found>> {
+    let lock = File::create(paths.private_run_dir()?.join("open.lock"))?;
+    rustix::fs::flock(&lock, rustix::fs::FlockOperation::LockExclusive)?;
+    let found = match named(paths, &name)? {
+        Some(id) => connect(paths, id)?.map(|socket| Found {
+            id,
+            socket,
+            started: false,
+        }),
+        None => None,
+    };
+    match found {
+        Some(found) => Ok(Some(found)),
+        None => start(
+            paths,
+            RemoteSpawn {
+                name: Some(name),
+                ..spawn
+            },
+        ),
     }
 }
 

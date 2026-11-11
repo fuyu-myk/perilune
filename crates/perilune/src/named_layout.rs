@@ -164,8 +164,12 @@ impl App {
                     .panes
                     .values()
                     .find(|pane| {
-                        pane.host() == Some(host)
-                            && pane.info.as_ref().and_then(|info| info.name.as_ref()) == Some(name)
+                        let shown = pane.info.as_ref().and_then(|info| info.name.as_ref());
+                        let asked = pane
+                            .machine
+                            .as_ref()
+                            .and_then(|machine| machine.asked.as_ref());
+                        pane.host() == Some(host) && (shown == Some(name) || asked == Some(name))
                     })
                     .map(|pane| Shown::Pane(pane.id)),
                 Start::Spawn(_) | Start::Remote(_) => None,

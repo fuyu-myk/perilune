@@ -82,7 +82,7 @@ impl Moment {
 #[derive(Debug, Default)]
 pub struct Held {
     bytes: Vec<u8>,
-    /// When the first of it was typed, by the wall clock, which runs on through sleep.
+    /// When the first of it was typed.
     since: Option<Moment>,
     /// Why none of it is to be sent, once that is known.
     dropped: Option<Dropped>,
