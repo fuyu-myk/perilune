@@ -181,6 +181,8 @@ impl App {
                 }
             }
             pane.sender = None;
+            // Who watches, and who has control, is the old link's news.
+            pane.viewers = Default::default();
             pane.state = PaneState::Reconnecting {
                 attempt,
                 next,
@@ -197,6 +199,7 @@ impl App {
             return;
         };
         pane.sender = None;
+        pane.viewers = Default::default();
         pane.state = PaneState::Elsewhere;
         if let Err(why) = pane.take_held(Some(Dropped::Taken)) {
             self.notice = Some(not_sent(why).into());

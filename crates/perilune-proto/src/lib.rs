@@ -125,7 +125,8 @@ pub enum ClientMessage {
     /// `owner` attached last, so a client coming back after its link dropped never takes
     /// the session from one that took it up meanwhile. Answered with `Owned`, then as
     /// `Attach` is, or with `Taken`; hosts older than this end the connection. The request
-    /// comes last, as it may gain fields.
+    /// comes last, as it may gain fields. A request in a viewer's role is watched, as with
+    /// `Attach`, and answered neither way, as a viewer names no owner.
     AttachAs {
         owner: OwnerToken,
         take: bool,

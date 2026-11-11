@@ -441,6 +441,19 @@ mod tests {
         assert!(forward_until_attach(&mut input, &mut passed, Some(&attached), &owner).unwrap());
         assert!(attached.load(Ordering::Acquire));
         assert_eq!(passed, wire);
+
+        // And an owner's, as apps from before roles but after owner tokens send it.
+        let token = perilune_proto::OwnerToken::random().unwrap();
+        let mut payload = vec![12u8];
+        payload.extend(&encode(&(token, false, old)).unwrap()[4..]);
+        let mut wire = u32::try_from(payload.len()).unwrap().to_be_bytes().to_vec();
+        wire.extend(&payload);
+        let (attached, owner) = (AtomicBool::new(false), AtomicBool::new(false));
+        let mut passed = Vec::new();
+        let mut input = wire.as_slice();
+        assert!(forward_until_attach(&mut input, &mut passed, Some(&attached), &owner).unwrap());
+        assert!(attached.load(Ordering::Acquire) && owner.load(Ordering::Acquire));
+        assert_eq!(passed, wire);
     }
 
     #[test]

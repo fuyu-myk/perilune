@@ -59,8 +59,9 @@ impl Session {
         {
             handle.outbox.try_send(HostMessage::AttachedElsewhere).ok();
         }
-        self.viewer_left(conn);
+        // Owner first, so a viewer turning owner starts no countdown as it leaves.
         self.attached = Some(conn);
+        self.viewer_left(conn);
         self.owner_hears = request.role.is_some();
         self.detached_at = None;
         self.write_env_file(&request.env);

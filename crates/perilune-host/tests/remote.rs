@@ -679,13 +679,29 @@ fn a_session_started_for_an_app_lives_on_while_someone_watches_it() {
         .unwrap()
         .view("peri view", 1, false)
         .unwrap();
+    let proxy = remote.ssh_pid();
     drop(connection);
-    std::thread::sleep(Duration::from_millis(1500));
+    // Once the proxy is gone, it has decided.
+    let deadline = Instant::now() + WAIT;
+    while !gone(proxy) {
+        assert!(Instant::now() < deadline, "the proxy never ended");
+        std::thread::sleep(Duration::from_millis(50));
+    }
     assert!(
         Connection::open(&remote.paths(), id).is_ok(),
         "ended while watched"
     );
     drop(watching);
+}
+
+/// Whether process `pid` has ended, waited for or not.
+fn gone(pid: i32) -> bool {
+    let stat = std::process::Command::new("ps")
+        .args(["-o", "stat=", "-p", &pid.to_string()])
+        .output()
+        .unwrap();
+    let stat = String::from_utf8_lossy(&stat.stdout);
+    stat.trim().is_empty() || stat.trim().starts_with('Z')
 }
 
 #[test]
