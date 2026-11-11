@@ -143,7 +143,7 @@ fn open(paths: &Paths, name: &str) -> Result<ExitCode> {
     )?;
     // With nothing new to open, the tab already open comes forward.
     let request = match attached.first() {
-        Some(id) if tabs.is_empty() => format!("\x1b]5379;open;{id}\x1b\\"),
+        Some(id) if tabs.is_empty() => sessions::open_request(paths, *id),
         _ => layout_sequence(&tabs),
     };
     let mut out = std::io::stdout();

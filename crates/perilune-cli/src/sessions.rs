@@ -44,6 +44,18 @@ pub fn current_session() -> Option<SessionId> {
     std::env::var("PERILUNE_SESSION").ok()?.parse().ok()
 }
 
+/// Asks the Perilune showing this pane to show session `id`. The request carries this
+/// session's key when it has one, which Perilune needs from a pane on another machine.
+pub fn open_request(paths: &Paths, id: SessionId) -> String {
+    let key = current_session()
+        .and_then(|session| Connection::open(paths, session).ok())
+        .and_then(|mut connection| connection.mark_key().ok().flatten());
+    match key {
+        Some(key) => format!("\x1b]5379;open;{id};{}\x1b\\", key.as_str()),
+        None => format!("\x1b]5379;open;{id}\x1b\\"),
+    }
+}
+
 /// A session running the configured shell, sized like this terminal.
 pub fn shell_options(paths: &Paths) -> SpawnOptions {
     let (cols, rows) = crossterm::terminal::size().unwrap_or((80, 24));

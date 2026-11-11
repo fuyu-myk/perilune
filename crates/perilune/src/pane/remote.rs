@@ -109,6 +109,12 @@ impl Reader {
     }
 }
 
+/// Whether a request to show a session counts. One from a pane on another machine must
+/// carry its session's key, as a file shown there could name any session on that host.
+pub(super) fn opens_session(remote_pane: bool, vouched: bool) -> bool {
+    !remote_pane || vouched
+}
+
 /// The host `peri ssh` asked for, if the request counts: it must carry the pane's own key,
 /// come from a pane on this machine, as one on another may not make this machine connect
 /// anywhere, and name a host as ssh may be given one.
@@ -141,6 +147,13 @@ mod tests {
     use super::*;
     use crate::colors::RenderPalette;
     use crate::pane::{Origin, Pane, PaneState, StartOptions};
+
+    #[test]
+    fn a_remote_pane_shows_a_session_only_with_its_key() {
+        assert!(opens_session(false, false), "a pane here, as before");
+        assert!(opens_session(true, true));
+        assert!(!opens_session(true, false));
+    }
 
     #[test]
     fn only_a_keyed_request_from_a_pane_here_naming_a_plain_host_counts() {

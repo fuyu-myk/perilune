@@ -28,8 +28,12 @@ pub enum Marker {
         title: Option<String>,
         body: String,
     },
-    /// `peri agents` asking Perilune to show a session.
-    OpenSession(String),
+    /// `peri agents` asking Perilune to show a session, with the asking session's mark key
+    /// when it has one, which a request from another machine needs.
+    OpenSession {
+        id: String,
+        key: Option<String>,
+    },
     /// `peri layout` asking Perilune to arrange running sessions into tabs.
     OpenLayout(Vec<crate::TabTree>),
     /// `peri ssh` asking Perilune for a tab on `host`, with the session's mark key, which
@@ -162,8 +166,16 @@ fn parse_osc(payload: &[u8]) -> Option<Marker> {
         "5379;closed" => return Some(Marker::PanelClosed),
         _ => {}
     }
-    if let Some(id) = text.strip_prefix("5379;open;") {
-        return is_session_id(id).then(|| Marker::OpenSession(id.to_owned()));
+    if let Some(rest) = text.strip_prefix("5379;open;") {
+        let (id, key) = match rest.split_once(';') {
+            Some((id, key)) if plain(key, MAX_KEY) => (id, Some(key)),
+            Some(_) => return None,
+            None => (rest, None),
+        };
+        return is_session_id(id).then(|| Marker::OpenSession {
+            id: id.to_owned(),
+            key: key.map(str::to_owned),
+        });
     }
     if let Some(rest) = text.strip_prefix("5379;ssh;") {
         return open_remote(rest);
@@ -313,8 +325,21 @@ mod tests {
     fn requests_to_open_a_session_carry_a_well_formed_id() {
         assert_eq!(
             scan_all(b"\x1b]5379;open;abcdefg2\x07"),
-            [Marker::OpenSession("abcdefg2".into())]
+            [Marker::OpenSession {
+                id: "abcdefg2".into(),
+                key: None
+            }]
         );
+        let key = "0123456789abcdef0123456789abcdef";
+        assert_eq!(
+            scan_all(format!("\x1b]5379;open;abcdefg2;{key}\x07").as_bytes()),
+            [Marker::OpenSession {
+                id: "abcdefg2".into(),
+                key: Some(key.into())
+            }]
+        );
+        assert!(scan_all(b"\x1b]5379;open;abcdefg2;\x07").is_empty());
+        assert!(scan_all(b"\x1b]5379;open;abcdefg2;a b\x07").is_empty());
         for bad in [
             &b"\x1b]5379;open;../etc\x07"[..],
             b"\x1b]5379;open;ABCDEFGH\x07",

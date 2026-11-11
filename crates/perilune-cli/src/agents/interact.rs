@@ -231,7 +231,7 @@ fn execute(paths: &Paths, panel: &mut Panel, op: &Op) -> Option<SessionId> {
     }
     match actions::run(paths, op) {
         Outcome::Note(note) => panel.status = note,
-        Outcome::Show(id) => match show(id, "the resumed conversation") {
+        Outcome::Show(id) => match show(paths, id, "the resumed conversation") {
             Opened::Attach(id) => return Some(id),
             Opened::Note(note) => panel.status = note,
         },
@@ -246,11 +246,13 @@ enum Opened {
 
 fn open(paths: &Paths, entry: &Entry) -> Opened {
     match entry {
-        Entry::Session(agent) => show(agent.session.id, &agent.session.label()),
+        Entry::Session(agent) => show(paths, agent.session.id, &agent.session.label()),
         Entry::Finished(run) => match run.session.parse::<SessionId>() {
-            Ok(id) if paths.socket_path(id.as_str()).exists() => {
-                show(id, run.session_name.as_deref().unwrap_or(&run.session))
-            }
+            Ok(id) if paths.socket_path(id.as_str()).exists() => show(
+                paths,
+                id,
+                run.session_name.as_deref().unwrap_or(&run.session),
+            ),
             _ => Opened::Note("That session has ended.".to_owned()),
         },
         Entry::Elsewhere(agent) => Opened::Note(format!(
@@ -262,13 +264,14 @@ fn open(paths: &Paths, entry: &Entry) -> Opened {
 }
 
 /// Inside Perilune the app opens the session in a tab; anywhere else it is attached here.
-fn show(id: SessionId, label: &str) -> Opened {
+fn show(paths: &Paths, id: SessionId, label: &str) -> Opened {
     if current_session() == Some(id) {
         return Opened::Note("That agent runs in this session.".to_owned());
     }
     if in_perilune() {
         let mut out = io::stdout();
-        let asked = write!(out, "\x1b]5379;open;{id}\x1b\\").and_then(|()| out.flush());
+        let request = crate::sessions::open_request(paths, id);
+        let asked = write!(out, "{request}").and_then(|()| out.flush());
         return Opened::Note(match asked {
             Ok(()) => format!("Opening {label} in Perilune."),
             Err(err) => format!("Could not ask Perilune to open {label}: {err}"),

@@ -20,8 +20,8 @@ use crate::workspace::{WindowState, input_targets};
 /// Pastes into a pane on another machine are at most this long. A longer one could fill the
 /// link's queue, which ends the link rather than send typing with a gap in it.
 const MAX_REMOTE_PASTE: usize = 1024 * 1024;
-/// Remote panes programs may have opening at once, so output that asks again and again
-/// cannot start ssh after ssh.
+/// Remote panes one host's programs may have opening at once, so output that asks again
+/// and again cannot start ssh after ssh.
 const MAX_PENDING: usize = 4;
 /// Panes one host's programs may open in `OPEN_WINDOW`.
 const MAX_OPENS: usize = 4;
@@ -106,7 +106,11 @@ impl RemoteState {
 
     /// Whether `host`'s programs may open another pane now, counting it if so.
     fn may_open(&mut self, host: &HostAlias, now: Instant) -> bool {
-        let waiting = self.pending.len();
+        let waiting = self
+            .pending
+            .values()
+            .filter(|pending| pending.host == *host)
+            .count();
         let recent = self.opened.entry(host.clone()).or_default();
         recent.retain(|when| now.saturating_duration_since(*when) < OPEN_WINDOW);
         if waiting >= MAX_PENDING || recent.len() >= MAX_OPENS {
@@ -117,10 +121,11 @@ impl RemoteState {
     }
 }
 
-/// A remote pane a program opened: the window it joins and the pane that asked.
+/// A remote pane a program opened: the window it joins, the pane that asked, and its host.
 struct Pending {
     window: window::Id,
     from: PaneId,
+    host: HostAlias,
 }
 
 impl App {
@@ -297,12 +302,13 @@ impl App {
         };
         let origin = RemoteOrigin {
             ssh: SshSettings::new(&self.config.remote, &host),
-            host,
+            host: host.clone(),
             request,
             owner: new_owner(),
         };
         let pane = self.start_pane(Origin::Remote(Box::new(origin)), Some(window));
-        self.remote.pending.insert(pane, Pending { window, from });
+        let pending = Pending { window, from, host };
+        self.remote.pending.insert(pane, pending);
         Task::none()
     }
 
@@ -607,6 +613,28 @@ mod tests {
         assert!(
             state.may_open(&host, now + OPEN_WINDOW),
             "a minute on, it may again"
+        );
+    }
+
+    #[test]
+    fn a_host_s_pending_panes_hold_back_only_that_host() {
+        let mut state = RemoteState::default();
+        let host: HostAlias = "devbox".parse().unwrap();
+        let other: HostAlias = "other".parse().unwrap();
+        let window = window::Id::unique();
+        for pane in 0..MAX_PENDING {
+            let pending = Pending {
+                window,
+                from: 1,
+                host: host.clone(),
+            };
+            state.pending.insert(100 + pane as PaneId, pending);
+        }
+        let now = Instant::now();
+        assert!(!state.may_open(&host, now), "too many of its own waiting");
+        assert!(
+            state.may_open(&other, now),
+            "another host's are not held back"
         );
     }
 

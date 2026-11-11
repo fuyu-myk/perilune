@@ -300,7 +300,12 @@ impl Reader {
                 }
                 Some(Marker::CommandStart { .. }) => self.running.store(true, Ordering::Release),
                 // A remote pane's names a session on its host, which the app looks to.
-                Some(Marker::OpenSession(id)) => opens.extend(id.parse::<SessionId>().ok()),
+                Some(Marker::OpenSession { id, key }) => {
+                    let vouched = key.as_deref().is_some_and(|key| marks.vouches(key));
+                    if super::remote::opens_session(self.remote, vouched) {
+                        opens.extend(id.parse::<SessionId>().ok());
+                    }
+                }
                 Some(Marker::OpenRemote { key, host }) => {
                     let vouched = marks.vouches(key);
                     remotes.extend(super::remote::asked_host(self.remote, vouched, host));
