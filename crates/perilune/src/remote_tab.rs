@@ -19,6 +19,9 @@ use crate::workspace::{WindowState, input_targets};
 /// Pastes into a pane on another machine are at most this long. A longer one could fill the
 /// link's queue, which ends the link rather than send typing with a gap in it.
 const MAX_REMOTE_PASTE: usize = 1024 * 1024;
+/// Remote panes programs may have opening at once, so output that asks again and again
+/// cannot start ssh after ssh.
+const MAX_PENDING: usize = 4;
 /// How long a host has to answer Copy Last Output.
 const OUTPUT_PATIENCE: Duration = Duration::from_secs(10);
 
@@ -27,6 +30,8 @@ const OUTPUT_PATIENCE: Duration = Duration::from_secs(10);
 pub struct RemoteState {
     /// Hosts already warned that logging out there ends their sessions.
     warned_linger: HashSet<HostAlias>,
+    /// Remote panes a program opened, with the window each joins once its session shows.
+    pending: HashMap<PaneId, window::Id>,
     /// Remote panes asked for their last output: the window that asked last, when, and how
     /// many questions are still unanswered. A link answers in order, so only the answer
     /// that leaves none unanswered is to the latest question.
@@ -168,6 +173,106 @@ impl App {
                 .into(),
         );
         false
+    }
+
+    /// `peri ssh` in pane `from` asked for a tab on `host`. Only a pane on this machine may
+    /// ask; the reader checked the request carried its key.
+    pub fn open_remote_from(&mut self, from: PaneId, host: HostAlias) -> Task<Message> {
+        if self.panes.get(&from).is_none_or(Pane::is_remote) {
+            return Task::none();
+        }
+        if let Some(window) = self.window_of_pane(from) {
+            self.open_remote_tab(window, host);
+        }
+        Task::none()
+    }
+
+    /// A program in remote pane `from` asked to show `session`, which is on the same host.
+    /// A pane showing it comes forward; else one joins a tab once its session shows, and is
+    /// dropped without a word if it is not running there.
+    pub fn open_remote_session(&mut self, from: PaneId, session: SessionId) -> Task<Message> {
+        let Some(host) = self.panes.get(&from).and_then(|pane| pane.host().cloned()) else {
+            return Task::none();
+        };
+        let Some(window) = self.window_of_pane(from) else {
+            return Task::none();
+        };
+        let shown = self
+            .panes
+            .values()
+            .find(|pane| pane.shows(Some(&host), session))
+            .map(|pane| pane.id);
+        if let Some(shown) = shown {
+            return self.bring_forward(shown);
+        }
+        let crowded = self.remote.pending.len() >= MAX_PENDING;
+        if crowded {
+            return Task::none();
+        }
+        let request = ProxyRequest::Attach {
+            id: session,
+            or_spawn: None,
+        };
+        let origin = RemoteOrigin {
+            ssh: SshSettings::new(&self.config.remote, &host),
+            host,
+            request,
+        };
+        let pane = self.start_pane(Origin::Remote(Box::new(origin)), Some(window));
+        self.remote.pending.insert(pane, window);
+        Task::none()
+    }
+
+    /// A pane a program opened has its session, so it joins a tab.
+    pub fn place_pending(&mut self, pane: PaneId) {
+        let Some(window) = self.remote.pending.remove(&pane) else {
+            return;
+        };
+        match self.windows.get_mut(&window) {
+            Some(state) => {
+                state.add_tab(pane);
+                self.save_layout();
+            }
+            None => self.drop_pending(pane),
+        }
+    }
+
+    /// Drops a pane a program opened whose session was not there, without a word. True
+    /// when `pane` was one.
+    pub fn failed_pending(&mut self, pane: PaneId) -> bool {
+        if self.remote.pending.remove(&pane).is_none() {
+            return false;
+        }
+        self.drop_pending(pane);
+        true
+    }
+
+    fn drop_pending(&mut self, pane: PaneId) {
+        if let Some(mut pane) = self.panes.remove(&pane) {
+            pane.detach();
+        }
+    }
+
+    fn window_of_pane(&self, pane: PaneId) -> Option<window::Id> {
+        self.floating_window(pane).or_else(|| {
+            crate::workspace::find_window(self.windows.iter(), pane).map(|(window, _)| window)
+        })
+    }
+
+    /// The tab showing `pane` comes to the front, with `pane` focused.
+    fn bring_forward(&mut self, pane: PaneId) -> Task<Message> {
+        let Some((window, tab)) = crate::workspace::find_window(self.windows.iter(), pane) else {
+            return Task::none();
+        };
+        if let Some(state) = self.windows.get_mut(&window) {
+            state.select(tab);
+            if let Some(tab) = state.active_tab_mut()
+                && let Some(handle) = tab.handle_of(pane)
+            {
+                tab.focus = handle;
+            }
+        }
+        window::gain_focus(window)
     }
 
     /// A tab with a new session on `host`, in its own shell and home folder.

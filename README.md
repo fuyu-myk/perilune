@@ -55,6 +55,7 @@ ln -sf "$PWD/target/release/peri" ~/.local/bin/peri
 | `peri attach TARGET` | Attach by id, name or id prefix; the previous client is told |
 | `peri list` | Running sessions, their state, directory and current job |
 | `peri layout NAME` | Open a named layout's tabs and splits (see [Layouts](#layouts)) |
+| `peri ssh HOST` | Open a tab in Perilune whose session runs on HOST (see [Remote tabs](#remote-tabs)) |
 | `peri rename TARGET NAME`, `peri kill TARGET`, `peri prune` | Manage sessions and clean up after crashes |
 
 Inside Perilune, `peri` is on PATH in every session, the copy that matches the app, and its tab completion loads automatically; elsewhere, add `peri completions zsh` (or `fish`, `bash`) to your shell's completions. Inside `peri attach`, Ctrl-\ detaches. Reattaching from a new SSH connection refreshes `SSH_AUTH_SOCK`, `DISPLAY` and similar variables in the running shell.
@@ -118,7 +119,7 @@ The shortcut names keys rather than the characters they type, so write `ctrl-shi
 
 ## Remote tabs
 
-New Remote Tab, in the palette or the menu bar, asks for a host as you would type it after `ssh` and opens a tab whose session runs there. Perilune runs your system ssh in batch mode, so the host must accept your keys or agent without a password, and starts `peri proxy` on it, so Perilune must be installed there too, with `peri` and `perilune-host` side by side in `~/.local/bin` or on its PATH. A remote tab's title starts with its host. Splitting a remote pane opens another on the same host, in its folder, while New Tab stays on this machine, and Copy Last Output asks the host. Closing a remote tab detaches, and its session keeps running on that host, where `peri` reaches it; the next launch reattaches it, or starts a new session in the same folder there if it has ended.
+New Remote Tab, in the palette or the menu bar, lists the hosts your `~/.ssh/config` names, or takes one as you would type it after `ssh`, and opens a tab whose session runs there; `peri ssh HOST` in a pane on this machine does the same. Perilune runs your system ssh in batch mode, so the host must accept your keys or agent without a password, and starts `peri proxy` on it, so Perilune must be installed there too, with `peri` and `perilune-host` side by side in `~/.local/bin` or on its PATH. A remote tab's title starts with its host. Splitting a remote pane opens another on the same host, in its folder, while New Tab stays on this machine, and Copy Last Output asks the host. Closing a remote tab detaches, and its session keeps running on that host, where `peri` reaches it; the next launch reattaches it, or starts a new session in the same folder there if it has ended.
 
 If the link drops, the remote session keeps running, and the pane stays dimmed on its last screen while it reconnects, trying again after 1, 2, 4, 8 and 16 seconds and then every 30, or at once on Retry Now or when the computer wakes. What you type meanwhile, up to 64 KiB, is sent once it is back. A link that goes silent is noticed within 45 seconds, or 10 after waking. Reconnecting stops when the host refuses your keys or its host key, Perilune there is missing or another version, the session ended while disconnected, or the host's name has not resolved for ten minutes.
 

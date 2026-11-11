@@ -125,6 +125,12 @@ impl PromptMarks {
         self.key = key;
     }
 
+    /// Whether `claimed` is the key this session's plugin marks with, which nothing else
+    /// printed in the pane can know.
+    pub fn vouches(&self, claimed: &str) -> bool {
+        self.key.as_ref().is_some_and(|key| key.matches(claimed))
+    }
+
     /// Readies for a chunk of output, whose images move lines further than their bytes.
     pub fn before_output(&mut self, bytes: &[u8]) {
         self.image_rows = image_rows(bytes);

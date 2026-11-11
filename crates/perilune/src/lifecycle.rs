@@ -238,12 +238,16 @@ impl App {
                 state.link = link;
                 self.save_layout();
                 self.send_held(pane, asked);
+                self.place_pending(pane);
                 if let Some(arrival) = arrival {
                     self.remote_arrived(pane, arrival);
                 }
             }
             AppEvent::Failed { pane, error } => {
                 self.abandoned.remove(&pane);
+                if self.failed_pending(pane) {
+                    return Task::none();
+                }
                 if let Some(pane) = self.panes.get_mut(&pane) {
                     pane.state = PaneState::Failed(error.clone());
                     pane.take_held();
@@ -272,7 +276,14 @@ impl App {
             }
             AppEvent::ClipboardWrite { pane, text } => return self.on_clipboard_write(pane, text),
             AppEvent::Bell(pane) => return self.attention_for(pane),
-            AppEvent::OpenSession { pane, session } => return self.open_session(pane, session),
+            // A remote pane's request names a session on its own host.
+            AppEvent::OpenSession { pane, session } => {
+                if self.panes.get(&pane).is_some_and(Pane::is_remote) {
+                    return self.open_remote_session(pane, session);
+                }
+                return self.open_session(pane, session);
+            }
+            AppEvent::OpenRemote { pane, host } => return self.open_remote_from(pane, host),
             AppEvent::OpenLayout { pane, tabs } => return self.open_sent_layout(pane, tabs),
             AppEvent::AgentsPanel(pane) => {
                 self.hide_agents_sidebar(pane);

@@ -83,6 +83,11 @@ pub enum AppEvent {
         pane: PaneId,
         session: SessionId,
     },
+    /// `peri ssh` in a pane on this machine asked for a tab on `host`, with the pane's key.
+    OpenRemote {
+        pane: PaneId,
+        host: perilune_proto::HostAlias,
+    },
     /// `peri layout` in a pane laid out running sessions as tabs.
     OpenLayout {
         pane: PaneId,
@@ -131,6 +136,7 @@ impl fmt::Debug for AppEvent {
             Self::Disconnected { pane, .. } => write!(f, "Disconnected({pane})"),
             Self::OpenSession { pane, session } => write!(f, "OpenSession({pane}, {session})"),
             Self::OpenLayout { pane, tabs } => write!(f, "OpenLayout({pane}, {})", tabs.len()),
+            Self::OpenRemote { pane, host } => write!(f, "OpenRemote({pane}, {host})"),
             Self::AgentsPanel(pane) => write!(f, "AgentsPanel({pane})"),
             Self::LogPanel(pane) => write!(f, "LogPanel({pane})"),
             Self::PanelClosed(pane) => write!(f, "PanelClosed({pane})"),

@@ -254,6 +254,7 @@ impl Reader {
         let mut cwd = None;
         let mut opens = Vec::new();
         let mut layouts = Vec::new();
+        let mut remotes = Vec::new();
         let mut panels = Vec::new();
         let mut screen = self
             .screen
@@ -278,8 +279,11 @@ impl Reader {
                     self.running.store(false, Ordering::Release)
                 }
                 Some(Marker::CommandStart { .. }) => self.running.store(true, Ordering::Release),
-                Some(Marker::OpenSession(id)) if !self.remote => {
-                    opens.extend(id.parse::<SessionId>().ok())
+                // A remote pane's names a session on its host, which the app looks to.
+                Some(Marker::OpenSession(id)) => opens.extend(id.parse::<SessionId>().ok()),
+                Some(Marker::OpenRemote { key, host }) => {
+                    let vouched = marks.vouches(key);
+                    remotes.extend(super::remote::asked_host(self.remote, vouched, host));
                 }
                 Some(Marker::OpenLayout(tabs)) if !self.remote => layouts.push(tabs.clone()),
                 Some(Marker::AgentsPanel) => panels.push(AppEvent::AgentsPanel(self.id)),
@@ -323,6 +327,12 @@ impl Reader {
             events::send(AppEvent::OpenLayout {
                 pane: self.id,
                 tabs,
+            });
+        }
+        for host in remotes {
+            events::send(AppEvent::OpenRemote {
+                pane: self.id,
+                host,
             });
         }
         screen.flush_expired_sync();

@@ -238,7 +238,15 @@ impl Reader {
             self.went();
             return None;
         }
-        let comes_back = matches!(way.request, ProxyRequest::Attach { .. });
+        // Only a pane coming back after a relaunch keeps trying; one a program opened is
+        // dropped when its session is not there.
+        let comes_back = matches!(
+            way.request,
+            ProxyRequest::Attach {
+                or_spawn: Some(_),
+                ..
+            }
+        );
         let now = Instant::now();
         if comes_back && after_failure(&err, &way.host, None, now) == Next::Retry {
             return self.reconnect(way, err.to_string());

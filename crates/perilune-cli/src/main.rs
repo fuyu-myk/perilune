@@ -23,6 +23,7 @@ mod proxy;
 mod secrets;
 mod sessions;
 mod shell_init;
+mod ssh_cmd;
 mod suggest;
 mod theme_import;
 mod trust;
@@ -78,6 +79,8 @@ enum Command {
         #[arg(long)]
         ids: bool,
     },
+    /// Open a tab in Perilune whose session runs on HOST, reached over ssh.
+    Ssh { host: String },
     /// Rename a session, or clear its name.
     Rename {
         target: String,
@@ -229,6 +232,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         } => sessions::new(&paths, name, cwd, detached, command),
         Command::Layout(args) => layout_cmd::run(&paths, args),
         Command::List { ids } => sessions::list(&paths, ids),
+        Command::Ssh { host } => ssh_cmd::run(&paths, &host),
         Command::Rename { target, name } => sessions::rename(&paths, &target, name),
         Command::Kill { target } => sessions::kill(&paths, &target),
         Command::Prune => sessions::prune(&paths),

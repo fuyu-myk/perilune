@@ -73,6 +73,16 @@ impl Reader {
     }
 }
 
+/// The host `peri ssh` asked for, if the request counts: it must carry the pane's own key,
+/// come from a pane on this machine, as one on another may not make this machine connect
+/// anywhere, and name a host as ssh may be given one.
+pub(super) fn asked_host(remote_pane: bool, vouched: bool, host: &str) -> Option<HostAlias> {
+    if remote_pane || !vouched {
+        return None;
+    }
+    host.parse().ok()
+}
+
 impl Pane {
     /// Ends a remote session over the pane's own link, the only way to reach it.
     pub fn end_remote(&self) {
@@ -95,6 +105,17 @@ mod tests {
     use super::*;
     use crate::colors::RenderPalette;
     use crate::pane::{Origin, Pane, PaneState, StartOptions};
+
+    #[test]
+    fn only_a_keyed_request_from_a_pane_here_naming_a_plain_host_counts() {
+        let devbox: HostAlias = "devbox".parse().unwrap();
+        assert_eq!(asked_host(false, true, "devbox"), Some(devbox));
+        assert_eq!(asked_host(false, false, "devbox"), None, "a wrong key");
+        assert_eq!(asked_host(true, true, "devbox"), None, "a remote pane");
+        for hostile in ["-oProxyCommand=sh", "a;b", "$(id)", ""] {
+            assert_eq!(asked_host(false, true, hostile), None, "{hostile:?}");
+        }
+    }
 
     fn remote_pane(home: &std::path::Path, request: ProxyRequest) -> Pane {
         let paths = Paths::from_lookup(|key| (key == "HOME").then(|| home.into())).unwrap();
