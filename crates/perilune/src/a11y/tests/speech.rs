@@ -110,7 +110,8 @@ fn a_command_ending_is_said_assertively_after_the_caret_moves_and_again_when_rep
     }
     assert_eq!(
         tree.state().focus().map(|node| node.role()),
-        Some(Role::MultilineTextInput)
+        Some(Role::Group),
+        "focus on the pane by its name"
     );
     let quiet = deliver(&mut live, &scene, true, &mut tree);
     assert_eq!(quiet, [Vec::new()], "nothing new, nothing said");
@@ -187,7 +188,7 @@ fn an_ending_beside_moves_nothing_in_the_focused_pane() {
     }
     let first = tree::build(&scene, &reading.texts, None);
     let mut tree = Tree::new(
-        reading.cache.update(ids::WINDOW, first.focus, first.nodes),
+        reading.cache.update(ids::WINDOW, ids::pane(2), first.nodes),
         true,
     );
     // Pane 1's command ends: the session says so, and its prompt comes back.

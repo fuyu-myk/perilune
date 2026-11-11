@@ -8,7 +8,6 @@
 mod actions;
 mod deliver;
 mod extras;
-mod focus;
 mod overlays;
 mod pane;
 mod platform;
@@ -158,14 +157,10 @@ struct Reading {
     landed_after: Option<Instant>,
     /// When the tree was last looked at.
     looked_at: Option<Instant>,
-    /// How focus lands on a pane.
-    style: focus::Style,
     /// When a key was last typed at the focused pane, and when a screen reader last
     /// stepped into a pane's text.
     typed: Option<Instant>,
     entered: Option<(PaneId, Instant)>,
-    /// An ending holding focus.
-    held: Option<focus::Held>,
     /// New lines said as they come, where there are no marks.
     lines: speak::Lines,
     /// The notice and each pane card's news last said, so each is said once.
@@ -287,11 +282,7 @@ pub fn on_event(app: &mut App, event: AccessEvent) -> Task<Message> {
             app.a11y.wake(Instant::now());
             // The mode first, so the new window is sent its tree once.
             switch_mode(app, platform::voiceover_on());
-            let reading = Reading {
-                style: focus::style(),
-                ..Reading::default()
-            };
-            app.a11y.reading.insert(window, reading);
+            app.a11y.reading.insert(window, Reading::default());
             push(app, window);
             Task::none()
         }
@@ -582,10 +573,8 @@ fn push(app: &mut App, window: window::Id) {
             app.a11y.announced_at = Some(now);
         }
         // Lines or an announcement still to say, or one to take away, need another tick.
-        let more = reading.lines.waiting()
-            || reading.pending.is_some()
-            || reading.announcement.is_some()
-            || reading.held.is_some();
+        let more =
+            reading.lines.waiting() || reading.pending.is_some() || reading.announcement.is_some();
         if more {
             app.a11y.dirty = true;
         }

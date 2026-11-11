@@ -11,7 +11,7 @@ use perilune_a11y::ids;
 use super::super::Reading;
 use super::super::pane::{Carets, Look};
 use super::super::scene::{self, PaneFacts, Source};
-use super::{frame, node, pane, split_window, write};
+use super::{frame, pane, split_window};
 use crate::marks::LastCommand;
 use crate::pane::{Pane, PaneId};
 use crate::workspace::{Tab, WindowState};
@@ -30,7 +30,7 @@ pub(super) enum Told {
 }
 
 #[derive(PartialEq)]
-enum Value {
+pub(super) enum Value {
     Bool(bool),
     Number(f64),
     Text(String),
@@ -63,7 +63,7 @@ fn label(node: &NodeRef) -> Option<String> {
 }
 
 /// The node's AXValue.
-fn value(node: &NodeRef) -> Option<Value> {
+pub(super) fn value(node: &NodeRef) -> Option<Value> {
     if let Some(toggled) = node.toggled() {
         return Some(Value::Bool(toggled != Toggled::False));
     }
@@ -235,8 +235,6 @@ pub(super) struct Window {
     pub(super) carets: Carets,
     pub(super) reading: Reading,
     pub(super) tree: Option<Tree>,
-    /// What shows over the window and beside its panes, as the app would gather it.
-    pub(super) extras: super::super::extras::Extras,
 }
 
 impl Window {
@@ -250,7 +248,6 @@ impl Window {
             carets: Carets::default(),
             reading: Reading::default(),
             tree: None,
-            extras: super::super::extras::Extras::default(),
         }
     }
 
@@ -260,8 +257,7 @@ impl Window {
 
     /// One look at `now`, returning what each update told macOS.
     pub(super) fn look(&mut self, panes: &[&Pane], now: Instant) -> Vec<Vec<Told>> {
-        let mut scene = scene::gather(&self.state, &frame(false), &Named(&self.names));
-        scene.extras = self.extras.clone();
+        let scene = scene::gather(&self.state, &frame(false), &Named(&self.names));
         for shown in panes {
             let placed = scene
                 .panes()
@@ -310,67 +306,6 @@ pub(super) fn false_ended() -> LastCommand {
         ended: true,
         exit: Some(1),
     }
-}
-
-/// `sleep 2; false` runs in pane 1; a second later a click focuses pane 2; a second after
-/// that the command ends. Pane 2 is told of focus once and of nothing else, and the
-/// ending is said on its own once focus has had time to be spoken.
-#[test]
-fn a_click_on_another_pane_is_told_once_and_the_ending_follows_once_it_is_spoken() {
-    let start = Instant::now();
-    let at = |millis: u64| start + Duration::from_millis(millis);
-    let one = pane(1, "$ sleep 2; false\r\n");
-    let two = pane(2, "$ cat notes\r\nhello\r\n$ ");
-    let mut window = Window::new(split_window(), &[(1, "sleep 2; false"), (2, "notes")]);
-    window.focus(1);
-    window.carets.typed(1, at(0));
-    let mut heard = Vec::new();
-    for tick in (0..=3000).step_by(100) {
-        let now = at(tick);
-        if tick == 1000 {
-            window.focus(2);
-        }
-        if tick == 2000 {
-            write(&one, "$ ");
-            window.names.insert(1, "fish".to_owned());
-            window.carets.moves(1, now);
-            window.reading.announce_endings(1, vec![(1, false_ended())]);
-        }
-        for mut told in window.look(&[&one, &two], now) {
-            if !told.is_empty() {
-                told.sort();
-                heard.push((tick, told));
-            }
-        }
-    }
-    let (first, second) = (ids::terminal(1), ids::terminal(2));
-    assert_eq!(
-        heard,
-        [
-            (1000, vec![Told::Focus(second), Told::Title(ids::TAB_PANEL)]),
-            (
-                2000,
-                vec![
-                    Told::Value(first),
-                    Told::SelectedText(first),
-                    Told::Title(first)
-                ]
-            ),
-            (2500, vec![Told::Announce(ENDED.to_owned(), true)]),
-            (2600, vec![Told::Destroyed(ids::announcement(1))]),
-        ]
-    );
-    let tree = window.tree.as_ref().expect("a tree");
-    let focused = node(tree, second);
-    assert!(
-        value(&focused).is_none(),
-        "focus says the pane's name, not its whole screen"
-    );
-    assert!(focused.is_read_only());
-    assert!(
-        focused.document_range().text().contains("hello"),
-        "the screen is still there to read"
-    );
 }
 
 /// Focus moving just after an ending went out cuts it short, so it is said once more

@@ -15,7 +15,7 @@ fn spot() -> Rectangle {
     Rectangle::new(Point::new(10.0, 40.0), Size::new(100.0, 20.0))
 }
 
-pub(super) fn palette() -> Palette {
+fn palette() -> Palette {
     Palette {
         label: "Type a command".to_owned(),
         query: "spl".to_owned(),
@@ -190,7 +190,7 @@ fn agents_the_notice_and_a_pane_card_read_with_their_buttons() {
     let panel = node(&tree, ids::TAB_PANEL);
     assert_eq!(
         child_ids(&panel),
-        [ids::terminal(1), ids::card(1), ids::terminal(2)],
+        [ids::pane(1), ids::card(1), ids::pane(2)],
         "a card follows its pane"
     );
     let card = node(&tree, ids::card(1));

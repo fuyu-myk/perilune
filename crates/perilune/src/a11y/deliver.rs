@@ -2,11 +2,12 @@
 
 use std::time::{Duration, Instant};
 
+use perilune_a11y::accesskit::NodeId;
 use perilune_a11y::diff::TreeCache;
 use perilune_a11y::ids::{self, Target};
 
 use super::scene::Scene;
-use super::{ANNOUNCE_EVERY, FOCUS_SETTLES, Reading, focus, speak, tree};
+use super::{ANNOUNCE_EVERY, FOCUS_SETTLES, Reading, speak, tree};
 
 /// Sends `scene`'s tree through `send`, taking away the announcement sent last time. A
 /// waiting announcement follows in an update of its own, so it is raised after the caret
@@ -14,10 +15,9 @@ use super::{ANNOUNCE_EVERY, FOCUS_SETTLES, Reading, focus, speak, tree};
 /// it. It waits a second after the one `announced_at`, and until focus has stayed put
 /// a moment, however focus moved: what a screen reader says of focus moving would cut it
 /// short too, so endings focus moved soon after are said once more unless something
-/// newer waits. Endings are worded for where focus is as they go out. In the hold style
-/// an ending due while focus on a pane settles does not wait: it takes focus as a status,
-/// and hands it back after a moment, or a key once it has had a second. Returns whether
-/// one went out.
+/// newer waits. Endings are worded for where focus is as they go out. Focus on a pane
+/// lands on its group, named after it, until a key or a screen reader steps into its
+/// text. Returns whether an announcement went out.
 pub(super) fn deliver(
     reading: &mut Reading,
     scene: &Scene,
@@ -26,8 +26,7 @@ pub(super) fn deliver(
     mut send: impl FnMut(&mut TreeCache, tree::Built),
 ) -> bool {
     reading.announcement = None;
-    let grouped = reading.style == focus::Style::Group;
-    let mut built = tree::build_as(scene, &reading.texts, None, grouped);
+    let mut built = tree::build(scene, &reading.texts, None);
     let natural = built.focus;
     // The first focus sent is where a screen reader starts, not a move.
     if reading
@@ -37,7 +36,6 @@ pub(super) fn deliver(
     {
         // The move came after the last look, so anything since that look came after it.
         reading.landed_after = Some(reading.looked_at.unwrap_or(now));
-        reading.held = None;
         let cut = reading
             .said
             .take()
@@ -47,15 +45,6 @@ pub(super) fn deliver(
         }
     }
     reading.looked_at = Some(now);
-    let after = |at: Option<Instant>, since: Instant| at.is_some_and(|at| at > since);
-    if let Some(held) = &reading.held {
-        let held_for = now.saturating_duration_since(held.since);
-        if held_for >= focus::HOLD
-            || (held_for >= focus::HOLD_AT_LEAST && after(reading.typed, held.since))
-        {
-            reading.held = None;
-        }
-    }
     // Stepping into a pane's text counts only for the pane focus is on.
     let entered = reading
         .entered
@@ -64,33 +53,15 @@ pub(super) fn deliver(
     let into_text = [reading.typed, entered].into_iter().any(|at| {
         reading
             .landed_after
-            .map_or(at.is_some(), |landed| after(at, landed))
+            .map_or(at.is_some(), |landed| at.is_some_and(|at| at > landed))
     });
-    let placed = focus::place(reading.style, natural, into_text);
-    if let Some(held) = &reading.held {
-        built = tree::build_as(scene, &reading.texts, Some(&held.status), grouped);
-        built.focus = held.status.0;
-        send_tree(reading, built, now, &mut send);
-        return false;
-    }
+    let placed = place(natural, into_text);
     built.focus = placed;
     send_tree(reading, built, now, &mut send);
     let since = |at: Option<Instant>, wait: Duration| {
         at.is_none_or(|at| now.saturating_duration_since(at) >= wait)
     };
-    if !since(announced_at, ANNOUNCE_EVERY) {
-        return false;
-    }
-    let settled = since(reading.focus_moved_at, FOCUS_SETTLES);
-    // Only over a pane: a field or dialog with the keyboard keeps it.
-    let on_pane = matches!(ids::target(natural), Some(Target::Terminal(_)));
-    let hold = reading.style == focus::Style::Hold
-        && on_pane
-        && reading
-            .pending
-            .as_ref()
-            .is_some_and(speak::Pending::is_ending);
-    if !settled && !hold {
+    if !since(announced_at, ANNOUNCE_EVERY) || !since(reading.focus_moved_at, FOCUS_SETTLES) {
         return false;
     }
     let Some(next) = reading.pending.take() else {
@@ -106,26 +77,32 @@ pub(super) fn deliver(
         };
         (now, again)
     });
-    let id = ids::announcement(next.sequence);
-    if !settled {
-        let status = focus::status(id, &words);
-        let mut built = tree::build_as(scene, &reading.texts, Some(&status), grouped);
-        built.focus = id;
-        reading.held = Some(focus::Held { since: now, status });
-        send_tree(reading, built, now, &mut send);
-        return true;
-    }
-    let node = (id, perilune_a11y::speech::announcement(&words, live));
-    let mut built = tree::build_as(scene, &reading.texts, Some(&node), grouped);
+    let node = (
+        ids::announcement(next.sequence),
+        perilune_a11y::speech::announcement(&words, live),
+    );
+    let mut built = tree::build(scene, &reading.texts, Some(&node));
     built.focus = placed;
     reading.announcement = Some(node);
     send_tree(reading, built, now, &mut send);
     true
 }
 
+/// Where focus goes, given where it lands of its own accord: a pane's group, which a
+/// screen reader names the pane by, until its text is stepped into. A focused text area
+/// is read out whole, so focus moving between panes says only their names.
+fn place(natural: NodeId, into_text: bool) -> NodeId {
+    match ids::target(natural) {
+        Some(Target::Terminal(pane)) if !into_text && natural == ids::terminal(pane) => {
+            ids::pane(pane)
+        }
+        _ => natural,
+    }
+}
+
 /// Sends a tree, noting when the focus a screen reader is told of moves. Every move
-/// counts, the user's or not, into a pane's text or back from a status: a screen reader
-/// speaks each, which would cut an announcement short.
+/// counts, the user's or a step into a pane's text: a screen reader speaks each, which
+/// would cut an announcement short.
 fn send_tree(
     reading: &mut Reading,
     built: tree::Built,
@@ -140,4 +117,17 @@ fn send_tree(
         reading.focus_moved_at = Some(now);
     }
     send(&mut reading.cache, built);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_panes_group_takes_focus_until_its_text_is_stepped_into() {
+        let terminal = ids::terminal(2);
+        assert_eq!(place(terminal, false), ids::pane(2));
+        assert_eq!(place(terminal, true), terminal);
+        assert_eq!(place(ids::PALETTE, false), ids::PALETTE);
+    }
 }

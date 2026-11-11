@@ -203,7 +203,7 @@ fn the_first_tree_replaces_the_placeholder_a_reader_was_handed() {
 }
 
 #[test]
-fn split_panes_are_terminals_in_reading_order_inside_the_padding() {
+fn split_panes_are_named_groups_in_reading_order_holding_terminals_inside_the_padding() {
     let mut tab = Tab::new(1);
     tab.split(Axis::Horizontal, 2);
     tab.focus = tab.handle_of(1).expect("pane 1");
@@ -217,15 +217,21 @@ fn split_panes_are_terminals_in_reading_order_inside_the_padding() {
     assert_eq!(panel.role(), Role::TabPanel);
     assert_eq!(
         child_ids(&panel),
-        [ids::terminal(1), ids::terminal(3), ids::terminal(2)],
+        [ids::pane(1), ids::pane(3), ids::pane(2)],
         "the top row first"
     );
+    let group = node(&tree, ids::pane(3));
+    assert_eq!(group.role(), Role::Group);
+    assert_eq!(group.label().as_deref(), Some("shell 3, pane 2 of 3"));
+    assert_eq!(group.description().as_deref(), Some("broadcasting"));
+    assert_eq!(child_ids(&group), [ids::terminal(3)]);
     let right = node(&tree, ids::terminal(3));
     assert_eq!(right.label().as_deref(), Some("shell 3, pane 2 of 3"));
-    assert_eq!(right.description().as_deref(), Some("broadcasting"));
-    assert!(right.supports_action(Action::Focus, &|_| {
-        accesskit_consumer::FilterResult::Include
-    }));
+    for focusable in [&group, &right] {
+        assert!(focusable.supports_action(Action::Focus, &|_| {
+            accesskit_consumer::FilterResult::Include
+        }));
+    }
     assert_eq!(tree.state().focus().map(|node| node.id()), Some(right.id()));
     let placed = scene
         .panes()
@@ -243,7 +249,7 @@ fn a_zoomed_pane_is_the_only_terminal() {
     state.tabs[0].grid.maximize(zoomed);
     let tree = consumer(&gather(&state), &HashMap::new());
     let panel = node(&tree, ids::TAB_PANEL);
-    assert_eq!(child_ids(&panel), [ids::terminal(1)]);
+    assert_eq!(child_ids(&panel), [ids::pane(1)]);
     let terminal = node(&tree, ids::terminal(1));
     assert_eq!(
         terminal.label().as_deref(),
@@ -493,9 +499,9 @@ fn a_pane_met_twice_is_one_terminal_and_the_tree_holds() {
     state.floating = Some(1);
     let tree = consumer(&gather(&state), &HashMap::new());
     let panel = node(&tree, ids::TAB_PANEL);
-    assert_eq!(child_ids(&panel), [ids::terminal(1), ids::terminal(2)]);
+    assert_eq!(child_ids(&panel), [ids::pane(1), ids::pane(2)]);
     assert!(
-        !child_ids(&tree.state().root()).contains(&ids::terminal(1)),
+        !child_ids(&tree.state().root()).contains(&ids::pane(1)),
         "not floating as well"
     );
 }

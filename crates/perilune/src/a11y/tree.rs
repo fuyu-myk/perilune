@@ -1,6 +1,7 @@
 //! The tree a window shows a screen reader, built from its scene: the window, titled as
 //! the app titles it, holding the tab bar's tabs and chips, the front tab's panes as
-//! terminals reading their text, a floating pane, and the latest announcement.
+//! groups named after them, each holding a terminal reading its text, a floating pane,
+//! and the latest announcement.
 
 use std::collections::{HashMap, HashSet};
 
@@ -21,24 +22,14 @@ pub struct Built {
 }
 
 /// The window's whole tree. `texts` holds each pane's text, and the announcement comes
-/// last, after everything it speaks of. A node only ever has one parent, which a screen
-/// reader's tree insists on, so anything met twice is left out the second time.
-#[cfg(test)]
+/// last, after everything it speaks of. Each pane is a group named after it, holding its
+/// terminal. A node only ever has one parent, which a screen reader's tree insists on, so
+/// anything met twice is left out the second time. Focus is where it lands of its own
+/// accord, on a pane's terminal.
 pub fn build(
     scene: &Scene,
     texts: &HashMap<PaneId, PaneText>,
     announcement: Option<&(NodeId, Node)>,
-) -> Built {
-    build_as(scene, texts, announcement, false)
-}
-
-/// As `build`, with each pane's terminal held in a group named after the pane when
-/// `grouped`. Focus is where it lands of its own accord, on the terminal.
-pub fn build_as(
-    scene: &Scene,
-    texts: &HashMap<PaneId, PaneText>,
-    announcement: Option<&(NodeId, Node)>,
-    grouped: bool,
 ) -> Built {
     let mut nodes = Vec::new();
     let mut children = Vec::new();
@@ -63,7 +54,7 @@ pub fn build_as(
         .iter()
         .filter(|placed| met.insert(ids::terminal(placed.pane)))
         .flat_map(|placed| {
-            let terminal = terminal(placed, texts, grouped, &mut nodes);
+            let terminal = terminal(placed, texts, &mut nodes);
             [Some(terminal), card_of(placed.pane)]
         })
         .flatten()
@@ -78,7 +69,7 @@ pub fn build_as(
         .as_ref()
         .filter(|floating| met.insert(ids::terminal(floating.pane)))
     {
-        children.push(terminal(floating, texts, grouped, &mut nodes));
+        children.push(terminal(floating, texts, &mut nodes));
         children.extend(card_of(floating.pane));
     }
     children.extend(added.children);
@@ -101,12 +92,11 @@ pub fn build_as(
     Built { nodes, focus }
 }
 
-/// A pane's terminal with its runs, held in a group when `grouped`, returning the id of
-/// the outermost.
+/// A pane's terminal with its runs, held in a group named after the pane, returning the
+/// group's id.
 fn terminal(
     placed: &Placed,
     texts: &HashMap<PaneId, PaneText>,
-    grouped: bool,
     nodes: &mut Vec<(NodeId, Node)>,
 ) -> NodeId {
     static NONE: Runs = Runs {
@@ -130,9 +120,6 @@ fn terminal(
     node.add_action(Action::Focus);
     nodes.push((id, node));
     nodes.extend(runs.nodes.iter().cloned());
-    if !grouped {
-        return id;
-    }
     let mut group = Node::new(Role::Group);
     group.set_label(placed.label.as_str());
     if !description.is_empty() {
