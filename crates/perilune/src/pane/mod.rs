@@ -177,6 +177,7 @@ impl Pane {
             Origin::Remote(remote) => Some(Machine {
                 host: remote.host.clone(),
                 hostname: None,
+                reported: None,
             }),
             Origin::New(_) | Origin::Attach(_) => None,
         };

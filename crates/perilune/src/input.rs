@@ -274,7 +274,7 @@ impl App {
             }
             PointerKind::Press(PointerButton::Left) if pointer.modifiers.logo() => {
                 if let Some(uri) = link_at(screen.term(), point) {
-                    link_problem = open_link(&uri).err();
+                    link_problem = open_link(&uri, pane.is_remote()).err();
                 }
             }
             PointerKind::Press(PointerButton::Left) => {
@@ -502,8 +502,9 @@ fn link_at<T>(term: &Term<T>, point: Point) -> Option<String> {
         .map(|link| link.uri().to_owned())
 }
 
-/// Web links open in the browser. Local files are only revealed, so a link can never launch one.
-pub(crate) fn open_link(uri: &str) -> Result<(), String> {
+/// Web links open in the browser. Local files are only revealed, so a link can never launch
+/// one, and never from a pane on another machine, whose files are not here.
+pub(crate) fn open_link(uri: &str, remote: bool) -> Result<(), String> {
     let opener = if cfg!(target_os = "macos") {
         "/usr/bin/open"
     } else {
@@ -512,6 +513,9 @@ pub(crate) fn open_link(uri: &str) -> Result<(), String> {
     let mut command = std::process::Command::new(opener);
     match link_target(uri) {
         Some(LinkTarget::Web) => command.arg(uri),
+        Some(LinkTarget::LocalFile(_)) if remote => {
+            return Err("The file is on the remote machine, not this one.".to_owned());
+        }
         Some(LinkTarget::LocalFile(path)) if !path.exists() => {
             return Err(format!(
                 "The link points to {}, which does not exist.",
@@ -713,6 +717,12 @@ mod tests {
         ] {
             assert!(!moves_selection(other), "{other:?}");
         }
+    }
+
+    #[test]
+    fn a_remote_pane_s_file_links_are_refused() {
+        let refused = open_link("file:///etc/hosts", true).unwrap_err();
+        assert_eq!(refused, "The file is on the remote machine, not this one.");
     }
 
     #[test]

@@ -27,7 +27,10 @@ pub fn shell<T>(pane: &Pane, term: &Term<T>, blocks: &[Block]) -> Shell {
         copy_mode: crate::copy_mode::is_on(term),
         waiting: command::waiting(term, blocks),
         bracketed: term.mode().contains(TermMode::BRACKETED_PASTE),
-        remote: pane.remote.is_some(),
+        remote: pane
+            .machine
+            .as_ref()
+            .map_or(pane.remote.is_some(), |machine| !machine.shell_at_home()),
     }
 }
 

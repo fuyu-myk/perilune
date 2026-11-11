@@ -3,7 +3,7 @@
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use perilune_proto::CommandRecord;
+use perilune_proto::{CommandRecord, HostAlias};
 use perilune_safety::text::strip;
 
 use crate::agents::Notice;
@@ -78,10 +78,8 @@ impl App {
             return;
         }
         self.last_notification = Some(Instant::now());
-        let title = match record.exit_code {
-            Some(0) | None => "Command finished".to_owned(),
-            Some(code) => format!("Command failed with status {code}"),
-        };
+        let host = self.panes.get(&pane).and_then(crate::pane::Pane::host);
+        let title = finished_title(record.exit_code, host);
         let command = record
             .command
             .as_deref()
@@ -89,6 +87,16 @@ impl App {
             .unwrap_or_default();
         let body = format!("{command} ({})", human_duration(record.duration_ms));
         show(&title, body.trim_start());
+    }
+}
+
+/// What a notification for a finished command is titled, naming the host of a remote pane.
+fn finished_title(exit_code: Option<i32>, host: Option<&HostAlias>) -> String {
+    match (exit_code, host) {
+        (Some(0) | None, None) => "Command finished".to_owned(),
+        (Some(code), None) => format!("Command failed with status {code}"),
+        (Some(0) | None, Some(host)) => format!("Finished on {host}"),
+        (Some(code), Some(host)) => format!("Failed on {host} with status {code}"),
     }
 }
 
@@ -130,6 +138,21 @@ pub fn show(title: &str, body: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_remote_pane_s_command_is_said_to_finish_on_its_host() {
+        let host: HostAlias = "devbox".parse().unwrap();
+        assert_eq!(finished_title(Some(0), None), "Command finished");
+        assert_eq!(
+            finished_title(Some(2), None),
+            "Command failed with status 2"
+        );
+        assert_eq!(finished_title(None, Some(&host)), "Finished on devbox");
+        assert_eq!(
+            finished_title(Some(2), Some(&host)),
+            "Failed on devbox with status 2"
+        );
+    }
 
     #[test]
     fn durations_read_naturally() {

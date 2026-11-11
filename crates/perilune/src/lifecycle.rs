@@ -270,8 +270,9 @@ impl App {
                 if let Some(pane) = self.panes.get_mut(&pane) {
                     pane.cwd = Some(path);
                     // A remote pane stays on its host, whatever its shell says.
-                    if !pane.is_remote() {
-                        pane.remote = remote;
+                    match &mut pane.machine {
+                        Some(machine) => machine.reported = remote,
+                        None => pane.remote = remote,
                     }
                 }
             }

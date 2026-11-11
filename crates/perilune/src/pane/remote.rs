@@ -23,6 +23,24 @@ pub struct Arrival {
 pub struct Machine {
     pub host: HostAlias,
     pub hostname: Option<String>,
+    /// The machine the shell last said it is on, reporting its folder.
+    pub reported: Option<String>,
+}
+
+impl Machine {
+    /// Whether the shell last said it is on the session's own machine, by the name its
+    /// proxy gave, so Run Again types to that shell and not one it reached with ssh.
+    pub fn shell_at_home(&self) -> bool {
+        let (Some(name), Some(reported)) = (&self.hostname, &self.reported) else {
+            return false;
+        };
+        !reported.is_empty()
+            && (name.eq_ignore_ascii_case(reported)
+                || name
+                    .split('.')
+                    .next()
+                    .is_some_and(|short| short.eq_ignore_ascii_case(reported)))
+    }
 }
 
 /// A host, how to reach it, and what to ask the proxy there.
@@ -55,8 +73,8 @@ impl Reader {
         let (mut connection, hello) = way.reach()?;
         let info = connection.info().clone();
         // The remote session's own key, which its proxy asked for apart from the link, and
-        // trusted for this pane alone: its commands can be copied, though Run Again stays
-        // off in remote panes.
+        // trusted for this pane alone: its commands can be copied, and run again while its
+        // shell is on the host itself.
         let key = connection.mark_key()?;
         self.marks
             .lock()
@@ -206,6 +224,26 @@ mod tests {
             (machine.host.as_str(), machine.hostname.as_deref()),
             ("devbox", None)
         );
+    }
+
+    #[test]
+    fn run_again_counts_the_shell_at_home_only_by_the_name_its_proxy_gave() {
+        let machine = |hostname: Option<&str>, reported: Option<&str>| Machine {
+            host: "devbox".parse().unwrap(),
+            hostname: hostname.map(Into::into),
+            reported: reported.map(Into::into),
+        };
+        assert!(machine(Some("devbox.lan"), Some("devbox.lan")).shell_at_home());
+        assert!(machine(Some("devbox.lan"), Some("DEVBOX")).shell_at_home());
+        for (hostname, reported) in [
+            (Some("devbox.lan"), Some("inner")),
+            (Some("devbox.lan"), Some("")),
+            (Some("devbox.lan"), None),
+            (None, Some("devbox")),
+        ] {
+            let away = machine(hostname, reported);
+            assert!(!away.shell_at_home(), "{hostname:?} {reported:?}");
+        }
     }
 
     fn spawn() -> perilune_proto::RemoteSpawn {

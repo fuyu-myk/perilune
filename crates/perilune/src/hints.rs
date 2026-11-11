@@ -221,7 +221,11 @@ impl App {
         }
         match hint.kind {
             Kind::Url => {
-                if let Err(err) = crate::input::open_link(&hint.text) {
+                let remote = self
+                    .panes
+                    .get(&pane)
+                    .is_some_and(crate::pane::Pane::is_remote);
+                if let Err(err) = crate::input::open_link(&hint.text, remote) {
                     self.notice = Some(err.into());
                 }
             }

@@ -385,7 +385,8 @@ impl Reader {
             events::send(AppEvent::WorkingDirectory {
                 pane: self.id,
                 path,
-                remote: (!perilune_pty::is_local_host(&host)).then_some(host),
+                // A remote pane's shell is checked against its own host's name instead.
+                remote: (self.remote || !perilune_pty::is_local_host(&host)).then_some(host),
             });
         }
         if !hits.is_empty() {

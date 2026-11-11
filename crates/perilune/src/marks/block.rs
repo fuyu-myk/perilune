@@ -72,12 +72,12 @@ pub struct Shell {
     pub waiting: bool,
     /// The shell asked for pastes to be bracketed.
     pub bracketed: bool,
-    /// The shell is on another machine, reached over ssh.
+    /// The shell is on a machine other than its session's, reached over ssh.
     pub remote: bool,
 }
 
-/// Run Again types a finished block's command at the prompt, so only while this
-/// machine's shell waits at an empty one.
+/// Run Again types a finished block's command at the prompt, so only while the session's
+/// own shell waits at an empty one.
 pub fn can_run_again(block: &Block, shell: Shell) -> bool {
     block.state == BlockState::Finished
         && block
