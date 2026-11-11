@@ -42,8 +42,8 @@ pub fn focus(key: u64, focused: bool) {
 
 /// News each time VoiceOver turns on or off, as events, until the watch is dropped.
 pub fn watch_voiceover() -> Option<perilune_macos::voiceover::VoiceOverWatch> {
-    perilune_macos::voiceover::watch_voiceover(|on| {
-        events::send(AppEvent::Access(AccessEvent::VoiceOver(on)));
+    perilune_macos::voiceover::watch_voiceover(|| {
+        events::send(AppEvent::Access(AccessEvent::VoiceOverChanged));
     })
     .inspect_err(|err| eprintln!("perilune: VoiceOver turning off will go unnoticed: {err}"))
     .ok()

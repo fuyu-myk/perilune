@@ -52,8 +52,9 @@ pub enum AccessEvent {
     Activated(window::Id),
     /// A screen reader asked for something to be done in `window`.
     Action(window::Id, ActionRequest),
-    /// VoiceOver turned on or off.
-    VoiceOver(bool),
+    /// VoiceOver or Switch Control turned on or off; how they stand now is read here, on
+    /// the main thread, as news from AppKit's threads can come out of order.
+    VoiceOverChanged,
 }
 
 #[derive(Debug, Clone)]
@@ -260,8 +261,8 @@ pub fn on_event(app: &mut App, event: AccessEvent) -> Task<Message> {
             push(app, window);
             Task::none()
         }
-        AccessEvent::VoiceOver(on) => {
-            switch_mode(app, on);
+        AccessEvent::VoiceOverChanged => {
+            switch_mode(app, platform::voiceover_on());
             Task::none()
         }
         AccessEvent::Action(window, request) => actions::perform(app, window, &request),

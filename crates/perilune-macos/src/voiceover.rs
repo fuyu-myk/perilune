@@ -14,11 +14,12 @@ pub fn voiceover_on() -> bool {
     platform::on()
 }
 
-/// Calls `changed` with whether VoiceOver or Switch Control is on each time either turns
-/// on or off, until the watch is dropped. It is called from inside AppKit, on whichever thread AppKit tells of the
-/// change, so it must not call back in here.
+/// Calls `changed` each time VoiceOver or Switch Control turns on or off, until the watch
+/// is dropped. It is called from inside AppKit, on whichever thread AppKit tells of the
+/// change, so it must not call back in here; news from two threads can arrive out of
+/// order, so `voiceover_on` read later on one thread says how things stand.
 pub fn watch_voiceover(
-    changed: impl Fn(bool) + Send + Sync + 'static,
+    changed: impl Fn() + Send + Sync + 'static,
 ) -> Result<VoiceOverWatch, AccessError> {
     platform::watch(Box::new(changed)).map(|watch| VoiceOverWatch { _watch: watch })
 }
@@ -40,7 +41,7 @@ mod platform {
     use crate::access::AccessError;
 
     pub struct Ivars {
-        changed: Box<dyn Fn(bool) + Send + Sync>,
+        changed: Box<dyn Fn() + Send + Sync>,
     }
 
     define_class!(
@@ -63,7 +64,7 @@ mod platform {
                 _change: Option<&AnyObject>,
                 _context: *mut c_void,
             ) {
-                (self.ivars().changed)(on());
+                (self.ivars().changed)();
             }
         }
     );
@@ -85,7 +86,7 @@ mod platform {
         workspace.isVoiceOverEnabled() || workspace.isSwitchControlEnabled()
     }
 
-    pub fn watch(changed: Box<dyn Fn(bool) + Send + Sync>) -> Result<Watch, AccessError> {
+    pub fn watch(changed: Box<dyn Fn() + Send + Sync>) -> Result<Watch, AccessError> {
         let observer = Observer::alloc().set_ivars(Ivars { changed });
         // SAFETY: NSObject's `init` takes nothing and hands back the object it was given.
         let observer: Retained<Observer> = unsafe { msg_send![super(observer), init] };
@@ -134,7 +135,7 @@ mod platform {
         false
     }
 
-    pub fn watch(_changed: Box<dyn Fn(bool) + Send + Sync>) -> Result<Watch, AccessError> {
+    pub fn watch(_changed: Box<dyn Fn() + Send + Sync>) -> Result<Watch, AccessError> {
         Ok(Watch)
     }
 }
@@ -145,7 +146,7 @@ mod tests {
 
     #[test]
     fn a_watch_starts_and_stops_from_any_thread() {
-        let watched = watch_voiceover(|_| {});
+        let watched = watch_voiceover(|| {});
         assert!(watched.is_ok());
         drop(watched);
         if cfg!(not(target_os = "macos")) {
