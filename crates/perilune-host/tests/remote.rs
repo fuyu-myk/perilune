@@ -13,7 +13,7 @@ use perilune_proto::{
     AttachRequest, ClientMessage, HostAlias, HostMessage, PROTOCOL_VERSION, PROXY_MAGIC,
     ProxyHello, ProxyRequest, RemoteSpawn, SessionId, WinSize, encode,
 };
-use support::{CELL_HEIGHT, CELL_WIDTH, COLUMNS, ROWS, VirtualTerminal, peri_next_to_host};
+use support::{CELL_HEIGHT, CELL_WIDTH, COLUMNS, ROWS, VirtualTerminal, peri_built};
 
 const WAIT: Duration = Duration::from_secs(15);
 
@@ -58,8 +58,7 @@ struct Remote {
 
 impl Remote {
     fn new() -> Option<Self> {
-        if !peri_next_to_host() {
-            eprintln!("skipping: build peri first (cargo build -p perilune-cli)");
+        if !peri_built("remote") {
             return None;
         }
         let root = tempfile::tempdir().unwrap();

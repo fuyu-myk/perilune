@@ -2,6 +2,7 @@
 //! with the same core the app uses.
 #![allow(dead_code)]
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
@@ -353,6 +354,23 @@ pub fn peri_next_to_host() -> bool {
     Path::new(env!("CARGO_BIN_EXE_perilune-host"))
         .with_file_name("peri")
         .is_file()
+}
+
+/// Whether peri is built, for tests that cannot run without it. Without it they fail in
+/// CI, where it is always built first, and elsewhere say they skipped where it shows even
+/// as tests capture what they print.
+#[expect(
+    clippy::explicit_write,
+    reason = "the test harness captures eprintln, which would hide the notice"
+)]
+pub fn peri_built(test: &str) -> bool {
+    if peri_next_to_host() {
+        return true;
+    }
+    let missing = "peri is not built (cargo build -p perilune-cli)";
+    assert!(std::env::var_os("CI").is_none(), "{test}: {missing}");
+    writeln!(std::io::stderr(), "skipping {test}: {missing}").unwrap();
+    false
 }
 
 pub fn sandbox() -> (tempfile::TempDir, Paths) {
