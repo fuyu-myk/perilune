@@ -11,7 +11,7 @@ mod tests;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use perilune_proto::SessionName;
+use perilune_proto::{HostAlias, SessionName};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -58,6 +58,8 @@ pub struct PaneSpec {
     pub cwd: Option<String>,
     /// A running session with this name is reattached rather than started again.
     pub name: Option<SessionName>,
+    /// The machine the pane's session runs on, over ssh; this one without it.
+    pub host: Option<HostAlias>,
     pub focus: bool,
 }
 
@@ -99,6 +101,13 @@ impl Layout {
     /// Each tab as a tree of two-way splits, the shape its panes are laid out in.
     pub fn trees(&self) -> Vec<Tree<&PaneSpec>> {
         self.tabs.iter().map(tree::of_node).collect()
+    }
+
+    /// Whether any pane's session runs on another machine.
+    pub fn reaches_hosts(&self) -> bool {
+        self.trees()
+            .iter()
+            .any(|tree| tree.leaves().iter().any(|pane| pane.host.is_some()))
     }
 
     /// Where `pane` starts: its own `cwd`, relative to the layout's, which is relative to

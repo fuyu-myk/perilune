@@ -274,6 +274,7 @@ impl Reader {
         let mut opens = Vec::new();
         let mut layouts = Vec::new();
         let mut remotes = Vec::new();
+        let mut named_layouts = Vec::new();
         let mut panels = Vec::new();
         let mut screen = self
             .screen
@@ -305,6 +306,11 @@ impl Reader {
                     remotes.extend(super::remote::asked_host(self.remote, vouched, host));
                 }
                 Some(Marker::OpenLayout(tabs)) if !self.remote => layouts.push(tabs.clone()),
+                Some(Marker::OpenNamedLayout { key, name }) if !self.remote => {
+                    if marks.vouches(key) {
+                        named_layouts.push(name.clone());
+                    }
+                }
                 Some(Marker::AgentsPanel) => panels.push(AppEvent::AgentsPanel(self.id)),
                 Some(Marker::LogPanel) => panels.push(AppEvent::LogPanel(self.id)),
                 Some(Marker::PanelClosed) => panels.push(AppEvent::PanelClosed(self.id)),
@@ -352,6 +358,12 @@ impl Reader {
             events::send(AppEvent::OpenRemote {
                 pane: self.id,
                 host,
+            });
+        }
+        for name in named_layouts {
+            events::send(AppEvent::OpenNamedLayout {
+                pane: self.id,
+                name,
             });
         }
         screen.flush_expired_sync();

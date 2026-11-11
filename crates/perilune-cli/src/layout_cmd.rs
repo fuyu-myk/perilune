@@ -11,7 +11,7 @@ use perilune_client::layout::{Planned, SpawnSpec, Start, TabPlan, plan};
 use perilune_client::{Connection, live_sessions, spawn_host};
 use perilune_config::layouts::{Direction, Layout, Tree, layout_names, layout_path};
 use perilune_config::{Paths, SavedLayout};
-use perilune_proto::{SessionId, SessionInfo};
+use perilune_proto::{MarkKey, SessionId, SessionInfo};
 use perilune_term::{TabTree, layout_sequence};
 
 use crate::{announce, sessions};
@@ -104,6 +104,15 @@ fn open(paths: &Paths, name: &str) -> Result<ExitCode> {
         bail!("peri layout asks Perilune through the terminal, so its output cannot be redirected");
     }
     let layout = Layout::load(paths, name)?;
+    // Only Perilune reaches other machines, so it opens such a layout itself, trusting the
+    // request for the key only this pane's session has.
+    if layout.reaches_hosts() {
+        let key = crate::ssh_cmd::request_key(paths, "peri layout")?;
+        let mut out = std::io::stdout();
+        write!(out, "{}", named_layout_request(&key, name)).and_then(|()| out.flush())?;
+        println!("Asked Perilune to open {name}");
+        return Ok(ExitCode::SUCCESS);
+    }
     let live = live_sessions(paths)?;
     let base = std::env::current_dir().context("reading the current directory")?;
     let mut opening = Vec::new();
@@ -143,6 +152,10 @@ fn open(paths: &Paths, name: &str) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+fn named_layout_request(key: &MarkKey, name: &str) -> String {
+    format!("\x1b]5379;layout-name;{};{name}\x1b\\", key.as_str())
+}
+
 fn summary(name: &str, opened: usize, reattached: usize, open_already: usize) -> String {
     if opened == 0 {
         return format!("{name} is already open");
@@ -176,6 +189,7 @@ fn start_all(
                 started.push(id);
                 id
             }
+            Start::Remote(remote) => bail!("only Perilune can open a pane on {}", remote.host),
         };
         Ok((id, planned.focus))
     };
@@ -269,6 +283,24 @@ mod tests {
             first: Box::new(Tree::Pane(first)),
             second: Box::new(Tree::Pane(second)),
         }
+    }
+
+    #[test]
+    fn a_layout_reaching_hosts_is_asked_for_by_name_with_the_key() {
+        let key: MarkKey = "0123456789abcdef0123456789abcdef".parse().unwrap();
+        let request = named_layout_request(&key, "dev");
+        let found = perilune_term::MarkerScanner::default().scan(request.as_bytes());
+        let asked = perilune_term::Marker::OpenNamedLayout {
+            key: key.as_str().into(),
+            name: "dev".into(),
+        };
+        assert_eq!(
+            found
+                .into_iter()
+                .map(|(_, marker)| marker)
+                .collect::<Vec<_>>(),
+            [asked]
+        );
     }
 
     #[test]

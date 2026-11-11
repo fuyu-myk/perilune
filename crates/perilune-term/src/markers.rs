@@ -38,6 +38,12 @@ pub enum Marker {
         key: String,
         host: String,
     },
+    /// `peri layout` asking Perilune to open the layout `name`, with the session's mark
+    /// key, as a layout with panes on other machines needs Perilune to reach them.
+    OpenNamedLayout {
+        key: String,
+        name: String,
+    },
     /// `peri agents` has opened, so the agents sidebar beside it can make room.
     AgentsPanel,
     /// `peri log` has opened.
@@ -162,6 +168,9 @@ fn parse_osc(payload: &[u8]) -> Option<Marker> {
     if let Some(rest) = text.strip_prefix("5379;ssh;") {
         return open_remote(rest);
     }
+    if let Some(rest) = text.strip_prefix("5379;layout-name;") {
+        return open_named_layout(rest);
+    }
     if let Some(tabs) = text.strip_prefix("5379;layout;") {
         return crate::tab_tree::parse_layout(tabs).map(Marker::OpenLayout);
     }
@@ -179,21 +188,34 @@ fn parse_osc(payload: &[u8]) -> Option<Marker> {
     })
 }
 
-/// `KEY;HOST` with both plain: what the app checks them against is stricter still.
+const MAX_KEY: usize = 64;
+
+/// Short, and printable with no `;`: what the app checks it against is stricter still.
+fn plain(text: &str, max: usize) -> bool {
+    !text.is_empty()
+        && text.len() <= max
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_graphic() && byte != b';')
+}
+
+/// `KEY;HOST` with both plain.
 fn open_remote(rest: &str) -> Option<Marker> {
-    const MAX_KEY: usize = 64;
     const MAX_HOST: usize = 253;
     let (key, host) = rest.split_once(';')?;
-    let plain = |text: &str, max: usize| {
-        !text.is_empty()
-            && text.len() <= max
-            && text
-                .bytes()
-                .all(|byte| byte.is_ascii_graphic() && byte != b';')
-    };
     (plain(key, MAX_KEY) && plain(host, MAX_HOST)).then(|| Marker::OpenRemote {
         key: key.to_owned(),
         host: host.to_owned(),
+    })
+}
+
+/// `KEY;NAME` with both plain.
+fn open_named_layout(rest: &str) -> Option<Marker> {
+    const MAX_NAME: usize = 64;
+    let (key, name) = rest.split_once(';')?;
+    (plain(key, MAX_KEY) && plain(name, MAX_NAME)).then(|| Marker::OpenNamedLayout {
+        key: key.to_owned(),
+        name: name.to_owned(),
     })
 }
 
@@ -319,6 +341,27 @@ mod tests {
             format!("\x1b]5379;ssh;{key};devbox;more\x07"),
             format!("\x1b]5379;ssh;{key};{}\x07", "a".repeat(254)),
             format!("\x1b]5379;ssh;{}x;devbox\x07", "f".repeat(64)),
+        ] {
+            assert!(scan_all(bad.as_bytes()).is_empty(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_request_for_a_named_layout_carries_a_key_and_a_plain_name() {
+        let key = "0123456789abcdef0123456789abcdef";
+        assert_eq!(
+            scan_all(format!("\x1b]5379;layout-name;{key};dev\x1b\\").as_bytes()),
+            [Marker::OpenNamedLayout {
+                key: key.into(),
+                name: "dev".into(),
+            }]
+        );
+        for bad in [
+            "\x1b]5379;layout-name;;dev\x07".to_owned(),
+            format!("\x1b]5379;layout-name;{key};\x07"),
+            format!("\x1b]5379;layout-name;{key};my dev\x07"),
+            format!("\x1b]5379;layout-name;{key};dev;more\x07"),
+            format!("\x1b]5379;layout-name;{key};{}\x07", "a".repeat(65)),
         ] {
             assert!(scan_all(bad.as_bytes()).is_empty(), "{bad:?}");
         }

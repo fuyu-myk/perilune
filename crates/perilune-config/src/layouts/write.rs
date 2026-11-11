@@ -38,7 +38,8 @@ impl Layout {
     }
 
     /// A layout reopening `window`'s tabs and splits, each pane in its folder under its
-    /// session's name. Commands are not known, so none are recorded.
+    /// session's name, and a remote pane on its host in its folder there. Commands are not
+    /// known, so none are recorded.
     pub fn from_saved(
         window: &SavedWindow,
         name_of: impl Fn(SessionId) -> Option<SessionName>,
@@ -81,6 +82,7 @@ fn size_text(size: Option<u8>) -> Option<String> {
 fn fields(pane: &PaneSpec, size: Option<u8>) -> Vec<(&'static str, String)> {
     [
         ("name", pane.name.as_ref().map(|name| quote(name.as_str()))),
+        ("host", pane.host.as_ref().map(|host| quote(host.as_str()))),
         ("command", pane.command.as_deref().map(quote)),
         ("cwd", pane.cwd.as_deref().map(quote)),
         ("size", size_text(size)),
@@ -131,23 +133,31 @@ struct Convert<'a, F> {
 impl<F: Fn(SessionId) -> Option<SessionName>> Convert<'_, F> {
     fn node(&mut self, saved: &SavedNode) -> Node {
         match saved {
-            SavedNode::Pane { session, cwd, host } => {
-                // A layout pane runs here, so a remote one keeps neither its session's name
-                // nor its folder, both of which are on its host.
-                let local = host.is_none();
-                let cwd = cwd.as_deref().filter(|_| local);
+            // Only this machine's names are known, and the home folder here is not there.
+            SavedNode::Pane {
+                cwd,
+                host: Some(host),
+                ..
+            } => Node::Pane(PaneSpec {
+                cwd: cwd.clone().filter(|cwd| cwd.starts_with('/')),
+                host: Some(host.clone()),
+                ..PaneSpec::default()
+            }),
+            SavedNode::Pane {
+                session,
+                cwd,
+                host: None,
+            } => {
                 let name = session
-                    .filter(|_| local)
                     .and_then(&self.name_of)
                     .filter(|name| !self.taken.contains(name));
                 if let Some(name) = &name {
                     self.taken.push(name.clone());
                 }
                 Node::Pane(PaneSpec {
-                    command: None,
-                    cwd: cwd.map(|cwd| home_relative(cwd, self.home)),
+                    cwd: cwd.as_deref().map(|cwd| home_relative(cwd, self.home)),
                     name,
-                    focus: false,
+                    ..PaneSpec::default()
                 })
             }
             SavedNode::Split { vertical, .. } => {

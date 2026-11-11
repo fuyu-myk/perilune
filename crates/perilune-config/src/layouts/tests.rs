@@ -323,6 +323,7 @@ fn the_schema_describes_panes_and_splits() {
         "\"split\"",
         "\"panes\"",
         "\"command\"",
+        "\"host\"",
         "\"focus\"",
     ] {
         assert!(schema.contains(key), "{key} missing from the schema");
@@ -340,6 +341,7 @@ fn written_layouts_read_back_the_same() {
             command: Some(r#"echo "a\b" 'c' # d"#.into()),
             cwd: Some("~/dir with space".into()),
             name: Some("quote \" name".parse().unwrap()),
+            host: None,
             focus: true,
         })],
     };
@@ -418,7 +420,54 @@ cwd = "~"
 }
 
 #[test]
-fn a_remote_pane_is_saved_as_a_plain_pane_here() {
+fn panes_on_other_machines_name_their_host_and_start_from_its_home() {
+    let layout = parse(
+        r#"
+cwd = "~/code"
+[[tab]]
+split = "right"
+panes = [
+  { name = "api", host = "me@devbox", cwd = "~/srv/api", command = "make run" },
+  { name = "api" },
+  { host = "devbox" },
+]
+"#,
+    )
+    .unwrap();
+    assert!(layout.reaches_hosts());
+    let trees = layout.trees();
+    let panes = trees[0].leaves();
+    assert_eq!(
+        **panes[0],
+        PaneSpec {
+            name: Some("api".parse().unwrap()),
+            host: Some("me@devbox".parse().unwrap()),
+            cwd: Some("~/srv/api".into()),
+            ..pane("make run")
+        }
+    );
+    assert_eq!(panes[1].host, None, "a name may be on each machine once");
+    assert!(!parse(EXAMPLE).unwrap().reaches_hosts());
+    assert_eq!(parse(&layout.to_toml()).unwrap(), layout);
+
+    let hostile = error("[[tab]]\nhost = \"-oProxyCommand=sh\"\n");
+    assert!(hostile.contains("tab 1: `host`"), "{hostile}");
+    let relative = error("[[tab]]\nhost = \"devbox\"\ncwd = \"web\"\n");
+    assert!(
+        relative.contains("must be absolute or start with ~"),
+        "{relative}"
+    );
+    let split = error("[[tab]]\nsplit = \"right\"\nhost = \"devbox\"\npanes = [{}, {}]\n");
+    assert!(split.contains("a split can't have `host`"), "{split}");
+    let twice = error(
+        "[[tab]]\nsplit = \"down\"\npanes = [{ name = \"a\", host = \"devbox\" }, \
+         { name = \"a\", host = \"devbox\" }]\n",
+    );
+    assert!(twice.contains("already used"), "{twice}");
+}
+
+#[test]
+fn a_remote_pane_is_saved_on_its_host_in_its_folder_there() {
     use perilune_proto::SessionId;
 
     let session: SessionId = "abcdefgh".parse().unwrap();
@@ -431,8 +480,10 @@ fn a_remote_pane_is_saved_as_a_plain_pane_here() {
         active: 0,
         ..SavedWindow::default()
     };
-    // Its id and folder are the remote's, so neither names nor places a pane here.
+    // Its id names a session there, whose name is not known here.
     let names = |_: SessionId| -> Option<SessionName> { Some("editor".parse().unwrap()) };
     let layout = Layout::from_saved(&window, names, Path::new("/home/me"));
-    assert_eq!(layout.to_toml(), "[[tab]]\n");
+    let expected = "[[tab]]\nhost = \"devbox\"\ncwd = \"/home/me/code\"\n";
+    assert_eq!(layout.to_toml(), expected);
+    assert_eq!(parse(expected).unwrap(), layout);
 }

@@ -3,7 +3,7 @@
 use std::fmt;
 use std::path::Path;
 
-use perilune_proto::SessionName;
+use perilune_proto::{HostAlias, SessionName};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -33,7 +33,11 @@ pub(super) struct RawNode {
     /// Typed into the pane's shell once its first prompt appears.
     pub command: Option<String>,
     /// The folder the pane starts in. A relative path starts from the layout's `cwd`.
+    /// On a `host`, it is absolute or starts with ~, and the home folder there without it.
     pub cwd: Option<String>,
+    /// Runs the pane's session on this machine over ssh, named as `ssh` takes it, like
+    /// "devbox" or "me@devbox".
+    pub host: Option<String>,
     /// The session's name. Reopening the layout reattaches a running session of this name
     /// instead of starting the pane again.
     pub name: Option<String>,
@@ -108,7 +112,8 @@ impl fmt::Display for Location {
 struct Check<'a> {
     origin: &'a Path,
     panes: usize,
-    names: Vec<(SessionName, Location)>,
+    /// The session names given so far, each on its host.
+    names: Vec<(Option<HostAlias>, SessionName, Location)>,
 }
 
 impl Check<'_> {
@@ -135,13 +140,14 @@ impl Check<'_> {
         Ok(node)
     }
 
-    fn node(&mut self, raw: RawNode, at: &Location, depth: usize) -> Result<Node, ConfigError> {
-        match (raw.split, raw.panes) {
+    fn node(&mut self, mut raw: RawNode, at: &Location, depth: usize) -> Result<Node, ConfigError> {
+        match (raw.split, raw.panes.take()) {
             (Some(direction), Some(panes)) => {
                 let misplaced = [
                     ("command", raw.command.is_some()),
                     ("cwd", raw.cwd.is_some()),
                     ("name", raw.name.is_some()),
+                    ("host", raw.host.is_some()),
                     ("focus", raw.focus.is_some()),
                 ];
                 if let Some((key, _)) = misplaced.iter().find(|(_, present)| *present) {
@@ -157,7 +163,7 @@ impl Check<'_> {
                 "`panes` needs `split = \"right\"` or `split = \"down\"`",
             )),
             (Some(_), None) => Err(self.at(at, "`split` needs a `panes` list")),
-            (None, None) => self.pane(raw.command, raw.cwd, raw.name, raw.focus, at),
+            (None, None) => self.pane(raw, at),
         }
     }
 
@@ -214,14 +220,15 @@ impl Check<'_> {
         Ok(())
     }
 
-    fn pane(
-        &mut self,
-        command: Option<String>,
-        cwd: Option<String>,
-        name: Option<String>,
-        focus: Option<bool>,
-        at: &Location,
-    ) -> Result<Node, ConfigError> {
+    fn pane(&mut self, raw: RawNode, at: &Location) -> Result<Node, ConfigError> {
+        let RawNode {
+            command,
+            cwd,
+            name,
+            host,
+            focus,
+            ..
+        } = raw;
         self.panes += 1;
         if self.panes > MAX_PANES {
             return Err(self.error(format!("a layout opens at most {MAX_PANES} panes")));
@@ -238,29 +245,56 @@ impl Check<'_> {
         if cwd.as_deref().is_some_and(|cwd| cwd.trim().is_empty()) {
             return Err(self.at(at, "`cwd` is empty"));
         }
+        let host = match host {
+            Some(host) => Some(
+                host.parse::<HostAlias>()
+                    .map_err(|err| self.at(at, format!("`host`: {err}")))?,
+            ),
+            None => None,
+        };
+        // Folders there start from its home, as this machine's layout folder is not there.
+        if let (Some(_), Some(cwd)) = (&host, &cwd)
+            && !(cwd.starts_with('/') || cwd == "~" || cwd.starts_with("~/"))
+        {
+            return Err(self.at(
+                at,
+                format!("on a `host`, `cwd` must be absolute or start with ~, not {cwd:?}"),
+            ));
+        }
         let name = match name {
-            Some(name) => Some(self.name(&name, at)?),
+            Some(name) => Some(self.name(&name, host.as_ref(), at)?),
             None => None,
         };
         Ok(Node::Pane(PaneSpec {
             command,
             cwd,
             name,
+            host,
             focus: focus.unwrap_or(false),
         }))
     }
 
-    fn name(&mut self, text: &str, at: &Location) -> Result<SessionName, ConfigError> {
+    /// Names must differ among the sessions of one machine.
+    fn name(
+        &mut self,
+        text: &str,
+        host: Option<&HostAlias>,
+        at: &Location,
+    ) -> Result<SessionName, ConfigError> {
         let name: SessionName = text
             .parse()
             .map_err(|err| self.at(at, format!("`name`: {err}")))?;
-        if let Some((_, first)) = self.names.iter().find(|(taken, _)| *taken == name) {
+        let taken = self
+            .names
+            .iter()
+            .find(|(on, taken, _)| on.as_ref() == host && *taken == name);
+        if let Some((_, _, first)) = taken {
             return Err(self.at(
                 at,
                 format!("the name {:?} is already used by {first}", name.as_str()),
             ));
         }
-        self.names.push((name.clone(), at.clone()));
+        self.names.push((host.cloned(), name.clone(), at.clone()));
         Ok(name)
     }
 }

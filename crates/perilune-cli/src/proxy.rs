@@ -13,13 +13,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result};
 use perilune_client::{
-    ClientError, Connection, SpawnOptions, default_shell, host_binary, refreshable_env, spawn_host,
+    ClientError, Connection, SpawnOptions, default_shell, host_binary, live_sessions,
+    refreshable_env, spawn_host,
 };
 use perilune_config::Paths;
 use perilune_proto::{
     ClientMessage, MarkKey, PROTOCOL_VERSION, PROXY_EXIT_NO_OWNERS, PROXY_MAGIC, PROXY_VERSION,
-    ProxyHello, ProxyReply, ProxyRequest, RemoteSpawn, SessionId, decode, read_frame, read_payload,
-    write_frame,
+    ProxyHello, ProxyReply, ProxyRequest, RemoteSpawn, SessionId, SessionName, decode, read_frame,
+    read_payload, write_frame,
 };
 
 /// Longest directory or command the app may ask a new session for.
@@ -133,6 +134,44 @@ fn answer(paths: &Paths, request: ProxyRequest) -> Result<Option<Found>> {
             (None, None) => Ok(None),
         },
         ProxyRequest::Spawn(spawn) => start(paths, spawn),
+        ProxyRequest::Open { name, spawn } => {
+            let found = match named(paths, &name)? {
+                Some(id) => connect(paths, id)?.map(|socket| Found {
+                    id,
+                    socket,
+                    started: false,
+                }),
+                None => None,
+            };
+            match found {
+                Some(found) => Ok(Some(found)),
+                None => start(
+                    paths,
+                    RemoteSpawn {
+                        name: Some(name),
+                        ..spawn
+                    },
+                ),
+            }
+        }
+    }
+}
+
+/// The running session called `name`, if there is one and only one.
+fn named(paths: &Paths, name: &SessionName) -> Result<Option<SessionId>> {
+    let named: Vec<SessionId> = live_sessions(paths)?
+        .into_iter()
+        .filter(|info| info.name.as_ref() == Some(name))
+        .map(|info| info.id)
+        .collect();
+    match named.as_slice() {
+        [] => Ok(None),
+        [only] => Ok(Some(*only)),
+        _ => anyhow::bail!(
+            "{} sessions are named {:?}; rename or end all but one first",
+            named.len(),
+            name.as_str()
+        ),
     }
 }
 
@@ -169,7 +208,8 @@ fn spawn_options(spawn: RemoteSpawn) -> Result<SpawnOptions> {
         !too_long(&spawn.cwd) && !too_long(&spawn.typed_command),
         "the directory or command asked for is too long"
     );
-    let cwd = spawn.cwd.map(PathBuf::from);
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let cwd = spawn.cwd.map(|cwd| from_home(&cwd, home.as_deref()));
     anyhow::ensure!(
         cwd.as_ref().is_none_or(|cwd| cwd.is_absolute()),
         "a session's directory must be an absolute path"
@@ -185,6 +225,15 @@ fn spawn_options(spawn: RemoteSpawn) -> Result<SpawnOptions> {
         options.background = Some(hex(colors.background));
     }
     Ok(options)
+}
+
+/// `cwd` with a leading ~ standing for `home`, as a layout's folders on a host may.
+fn from_home(cwd: &str, home: Option<&std::path::Path>) -> PathBuf {
+    match (cwd, home) {
+        ("~", Some(home)) => home.to_path_buf(),
+        (cwd, Some(home)) if cwd.starts_with("~/") => home.join(&cwd[2..]),
+        (cwd, _) => PathBuf::from(cwd),
+    }
 }
 
 fn hex([r, g, b]: [u8; 3]) -> String {
@@ -426,5 +475,19 @@ mod tests {
             ..spawn()
         };
         assert!(spawn_options(long).is_err());
+    }
+
+    #[test]
+    fn a_folder_from_home_is_found_in_the_home_here() {
+        let home = std::path::Path::new("/home/me");
+        assert_eq!(from_home("~", Some(home)), home);
+        assert_eq!(from_home("~/srv/api", Some(home)), home.join("srv/api"));
+        assert_eq!(from_home("/srv", Some(home)), PathBuf::from("/srv"));
+        assert_eq!(from_home("~other", Some(home)), PathBuf::from("~other"));
+        assert_eq!(
+            from_home("~/x", None),
+            PathBuf::from("~/x"),
+            "refused as relative"
+        );
     }
 }

@@ -13,7 +13,7 @@ use crate::{MarkKey, SessionId, SessionName, WinSize};
 pub const PROXY_MAGIC: [u8; 8] = *b"\0PERIPXY";
 
 /// The shape of the messages in this module. Both ends must agree exactly.
-pub const PROXY_VERSION: u16 = 5;
+pub const PROXY_VERSION: u16 = 6;
 
 /// What the proxy exits with when the session's host hangs up on an `AttachAs` without
 /// answering, as hosts from before owners do.
@@ -56,6 +56,12 @@ pub enum ProxyRequest {
     },
     /// Start a session with the remote's default shell.
     Spawn(RemoteSpawn),
+    /// Connect to the running session called `name`, or start it, as a layout's named
+    /// pane does.
+    Open {
+        name: SessionName,
+        spawn: RemoteSpawn,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

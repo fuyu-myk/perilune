@@ -169,7 +169,7 @@ impl Pane {
             Origin::Attach(id) => Some(*id),
             Origin::Remote(remote) => match &remote.request {
                 ProxyRequest::Attach { id, .. } => Some(*id),
-                ProxyRequest::Spawn(_) => None,
+                ProxyRequest::Spawn(_) | ProxyRequest::Open { .. } => None,
             },
             Origin::New(_) => None,
         };

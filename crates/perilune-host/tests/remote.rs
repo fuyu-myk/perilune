@@ -456,6 +456,38 @@ fn attaching_a_session_the_host_does_not_have_says_so() {
 }
 
 #[test]
+fn a_layout_pane_opens_the_session_of_its_name_there_or_starts_it_from_home() {
+    let Some(remote) = Remote::new() else {
+        return;
+    };
+    std::fs::create_dir_all(remote.root.path().join("home/srv/api")).unwrap();
+    let open = || ProxyRequest::Open {
+        name: "api".parse().unwrap(),
+        spawn: RemoteSpawn {
+            cwd: Some("~/srv/api".into()),
+            ..spawn()
+        },
+    };
+    let (mut terminal, id) = remote.attach("devbox", open());
+    wait_for_prompt(&mut terminal);
+    terminal.type_line("pwd");
+    terminal.wait_for("home/srv/api");
+    terminal.lose();
+
+    let (_second, again) = remote.attach("devbox", open());
+    assert_eq!(
+        again, id,
+        "the session of that name is attached, not started again"
+    );
+    let named = live_sessions(&remote.paths()).unwrap();
+    assert_eq!(named.len(), 1);
+    assert_eq!(
+        named[0].name.as_ref().map(|name| name.as_str()),
+        Some("api")
+    );
+}
+
+#[test]
 fn a_session_gone_from_the_host_starts_again_in_its_folder() {
     let Some(remote) = Remote::new() else {
         return;

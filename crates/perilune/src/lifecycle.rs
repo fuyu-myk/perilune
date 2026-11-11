@@ -286,6 +286,7 @@ impl App {
             }
             AppEvent::OpenRemote { pane, host } => return self.open_remote_from(pane, host),
             AppEvent::OpenLayout { pane, tabs } => return self.open_sent_layout(pane, tabs),
+            AppEvent::OpenNamedLayout { pane, name } => return self.open_layout_from(pane, &name),
             AppEvent::AgentsPanel(pane) => {
                 self.hide_agents_sidebar(pane);
                 self.panel_opened(pane);

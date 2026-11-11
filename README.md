@@ -159,7 +159,9 @@ command = "lazygit"
 
 A pane with a `name` reattaches the running session of that name instead of starting again, so reopening a layout does not start a second server or type its command twice. Unnamed panes always start anew. A tab with a named session that is already attached, here or in another terminal, is not opened again, and when nothing new opens that session is brought forward.
 
-`peri layout` lists layouts and `peri layout --check [NAME]` validates them; errors name the pane at fault, such as `tab 1, pane 2.1`. `peri layout --save NAME` writes the current window as a layout, with each pane's folder and session name, ready for commands to be added. `peri config layout-schema` prints a JSON Schema for editor completion.
+A pane with `host = "devbox"` runs on that machine, as a [remote tab](#remote-tabs) does: its `cwd` there is absolute or starts with `~`, and is the home folder there without one, and its `name` reattaches the session of that name there or starts it. A layout with such panes is opened by Perilune itself, so `peri layout` asks for it with this pane's key, as `peri ssh` does.
+
+`peri layout` lists layouts and `peri layout --check [NAME]` validates them; errors name the pane at fault, such as `tab 1, pane 2.1`. `peri layout --save NAME` writes the current window as a layout, with each pane's folder and session name, and each remote pane's host and folder there, ready for commands to be added. `peri config layout-schema` prints a JSON Schema for editor completion.
 
 A pane can run a [mykflow](https://github.com/fuyu-myk/mykflow) workflow, as `mkf rust/check core` does above, and a workflow run in a Perilune pane can open a layout with `run peri layout dev` (not under `mkf -q`, which captures the output that carries the request).
 

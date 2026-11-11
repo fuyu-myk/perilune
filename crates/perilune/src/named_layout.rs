@@ -3,10 +3,11 @@
 
 use std::collections::HashSet;
 use std::path::PathBuf;
+use std::time::Instant;
 
 use iced::widget::pane_grid::{Axis, Configuration};
 use iced::{Task, window};
-use perilune_client::layout::{Planned, Start, TabPlan, plan};
+use perilune_client::layout::{Planned, RemoteStart, Start, TabPlan, plan};
 use perilune_client::live_sessions;
 use perilune_config::layouts::{Direction, Layout, MAX_PANES, Tree};
 use perilune_proto::SessionId;
@@ -19,7 +20,36 @@ use crate::workspace::Tab;
 impl App {
     /// Opens the layout `name` in `window`, relative to the folder of its focused pane.
     pub fn open_named_layout(&mut self, window: window::Id, name: &str) -> Task<Message> {
-        match self.plan_layout(window, name) {
+        let focused = self
+            .windows
+            .get(&window)
+            .and_then(|state| state.focused_pane());
+        self.open_layout_in(window, name, focused)
+    }
+
+    /// Opens the layout `name` that `peri layout` asked for in `from`, relative to its
+    /// folder: only from a pane on this machine that has the keyboard, and a few a minute.
+    pub fn open_layout_from(&mut self, from: PaneId, name: &str) -> Task<Message> {
+        if self.panes.get(&from).is_none_or(|pane| pane.is_remote()) {
+            return Task::none();
+        }
+        let Some(window) = self.typed_at(from) else {
+            return Task::none();
+        };
+        if !self.remote.may_open_layout(Instant::now()) {
+            self.notice = Some(format!("Not opening {name}: layouts were opened just now").into());
+            return Task::none();
+        }
+        self.open_layout_in(window, name, Some(from))
+    }
+
+    fn open_layout_in(
+        &mut self,
+        window: window::Id,
+        name: &str,
+        from: Option<PaneId>,
+    ) -> Task<Message> {
+        match self.plan_layout(name, from) {
             Ok(tabs) => self.add_layout_tabs(window, tabs),
             Err(err) => {
                 self.notice = Some(format!("Could not open {name}: {err}").into());
@@ -28,16 +58,14 @@ impl App {
         }
     }
 
-    fn plan_layout(&self, window: window::Id, name: &str) -> Result<Vec<TabPlan>, String> {
+    /// The tabs of the layout `name`, its folders relative to `from`'s.
+    fn plan_layout(&self, name: &str, from: Option<PaneId>) -> Result<Vec<TabPlan>, String> {
         let layout = Layout::load(&self.paths, name).map_err(|err| err.to_string())?;
         let live = live_sessions(&self.paths).map_err(|err| err.to_string())?;
         let home = std::env::var_os("HOME").map_or_else(|| PathBuf::from("/"), PathBuf::from);
-        let base = self
-            .windows
-            .get(&window)
-            .and_then(|state| state.focused_pane())
+        let base = from
             .and_then(|pane| self.panes.get(&pane))
-            .filter(|pane| pane.remote.is_none())
+            .filter(|pane| pane.remote.is_none() && !pane.is_remote())
             .and_then(|pane| pane.cwd.clone())
             .map_or_else(|| home.clone(), PathBuf::from);
         plan(&layout, &live, &base, &home).map_err(|err| err.to_string())
@@ -68,13 +96,13 @@ impl App {
         for tab in tabs {
             let tree = match tab {
                 TabPlan::Attached(session) => {
-                    shown.get_or_insert(session);
+                    shown.get_or_insert(Shown::Session(session));
                     continue;
                 }
                 TabPlan::Open(tree) => tree,
             };
-            if let Some(session) = self.first_shown(&tree) {
-                shown.get_or_insert(session);
+            if let Some(pane) = self.first_shown(&tree) {
+                shown.get_or_insert(pane);
                 continue;
             }
             let mut focus = None;
@@ -108,21 +136,39 @@ impl App {
             return window::gain_focus(window);
         }
         match shown {
-            Some(session) => self.open_session_in(window, session),
+            Some(Shown::Session(session)) => self.open_session_in(window, session),
+            Some(Shown::Pane(pane)) => {
+                self.bring_forward(pane);
+                Task::none()
+            }
             None => Task::none(),
         }
     }
 
-    fn first_shown(&self, tree: &Tree<Planned>) -> Option<SessionId> {
+    /// A session of the tab already on screen, which opening the tab would take from its
+    /// pane: one here by id, or one on another machine by its name there.
+    fn first_shown(&self, tree: &Tree<Planned>) -> Option<Shown> {
         tree.leaves()
             .iter()
-            .find_map(|planned| match planned.start {
+            .find_map(|planned| match &planned.start {
                 Start::Attach(id) => self
                     .panes
                     .values()
-                    .any(|pane| pane.shows(None, id))
-                    .then_some(id),
-                Start::Spawn(_) => None,
+                    .any(|pane| pane.shows(None, *id))
+                    .then_some(Shown::Session(*id)),
+                Start::Remote(RemoteStart {
+                    host,
+                    name: Some(name),
+                    ..
+                }) => self
+                    .panes
+                    .values()
+                    .find(|pane| {
+                        pane.host() == Some(host)
+                            && pane.info.as_ref().and_then(|info| info.name.as_ref()) == Some(name)
+                    })
+                    .map(|pane| Shown::Pane(pane.id)),
+                Start::Spawn(_) | Start::Remote(_) => None,
             })
     }
 
@@ -134,8 +180,15 @@ impl App {
                 spec.apply(&mut options);
                 self.spawn_pane(window, options)
             }
+            Start::Remote(remote) => self.layout_remote_pane(window, remote),
         }
     }
+}
+
+/// What a layout's tab already on screen shows, to bring forward instead of opening.
+enum Shown {
+    Session(SessionId),
+    Pane(PaneId),
 }
 
 /// The tabs `peri layout` sent that can be shown: every session in them is `running`
@@ -149,7 +202,7 @@ fn sent_tabs(tabs: Vec<TabTree>, running: impl Fn(SessionId) -> bool) -> Vec<Tab
             .iter()
             .filter_map(|planned| match planned.start {
                 Start::Attach(id) => Some(id),
-                Start::Spawn(_) => None,
+                Start::Spawn(_) | Start::Remote(_) => None,
             })
             .collect();
         let fresh = ids.iter().all(|id| running(*id) && !seen.contains(id))
@@ -242,7 +295,7 @@ mod tests {
             .iter()
             .map(|planned| match &planned.start {
                 Start::Attach(id) => id.to_string(),
-                Start::Spawn(_) => panic!("sent tabs only attach"),
+                Start::Spawn(_) | Start::Remote(_) => panic!("sent tabs only attach"),
             })
             .collect()
     }

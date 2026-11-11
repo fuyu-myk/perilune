@@ -49,7 +49,8 @@ impl Connection {
             ProxyRequest::Attach {
                 or_spawn: Some(_), ..
             }
-            | ProxyRequest::Spawn(_) => None,
+            | ProxyRequest::Spawn(_)
+            | ProxyRequest::Open { .. } => None,
         };
         let reply = write_frame(&mut link, &request)
             .map_err(ClientError::from)

@@ -1,10 +1,11 @@
 //! What opening a named layout starts: each named pane reattaches the running session of
-//! its name, and every other pane starts a session in its folder.
+//! its name, and every other pane starts a session in its folder. A pane on another
+//! machine is left to its host, which knows its sessions and folders.
 
 use std::path::{Path, PathBuf};
 
 use perilune_config::layouts::{Layout, PaneSpec, Tree};
-use perilune_proto::{SessionId, SessionInfo, SessionName};
+use perilune_proto::{HostAlias, SessionId, SessionInfo, SessionName};
 
 use crate::SpawnOptions;
 
@@ -27,6 +28,17 @@ pub struct Planned {
 pub enum Start {
     Attach(SessionId),
     Spawn(SpawnSpec),
+    /// A session on another machine, attached by name there or started.
+    Remote(RemoteStart),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RemoteStart {
+    pub host: HostAlias,
+    /// Absolute, or from ~, on the host; its home folder without one.
+    pub cwd: Option<String>,
+    pub name: Option<SessionName>,
+    pub command: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -87,9 +99,15 @@ fn open(
     home: &Path,
 ) -> Result<Tree<Planned>, PlanError> {
     tree.try_map(&mut |pane: &PaneSpec| {
-        let start = match running(pane, live)? {
-            Some(info) => Start::Attach(info.id),
-            None => {
+        let start = match (running(pane, live)?, &pane.host) {
+            (Some(info), _) => Start::Attach(info.id),
+            (None, Some(host)) => Start::Remote(RemoteStart {
+                host: host.clone(),
+                cwd: pane.cwd.clone(),
+                name: pane.name.clone(),
+                command: pane.command.clone(),
+            }),
+            (None, None) => {
                 let cwd = layout.directory(pane, base, home);
                 if !cwd.is_dir() {
                     return Err(PlanError::NoFolder {
@@ -111,12 +129,12 @@ fn open(
     })
 }
 
-/// The running session a named pane reattaches.
+/// The running session here a named pane reattaches. One on another machine has none.
 fn running<'a>(
     pane: &PaneSpec,
     live: &'a [SessionInfo],
 ) -> Result<Option<&'a SessionInfo>, PlanError> {
-    let Some(name) = &pane.name else {
+    let Some(name) = pane.name.as_ref().filter(|_| pane.host.is_none()) else {
         return Ok(None);
     };
     let named: Vec<&SessionInfo> = live
@@ -243,6 +261,27 @@ panes = [
                 name: "api".into(),
                 count: 2
             }
+        );
+    }
+
+    #[test]
+    fn a_pane_on_another_machine_is_left_to_its_host() {
+        let layout = layout(
+            "[[tab]]\nname = \"api\"\nhost = \"devbox\"\ncwd = \"~/gone\"\ncommand = \"make\"\n",
+        );
+        // A session here of the same name, attached or not, is not the one there.
+        let mut here = session("abcdefgh", Some("api"));
+        here.attached = true;
+        let tabs = plan(&layout, &[here], Path::new("/"), Path::new("/")).unwrap();
+        assert_eq!(
+            opened(&tabs[0]).leaves()[0].start,
+            Start::Remote(RemoteStart {
+                host: "devbox".parse().unwrap(),
+                cwd: Some("~/gone".into()),
+                name: Some("api".parse().unwrap()),
+                command: Some("make".into()),
+            }),
+            "its folder is not looked for here"
         );
     }
 

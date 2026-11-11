@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use iced::{Task, window};
 use perilune_client::SshSettings;
+use perilune_client::layout::RemoteStart;
 use perilune_config::{Config, Palette, Rgb};
 use perilune_proto::{
     ClientMessage, HostAlias, ProxyRequest, RemoteSpawn, SessionId, SessionInfo, SpawnColors,
@@ -27,6 +28,8 @@ const MAX_OPENS: usize = 4;
 const OPEN_WINDOW: Duration = Duration::from_secs(60);
 /// How long a host has to answer Copy Last Output.
 const OUTPUT_PATIENCE: Duration = Duration::from_secs(10);
+/// Layouts `peri layout` may open in `OPEN_WINDOW`, each perhaps reaching many hosts.
+const MAX_LAYOUT_OPENS: usize = 4;
 
 /// What the app remembers about the hosts its remote panes reach.
 #[derive(Default)]
@@ -37,6 +40,8 @@ pub struct RemoteState {
     pending: HashMap<PaneId, Pending>,
     /// When each host's programs last opened panes, to keep them to a few a minute.
     opened: HashMap<HostAlias, Vec<Instant>>,
+    /// When `peri layout` last opened layouts, to keep them to a few a minute.
+    layouts_opened: Vec<Instant>,
     /// Remote panes asked for their last output: the window that asked last, when, and how
     /// many questions are still unanswered. A link answers in order, so only the answer
     /// that leaves none unanswered is to the latest question. A host drops answers its
@@ -86,6 +91,17 @@ impl RemoteState {
     pub fn forget(&mut self, pane: PaneId) {
         self.awaiting_output.remove(&pane);
         self.pending.remove(&pane);
+    }
+
+    /// Whether `peri layout` may open another layout now, counting it if so.
+    pub fn may_open_layout(&mut self, now: Instant) -> bool {
+        let recent = &mut self.layouts_opened;
+        recent.retain(|when| now.saturating_duration_since(*when) < OPEN_WINDOW);
+        if recent.len() >= MAX_LAYOUT_OPENS {
+            return false;
+        }
+        recent.push(now);
+        true
     }
 
     /// Whether `host`'s programs may open another pane now, counting it if so.
@@ -241,7 +257,10 @@ impl App {
         if self.panes.get(&from).is_none_or(Pane::is_remote) {
             return Task::none();
         }
-        if let Some(window) = self.window_of_pane(from) {
+        // Typed in the pane that has the keyboard, and a few a minute at most.
+        if let Some(window) = self.typed_at(from)
+            && self.remote.may_open(&host, Instant::now())
+        {
             self.open_remote_tab(window, host);
         }
         Task::none()
@@ -306,12 +325,15 @@ impl App {
         }
     }
 
-    /// The window `pane` has the keyboard in, when it is the focused pane of a focused
-    /// window.
-    fn typed_at(&self, pane: PaneId) -> Option<window::Id> {
+    /// The window `pane` has the keyboard in, when it is the focused or floating pane of
+    /// a focused window.
+    pub(crate) fn typed_at(&self, pane: PaneId) -> Option<window::Id> {
         self.windows
             .iter()
-            .find(|(_, state)| state.focused && state.focused_pane() == Some(pane))
+            .find(|(_, state)| {
+                state.focused
+                    && (state.focused_pane() == Some(pane) || state.floating == Some(pane))
+            })
             .map(|(id, _)| *id)
     }
 
@@ -331,15 +353,9 @@ impl App {
         }
     }
 
-    fn window_of_pane(&self, pane: PaneId) -> Option<window::Id> {
-        self.floating_window(pane).or_else(|| {
-            crate::workspace::find_window(self.windows.iter(), pane).map(|(window, _)| window)
-        })
-    }
-
     /// The tab showing `pane` comes to the front of its window, with `pane` focused; the
     /// window itself is left where it is.
-    fn bring_forward(&mut self, pane: PaneId) {
+    pub(crate) fn bring_forward(&mut self, pane: PaneId) {
         let Some((window, tab)) = crate::workspace::find_window(self.windows.iter(), pane) else {
             return;
         };
@@ -375,6 +391,27 @@ impl App {
             .estimated_grid(window)
             .unwrap_or(WinSize::cells(80, 24));
         let origin = remote_origin(&self.config, &self.theme.palette, host, size, session, cwd);
+        self.start_pane(Origin::Remote(Box::new(origin)), Some(window))
+    }
+
+    /// A layout's pane on another machine: the session of its name there, or a new one.
+    pub fn layout_remote_pane(&mut self, window: window::Id, start: RemoteStart) -> PaneId {
+        let size = self
+            .estimated_grid(window)
+            .unwrap_or(WinSize::cells(80, 24));
+        let spawn = RemoteSpawn {
+            typed_command: start.command,
+            ..remote_spawn(&self.config, &self.theme.palette, size, start.cwd)
+        };
+        let request = match start.name {
+            Some(name) => ProxyRequest::Open { name, spawn },
+            None => ProxyRequest::Spawn(spawn),
+        };
+        let origin = RemoteOrigin {
+            ssh: SshSettings::new(&self.config.remote, &start.host),
+            host: start.host,
+            request,
+        };
         self.start_pane(Origin::Remote(Box::new(origin)), Some(window))
     }
 
@@ -442,18 +479,7 @@ fn remote_origin(
     session: Option<SessionId>,
     cwd: Option<String>,
 ) -> RemoteOrigin {
-    let rgb = |Rgb(r, g, b): Rgb| [r, g, b];
-    let spawn = RemoteSpawn {
-        cwd,
-        name: None,
-        typed_command: None,
-        size,
-        scrollback: u32::try_from(config.session.scrollback).unwrap_or(u32::MAX),
-        colors: Some(SpawnColors {
-            foreground: rgb(palette.foreground),
-            background: rgb(palette.background),
-        }),
-    };
+    let spawn = remote_spawn(config, palette, size, cwd);
     let request = match session {
         Some(id) => ProxyRequest::Attach {
             id,
@@ -465,6 +491,27 @@ fn remote_origin(
         ssh: SshSettings::new(&config.remote, &host),
         host,
         request,
+    }
+}
+
+/// A new session on another machine, in `cwd` there, with this window's size and colors.
+fn remote_spawn(
+    config: &Config,
+    palette: &Palette,
+    size: WinSize,
+    cwd: Option<String>,
+) -> RemoteSpawn {
+    let rgb = |Rgb(r, g, b): Rgb| [r, g, b];
+    RemoteSpawn {
+        cwd,
+        name: None,
+        typed_command: None,
+        size,
+        scrollback: u32::try_from(config.session.scrollback).unwrap_or(u32::MAX),
+        colors: Some(SpawnColors {
+            foreground: rgb(palette.foreground),
+            background: rgb(palette.background),
+        }),
     }
 }
 
@@ -543,6 +590,18 @@ mod tests {
         assert!(state.may_open(&other, now), "each host has its own count");
         assert!(
             state.may_open(&host, now + OPEN_WINDOW),
+            "a minute on, it may again"
+        );
+    }
+
+    #[test]
+    fn peri_layout_opens_only_a_few_layouts_a_minute() {
+        let mut state = RemoteState::default();
+        let now = Instant::now();
+        let allowed = (0..10).filter(|_| state.may_open_layout(now)).count();
+        assert_eq!(allowed, MAX_LAYOUT_OPENS);
+        assert!(
+            state.may_open_layout(now + OPEN_WINDOW),
             "a minute on, it may again"
         );
     }
