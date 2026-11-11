@@ -271,6 +271,7 @@ impl App {
                 self.notice = Some(format!("Could not start a session: {error}").into());
             }
             AppEvent::Dirty(pane) => {
+                crate::a11y::dirty(self, pane);
                 if let Some(pane) = self.panes.get(&pane) {
                     pane.dirty
                         .store(false, std::sync::atomic::Ordering::Release);

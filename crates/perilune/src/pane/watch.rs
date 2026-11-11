@@ -58,6 +58,11 @@ impl Watching {
         self.fitted.set(Some((key, fitted)));
         fitted
     }
+
+    /// The fit the pane was last drawn with.
+    pub fn last_fit(&self) -> Option<Fit> {
+        self.fitted.get().map(|(_, fitted)| fitted)
+    }
 }
 
 impl Pane {

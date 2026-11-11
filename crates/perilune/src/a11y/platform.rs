@@ -26,6 +26,12 @@ pub fn attach(window: window::Id, key: u64) -> Task<Message> {
     .discard()
 }
 
+pub fn update(key: u64, build: impl FnOnce() -> TreeUpdate) {
+    if let Err(err) = perilune_macos::access::update(key, build) {
+        eprintln!("perilune: could not update what screen readers see: {err}");
+    }
+}
+
 pub fn focus(key: u64, focused: bool) {
     if let Err(err) = perilune_macos::access::focus(key, focused) {
         eprintln!("perilune: could not tell screen readers about focus: {err}");

@@ -1,0 +1,76 @@
+//! A pane's text as a screen reader reads it, worked out again only when what it comes
+//! from changed.
+
+use perilune_a11y::text::{self, Caret, Drawn, Grid, Runs};
+use perilune_term::alacritty_terminal::Term;
+use perilune_term::alacritty_terminal::term::TermMode;
+
+use crate::blocks::Shown;
+use crate::folds::Row;
+use crate::pane::Pane;
+
+/// A pane's runs, and what they were worked out from.
+#[derive(Debug, Clone, Default)]
+pub struct PaneText {
+    key: Option<Key>,
+    pub runs: Runs,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Key {
+    generation: u64,
+    rows: Vec<Row>,
+    grid: Grid,
+    caret: Option<Caret>,
+}
+
+impl PaneText {
+    /// Brings the runs up to date with `pane`. The caret moves to the cursor only when
+    /// `follow` says so, or the first time, so it stays put while output streams past.
+    pub fn refresh(&mut self, pane: &Pane, grid: Grid, follow: bool) {
+        // The screen before the marks, as the reader locks them.
+        let screen = pane.screen();
+        let term = screen.term();
+        let shown = Shown::of(term, &pane.marks());
+        let caret = match &self.key {
+            Some(key) if !follow => key.caret,
+            _ => cursor(term, &shown),
+        };
+        let key = Key {
+            generation: screen.generation(),
+            rows: shown.view.rows().to_vec(),
+            grid,
+            caret,
+        };
+        if self.key.as_ref() == Some(&key) {
+            return;
+        }
+        let rows: Vec<Drawn> = shown
+            .view
+            .rows()
+            .iter()
+            .enumerate()
+            .map(|(index, row)| match row {
+                Row::Line(_) => Drawn::Line(shown.line_at(index)),
+                Row::Fold(fold) => Drawn::Fold(fold.lines()),
+                Row::Blank => Drawn::Blank,
+            })
+            .collect();
+        self.runs = text::runs(term, &rows, pane.id, grid, caret);
+        self.key = Some(key);
+    }
+}
+
+/// Where the cursor is drawn, or copy mode's cursor while that is on; nowhere when it is
+/// scrolled out of sight.
+fn cursor<T>(term: &Term<T>, shown: &Shown) -> Option<Caret> {
+    let point = if term.mode().contains(TermMode::VI) {
+        term.vi_mode_cursor.point
+    } else {
+        term.grid().cursor.point
+    };
+    shown.row_of(point.line).map(|row| Caret {
+        row,
+        column: point.column.0,
+    })
+}

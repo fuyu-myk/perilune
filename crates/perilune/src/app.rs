@@ -73,6 +73,7 @@ pub enum Message {
     CloseFloating(window::Id),
     Files(window::Id, crate::files::FilesMessage),
     Quick(crate::quick::QuickMessage),
+    Access(crate::a11y::AccessMessage),
 }
 
 pub struct App {
@@ -311,6 +312,7 @@ impl App {
         subscriptions.push(event::listen_with(crate::tab_drag::releases));
         subscriptions.push(self.agent_subscriptions());
         subscriptions.push(crate::remote_view::ticks(self));
+        subscriptions.push(crate::a11y::subscription(self));
         if self.tab_drag.is_some() {
             subscriptions.push(event::listen_with(crate::tab_drag::moves));
         }
@@ -339,9 +341,11 @@ impl App {
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        crate::a11y::note(self, &message);
         let task = Task::batch([self.dispatch(message), self.follow_tuis()]);
         self.drop_stale_popovers();
         self.clear_seen_marks();
+        crate::a11y::follow(self);
         // An open files sidebar follows its window's focused pane wherever that moved.
         if self.windows.values().any(|state| state.files.is_some()) || self.files_watcher.is_some()
         {
@@ -517,6 +521,7 @@ impl App {
             }
             Message::Files(window, message) => self.on_files(window, message),
             Message::Quick(message) => self.on_quick(message),
+            Message::Access(message) => crate::a11y::on_message(self, message),
         }
     }
 

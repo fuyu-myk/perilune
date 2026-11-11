@@ -10,6 +10,16 @@ repository.workspace = true
 
 [dependencies]
 accesskit.workspace = true
+perilune-safety.workspace = true
+perilune-term.workspace = true
+
+[dev-dependencies]
+accesskit_consumer.workspace = true
+perilune-bench.workspace = true
+
+[[bench]]
+name = "runs"
+harness = false
 
 [lints]
 workspace = true

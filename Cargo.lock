@@ -3766,6 +3766,7 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 name = "perilune"
 version = "0.1.1"
 dependencies = [
+ "accesskit_consumer",
  "anyhow",
  "getrandom 0.4.3",
  "global-hotkey",
@@ -3806,6 +3807,10 @@ name = "perilune-a11y"
 version = "0.1.1"
 dependencies = [
  "accesskit",
+ "accesskit_consumer",
+ "perilune-bench",
+ "perilune-safety",
+ "perilune-term",
 ]
 
 [[package]]

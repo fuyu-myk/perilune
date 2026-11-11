@@ -3,7 +3,10 @@
 
 pub use accesskit;
 
+pub mod diff;
 pub mod ids;
+pub mod text;
+pub mod throttle;
 
 use accesskit::{Node, Role, TreeId, TreeInfo, TreeUpdate};
 
