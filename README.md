@@ -416,8 +416,8 @@ On macOS, VoiceOver reads each window: its tabs and tab groups, each pane in the
 tab as a text area you can read by line, word and character, the palette, confirmations
 and prompts, the files and agents sidebars, notices, and the cards over panes whose
 session has stopped. Tabs, groups, panes, buttons and rows work with VoiceOver's
-actions, and selecting text in a pane selects it in the terminal. Moving to a pane says
-its name rather than its whole screen; VO-A reads the screen, and VO-L its current line.
+actions, and selecting text in a pane selects it in the terminal. VO-A reads a pane's
+screen, and VO-L its current line.
 
 With Perilune's shell integration, VoiceOver says when a command ends and whether it
 failed, as in "make failed, exit 2". In other shells, and in programs you type into such
