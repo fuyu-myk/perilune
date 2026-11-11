@@ -167,11 +167,12 @@ pub fn run_place(node: NodeId) -> Option<(u64, u16, u16)> {
     Some((entity >> 32, row, chunk))
 }
 
-/// A path's id among a sidebar's rows.
-pub fn hash_of(path: &std::path::Path) -> u64 {
-    use std::hash::{Hash, Hasher};
+/// An id for something by what it is, rather than where it sits: a path among a
+/// sidebar's rows, an agent's session, a palette option.
+pub fn hash_of<T: std::hash::Hash + ?Sized>(value: &T) -> u64 {
+    use std::hash::Hasher;
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    path.hash(&mut hasher);
+    value.hash(&mut hasher);
     hasher.finish() & ENTITY
 }
 

@@ -20,8 +20,8 @@ fn palette() -> Palette {
         label: "Type a command".to_owned(),
         query: "spl".to_owned(),
         options: vec![
-            ("Split right".to_owned(), "cmd-d".to_owned()),
-            ("Split down".to_owned(), String::new()),
+            ("Split right".to_owned(), "cmd-d".to_owned(), 41),
+            ("Split down".to_owned(), String::new(), 42),
         ],
         selected: 1,
         bounds: spot(),
@@ -85,7 +85,8 @@ fn the_palette_is_a_dialog_whose_field_points_at_the_option_selected() {
     assert_eq!(field.value().as_deref(), Some("spl"));
     assert_eq!(
         field.data().active_descendant(),
-        Some(ids::palette_option(1))
+        Some(ids::palette_option(42)),
+        "by what the option is, not where"
     );
     let read = tree.state().focus().expect("what a screen reader reads");
     assert_eq!(
@@ -165,8 +166,8 @@ fn agents_the_notice_and_a_pane_card_read_with_their_buttons() {
     let mut scene = gather(&split_window());
     scene.extras.agents = Some(Agents {
         rows: vec![
-            ("working: claude · build, active".to_owned(), true),
-            ("elsewhere: codex · in Zed".to_owned(), false),
+            ("working: claude · build, active".to_owned(), true, 7),
+            ("elsewhere: codex · in Zed".to_owned(), false, 8),
         ],
         bounds: spot(),
     });
@@ -251,4 +252,18 @@ fn every_node_added_hangs_from_the_window() {
             "{id:?} hangs from nothing"
         );
     }
+}
+
+#[test]
+fn an_agent_card_keeps_its_id_as_it_moves_between_sections() {
+    use super::super::extras::agent_key;
+    let session: perilune_proto::SessionId = "abcdefgh".parse().expect("a session id");
+    assert_eq!(
+        agent_key("working: claude · build, active", Some(session)),
+        agent_key("needs you: claude · build, idle 2m", Some(session))
+    );
+    assert_ne!(
+        agent_key("elsewhere: codex · in Zed", None),
+        agent_key("elsewhere: codex · in Cursor", None)
+    );
 }

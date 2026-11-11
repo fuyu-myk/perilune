@@ -32,15 +32,16 @@ use scene::Scene;
 
 pub use platform::ATTACH_BEFORE_SHOWING;
 
-/// How often trees catch up with changes, at most.
+/// How often trees catch up with changes, at most, for VoiceOver or Switch Control.
 const TICK: Duration = Duration::from_millis(100);
+/// How often for other assistive apps, such as Voice Control or Zoom, which need the tree
+/// fresh but nothing said.
+const LIGHT_TICK: Duration = Duration::from_secs(1);
 /// Announcements are at least this far apart; a newer one waiting replaces an older.
 const ANNOUNCE_EVERY: Duration = Duration::from_secs(1);
 /// How long after focus moves an announcement waits: a screen reader says where focus
 /// went, a click's included, and that would cut the announcement short.
 const FOCUS_SETTLES: Duration = Duration::from_millis(600);
-/// How long a tree asked for while VoiceOver is off, by another assistive app, keeps up.
-const OTHER_READERS: Duration = Duration::from_secs(300);
 
 #[derive(Debug, Clone)]
 pub enum AccessEvent {
@@ -58,20 +59,17 @@ pub enum AccessMessage {
     Tick,
     /// The reader for `window` was added under the key.
     Attached(window::Id, u64),
-    /// Time for a tree another assistive app asked for to go quiet, VoiceOver being off,
-    /// unless another was asked for since.
-    Settle(u64),
 }
 
 #[derive(Default)]
 pub struct A11y {
-    /// Trees stopped following the app once VoiceOver went off. They pick up again where
-    /// they left off when it comes back.
-    quiet: bool,
-    /// News of VoiceOver turning on or off, from the first tree asked for on.
+    /// VoiceOver or Switch Control is on: trees keep up ten times a second and endings
+    /// and lines are said. Otherwise trees keep up once a second for whatever assistive
+    /// app asked, saying nothing.
+    full: bool,
+    /// News of VoiceOver or Switch Control turning on or off, from the first tree asked
+    /// for on.
     voiceover: Option<perilune_macos::voiceover::VoiceOverWatch>,
-    /// Which time to go quiet is the latest.
-    settles: u64,
     /// The key each window's reader is kept under.
     keys: HashMap<window::Id, u64>,
     next_key: u64,
@@ -92,7 +90,7 @@ pub struct A11y {
 impl A11y {
     /// Whether a screen reader listens to any window.
     pub fn on(&self) -> bool {
-        !self.quiet && !self.reading.is_empty()
+        !self.reading.is_empty()
     }
 
     fn key_for(&mut self, window: window::Id) -> u64 {
@@ -136,7 +134,7 @@ impl Reading {
         self.scene.as_ref().is_some_and(|scene| scene.shows(pane))
     }
 
-    /// Back from quiet: what was said or waited to be said then is old news. What the
+    /// After a change of mode: what was said or waited to be said is old news. What the
     /// tree was last sent, and the panes' text, still hold.
     fn resume(&mut self) {
         self.pending = None;
@@ -201,39 +199,37 @@ pub fn on_event(app: &mut App, event: AccessEvent) -> Task<Message> {
             if !app.a11y.keys.contains_key(&window) {
                 return Task::none();
             }
-            app.a11y.reading.insert(window, Reading::default());
             if app.a11y.voiceover.is_none() {
                 app.a11y.voiceover = platform::watch_voiceover();
             }
-            app.a11y.quiet = false;
+            let full = platform::voiceover_on();
+            app.a11y.reading.insert(window, Reading::default());
+            switch_mode(app, full);
             push(app, window);
-            // Another assistive app asked, VoiceOver being off. Such apps say nothing of
-            // stopping, so the tree keeps up for a while and then goes quiet.
-            if platform::voiceover_on() {
-                Task::none()
-            } else {
-                app.a11y.settles += 1;
-                let settle = app.a11y.settles;
-                Task::perform(tokio::time::sleep(OTHER_READERS), move |()| {
-                    Message::Access(AccessMessage::Settle(settle))
-                })
-            }
+            Task::none()
         }
         AccessEvent::VoiceOver(on) => {
-            let resumed = on && app.a11y.quiet;
-            app.a11y.quiet = !on;
-            if resumed {
-                let windows: Vec<window::Id> = app.a11y.reading.keys().copied().collect();
-                for window in windows {
-                    if let Some(reading) = app.a11y.reading.get_mut(&window) {
-                        reading.resume();
-                    }
-                    push(app, window);
-                }
-            }
+            switch_mode(app, on);
             Task::none()
         }
         AccessEvent::Action(window, request) => actions::perform(app, window, &request),
+    }
+}
+
+/// VoiceOver or Switch Control came or went. What was waiting to be said, and how lines
+/// stood, is old news either way, so every window starts afresh rather than say it all
+/// at once; what each was last sent, and its panes' text, still hold.
+fn switch_mode(app: &mut App, full: bool) {
+    if app.a11y.full == full {
+        return;
+    }
+    app.a11y.full = full;
+    let windows: Vec<window::Id> = app.a11y.reading.keys().copied().collect();
+    for window in windows {
+        if let Some(reading) = app.a11y.reading.get_mut(&window) {
+            reading.resume();
+        }
+        push(app, window);
     }
 }
 
@@ -246,11 +242,6 @@ pub fn on_message(app: &mut App, message: AccessMessage) -> Task<Message> {
             let windows: Vec<window::Id> = app.a11y.reading.keys().copied().collect();
             for window in windows {
                 push(app, window);
-            }
-        }
-        AccessMessage::Settle(settle) => {
-            if settle == app.a11y.settles && !platform::voiceover_on() {
-                app.a11y.quiet = true;
             }
         }
         // A window closed before its reader was added leaves it to be taken away here.
@@ -266,7 +257,8 @@ pub fn on_message(app: &mut App, message: AccessMessage) -> Task<Message> {
 /// Trees catch up on a timer, only while one may be behind.
 pub fn subscription(app: &App) -> Subscription<Message> {
     if app.a11y.on() && app.a11y.dirty {
-        time::every(TICK).map(|_| Message::Access(AccessMessage::Tick))
+        let every = if app.a11y.full { TICK } else { LIGHT_TICK };
+        time::every(every).map(|_| Message::Access(AccessMessage::Tick))
     } else {
         Subscription::none()
     }
@@ -434,14 +426,19 @@ fn push(app: &mut App, window: window::Id) {
     let scene = scene::scene(app, window);
     if let Some(scene) = &scene {
         let now = Instant::now();
-        // Lines are said only in the focused pane of the window with the keyboard.
+        // Lines are said only in the focused pane of the window with the keyboard, and
+        // nothing is said at all but for VoiceOver or Switch Control.
+        let full = app.a11y.full;
         let said = scene
             .focused
-            .filter(|pane| scene.keyboard && scene.shows(*pane));
+            .filter(|pane| full && scene.keyboard && scene.shows(*pane));
         for pane in refresh_texts(app, &mut reading.texts, scene, now, said) {
             app.a11y.carets.changed(pane);
         }
-        if let Some(words) = endings(app, window, &mut reading, scene) {
+        if let Some(words) = full
+            .then(|| endings(app, window, &mut reading, scene))
+            .flatten()
+        {
             app.a11y.announced += 1;
             reading.announce(app.a11y.announced, &words, Live::Assertive);
         }
@@ -454,7 +451,7 @@ fn push(app: &mut App, window: window::Id) {
             .pending
             .as_ref()
             .is_some_and(|(_, node)| node.live() == Some(Live::Assertive));
-        if !ending {
+        if full && !ending {
             let lines = reading.lines.look(said, block, screen, limit, now);
             let news = scene.keyboard.then(|| news(&mut reading, scene)).flatten();
             let words: Vec<String> = [news, lines].into_iter().flatten().collect();

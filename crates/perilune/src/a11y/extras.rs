@@ -47,8 +47,9 @@ pub struct Extras {
 pub struct Palette {
     pub label: String,
     pub query: String,
-    /// Each option's name and what it says besides.
-    pub options: Vec<(String, String)>,
+    /// Each option's name and what it says besides, with an id from what it is, so a
+    /// request for it finds it however the list has moved since.
+    pub options: Vec<(String, String, u64)>,
     pub selected: usize,
     pub bounds: Rectangle,
 }
@@ -97,8 +98,9 @@ pub struct FileRow {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Agents {
-    /// What each card says, and whether a click shows its session.
-    pub rows: Vec<(String, bool)>,
+    /// What each card says, whether a click shows its session, and an id from its session
+    /// or else its words, so a request finds it after cards move between sections.
+    pub rows: Vec<(String, bool, u64)>,
     pub bounds: Rectangle,
 }
 
@@ -139,9 +141,10 @@ pub fn gather(app: &App, window: window::Id, scene: &Scene) -> Extras {
     let overlay = app.overlays.get(&window);
     let palette = match overlay {
         Some(Overlay::Palette(palette)) => {
-            let options: Vec<(String, String)> = palette
-                .options()
-                .map(|item| (item.label.clone(), item.detail.clone()))
+            let options: Vec<(String, String, u64)> = option_keys(palette)
+                .into_iter()
+                .zip(palette.options())
+                .map(|(key, item)| (item.label.clone(), item.detail.clone(), key))
                 .collect();
             let height =
                 (PALETTE_INPUT + PALETTE_ROW * options.len().max(1) as f32).min(PALETTE_HEIGHT);
@@ -201,7 +204,10 @@ pub fn gather(app: &App, window: window::Id, scene: &Scene) -> Extras {
     let agents = state.agents_sidebar.then(|| Agents {
         rows: crate::agents_sidebar::entries(app, window)
             .into_iter()
-            .map(|(words, session)| (words, session.is_some()))
+            .map(|(words, session)| {
+                let key = agent_key(&words, session);
+                (words, session.is_some(), key)
+            })
             .collect(),
         bounds: Rectangle::new(
             Point::new(size.width - crate::agents_sidebar::WIDTH, body.y),
@@ -366,4 +372,29 @@ pub fn card_action(app: &App, pane: PaneId) -> Option<ReconnectAction> {
     let shown = app.panes.get(&pane)?;
     let host = shown.host()?;
     crate::remote_view::says(shown, host.as_str()).map(|(_, _, action)| action)
+}
+
+/// Each palette option's id, from its name and what it says besides; options alike are
+/// told apart by how many came before them.
+pub fn option_keys(palette: &crate::palette::PaletteState) -> Vec<u64> {
+    let mut seen: Vec<(&str, &str)> = Vec::new();
+    palette
+        .options()
+        .map(|item| {
+            let alike = seen
+                .iter()
+                .filter(|(label, detail)| *label == item.label && *detail == item.detail)
+                .count();
+            seen.push((&item.label, &item.detail));
+            ids::hash_of(&(&item.label, &item.detail, alike))
+        })
+        .collect()
+}
+
+/// An agent card's id: its session, or else what it says.
+pub fn agent_key(words: &str, session: Option<perilune_proto::SessionId>) -> u64 {
+    match session {
+        Some(session) => ids::hash_of(&session.to_string()),
+        None => ids::hash_of(words),
+    }
 }

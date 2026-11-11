@@ -1,5 +1,6 @@
-//! Whether VoiceOver is on, and news each time that changes, by key-value observing the
-//! workspace as Apple documents for it. Elsewhere it is never on.
+//! Whether VoiceOver or Switch Control is on, the assistive apps that need every change
+//! told at once, and news each time that changes, by key-value observing the workspace
+//! as Apple documents for both. Elsewhere neither is ever on.
 
 use crate::access::AccessError;
 
@@ -8,12 +9,13 @@ pub struct VoiceOverWatch {
     _watch: platform::Watch,
 }
 
+/// Whether VoiceOver or Switch Control is on.
 pub fn voiceover_on() -> bool {
     platform::on()
 }
 
-/// Calls `changed` with VoiceOver's state each time it turns on or off, until the watch
-/// is dropped. It is called from inside AppKit, on whichever thread AppKit tells of the
+/// Calls `changed` with whether VoiceOver or Switch Control is on each time either turns
+/// on or off, until the watch is dropped. It is called from inside AppKit, on whichever thread AppKit tells of the
 /// change, so it must not call back in here.
 pub fn watch_voiceover(
     changed: impl Fn(bool) + Send + Sync + 'static,
@@ -28,7 +30,7 @@ mod platform {
 
     use objc2::rc::Retained;
     use objc2::runtime::AnyObject;
-    use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
+    use objc2::{AnyThread, DefinedClass, define_class, msg_send};
     use objc2_app_kit::NSWorkspace;
     use objc2_foundation::{
         NSKeyValueObservingOptions, NSObject, NSObjectNSKeyValueObserverRegistration, NSString,
@@ -43,8 +45,9 @@ mod platform {
 
     define_class!(
         // SAFETY: NSObject asks nothing of its subclasses, and `Observer` has no `Drop`.
+        // AppKit may tell of a change on any thread, so it may be used on any; its one
+        // ivar is Send and Sync.
         #[unsafe(super(NSObject))]
-        #[thread_kind = MainThreadOnly]
         #[name = "PeriluneVoiceOverObserver"]
         #[ivars = Ivars]
         pub struct Observer;
@@ -70,29 +73,34 @@ mod platform {
         observer: Retained<Observer>,
     }
 
-    fn key() -> &'static NSString {
-        ns_string!("voiceOverEnabled")
+    fn keys() -> [&'static NSString; 2] {
+        [
+            ns_string!("voiceOverEnabled"),
+            ns_string!("switchControlEnabled"),
+        ]
     }
 
     pub fn on() -> bool {
-        NSWorkspace::sharedWorkspace().isVoiceOverEnabled()
+        let workspace = NSWorkspace::sharedWorkspace();
+        workspace.isVoiceOverEnabled() || workspace.isSwitchControlEnabled()
     }
 
     pub fn watch(changed: Box<dyn Fn(bool) + Send + Sync>) -> Result<Watch, AccessError> {
-        let main = MainThreadMarker::new().ok_or(AccessError::NotMainThread)?;
-        let observer = Observer::alloc(main).set_ivars(Ivars { changed });
+        let observer = Observer::alloc().set_ivars(Ivars { changed });
         // SAFETY: NSObject's `init` takes nothing and hands back the object it was given.
         let observer: Retained<Observer> = unsafe { msg_send![super(observer), init] };
         let workspace = NSWorkspace::sharedWorkspace();
-        // SAFETY: the observer answers observeValueForKeyPath:ofObject:change:context:,
-        // the context is null, and `Watch` removes the observer before releasing it.
-        unsafe {
-            workspace.addObserver_forKeyPath_options_context(
-                &observer,
-                key(),
-                NSKeyValueObservingOptions::New,
-                std::ptr::null_mut(),
-            );
+        for key in keys() {
+            // SAFETY: the observer answers observeValueForKeyPath:ofObject:change:context:,
+            // the context is null, and `Watch` removes it for each key before releasing it.
+            unsafe {
+                workspace.addObserver_forKeyPath_options_context(
+                    &observer,
+                    key,
+                    NSKeyValueObservingOptions::New,
+                    std::ptr::null_mut(),
+                );
+            }
         }
         Ok(Watch {
             workspace,
@@ -102,10 +110,12 @@ mod platform {
 
     impl Drop for Watch {
         fn drop(&mut self) {
-            // SAFETY: `watch` added this observer for this key path, once.
-            unsafe {
-                self.workspace
-                    .removeObserver_forKeyPath(&self.observer, key());
+            for key in keys() {
+                // SAFETY: `watch` added this observer for each of these key paths, once.
+                unsafe {
+                    self.workspace
+                        .removeObserver_forKeyPath(&self.observer, key)
+                };
             }
         }
     }
@@ -131,12 +141,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn watching_needs_the_main_thread_where_appkit_is() {
+    fn a_watch_starts_and_stops_from_any_thread() {
         let watched = watch_voiceover(|_| {});
-        if cfg!(target_os = "macos") {
-            assert!(matches!(watched, Err(AccessError::NotMainThread)));
-        } else {
-            assert!(watched.is_ok());
+        assert!(watched.is_ok());
+        drop(watched);
+        if cfg!(not(target_os = "macos")) {
             assert!(!voiceover_on());
         }
     }

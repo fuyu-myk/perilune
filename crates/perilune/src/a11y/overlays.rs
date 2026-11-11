@@ -34,9 +34,8 @@ pub fn add(extras: &Extras, nodes: &mut Vec<(NodeId, Node)>) -> Added {
         let rows: Vec<NodeId> = agents
             .rows
             .iter()
-            .enumerate()
-            .map(|(index, (words, opens))| {
-                let id = ids::agent_row(index as u64);
+            .map(|(words, opens, key)| {
+                let id = ids::agent_row(*key);
                 let mut row = Node::new(Role::ListItem);
                 row.set_label(words.as_str());
                 if *opens {
@@ -99,8 +98,8 @@ pub fn add(extras: &Extras, nodes: &mut Vec<(NodeId, Node)>) -> Added {
             .options
             .iter()
             .enumerate()
-            .map(|(row, (label, detail))| {
-                let id = ids::palette_option(row as u64);
+            .map(|(row, (label, detail, key))| {
+                let id = ids::palette_option(*key);
                 let mut option = Node::new(Role::ListBoxOption);
                 option.set_label(label.as_str());
                 if !detail.is_empty() {

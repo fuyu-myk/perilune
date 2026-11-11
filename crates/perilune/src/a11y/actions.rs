@@ -114,16 +114,21 @@ fn perform_over(
             };
             return super::selection::select(app, window, pane, selection);
         }
-        (Target::PaletteOption(row), Action::Click) => {
-            let row = usize::try_from(row).ok()?;
-            app.on_palette(window, PaletteMessage::Pick(row))
-        }
-        (Target::PaletteOption(row), Action::Focus) => {
+        // Options are found by what they are, as the list may have filtered since.
+        (Target::PaletteOption(key), action @ (Action::Click | Action::Focus)) => {
             let Some(Overlay::Palette(palette)) = app.overlays.get(&window) else {
                 return None;
             };
+            let row = super::extras::option_keys(palette)
+                .iter()
+                .position(|each| *each == key)?;
             let step = i64::try_from(row).ok()? - i64::try_from(palette.selected()).ok()?;
-            app.on_palette(window, PaletteMessage::Move(i32::try_from(step).ok()?))
+            let message = if action == Action::Click {
+                PaletteMessage::Pick(row)
+            } else {
+                PaletteMessage::Move(i32::try_from(step).ok()?)
+            };
+            app.on_palette(window, message)
         }
         // Buttons of a confirmation, only while one shows, never of whatever replaced it.
         (Target::DialogButton(button @ (0 | 1)), Action::Click) => {
@@ -145,12 +150,13 @@ fn perform_over(
             let path = files_path(app, window, hash)?;
             app.on_files(window, FilesMessage::Context(path))
         }
-        (Target::AgentRow(index), Action::Click) => {
-            let index = usize::try_from(index).ok()?;
-            let (_, session) = crate::agents_sidebar::entries(app, window)
+        // Cards are found by their session, as they move between sections.
+        (Target::AgentRow(key), Action::Click) => {
+            let session = crate::agents_sidebar::entries(app, window)
                 .into_iter()
-                .nth(index)?;
-            app.open_session_in(window, session?)
+                .find(|(words, session)| super::extras::agent_key(words, *session) == key)?
+                .1?;
+            app.open_session_in(window, session)
         }
         (Target::NoticeButton(0), Action::Click) => {
             let (_, action) = app.notice.as_ref()?.action?;

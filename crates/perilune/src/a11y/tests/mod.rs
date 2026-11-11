@@ -548,14 +548,20 @@ fn a_screen_readers_selection_lands_on_the_cells_it_names() {
 }
 
 #[test]
-fn quiet_mode_stops_all_work_until_voiceover_is_back() {
+fn trees_keep_up_for_any_assistive_app_and_a_change_of_mode_drops_old_news() {
     let mut a11y = super::A11y::default();
     assert!(!a11y.on(), "nobody asked yet");
     a11y.reading
         .insert(iced::window::Id::unique(), super::Reading::default());
-    assert!(a11y.on());
-    a11y.quiet = true;
-    assert!(!a11y.on(), "VoiceOver went off");
-    a11y.quiet = false;
-    assert!(a11y.on());
+    assert!(a11y.on(), "Voice Control or Zoom asked: the tree keeps up");
+    let mut reading = super::Reading::default();
+    reading.announce(
+        1,
+        "make finished",
+        perilune_a11y::accesskit::Live::Assertive,
+    );
+    reading.heard_notice = Some("Saved".to_owned());
+    reading.resume();
+    assert!(reading.pending.is_none(), "not said late, all at once");
+    assert!(reading.heard_notice.is_none());
 }

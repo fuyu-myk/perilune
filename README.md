@@ -421,8 +421,9 @@ actions, and selecting text in a pane selects it in the terminal.
 With Perilune's shell integration, VoiceOver says when a command ends and whether it
 failed, as in "make failed, exit 2". In other shells, and in programs you type into such
 as ssh or a REPL, it reads new lines as they come, a few at a time; past that it says
-that output continues. Full-screen programs stay quiet. When VoiceOver turns off, the
-app stops this work until it turns on again.
+that output continues. Full-screen programs stay quiet. With VoiceOver and Switch Control
+off, what another assistive app such as Voice Control or Zoom reads is kept up once a
+second, and nothing is said.
 
 Scrollback is not exposed yet, and screen readers on Linux are not supported yet.
 
