@@ -72,7 +72,7 @@ pub(super) struct Attached {
 enum Ending {
     Closed,
     /// The connection dropped, with why, when that is known.
-    Dropped(Option<String>),
+    Dropped(Option<ClientError>),
 }
 
 impl Reader {
@@ -117,15 +117,21 @@ impl Reader {
                 arrival: attached.arrival,
                 link,
             });
-            let Ending::Dropped(reason) =
+            let Ending::Dropped(cause) =
                 self.pump(&attached.sender, attached.receiver, &mut watched, link)
             else {
                 return;
             };
+            // The dead link holds nothing the next one needs.
+            drop(attached.sender);
             if self.released.load(Ordering::Acquire) {
                 return;
             }
+            let reason = cause.as_ref().map(ToString::to_string);
             if let Some(way) = &mut way {
+                if let Some(cause) = &cause {
+                    way.learn(cause);
+                }
                 let reason = reason.unwrap_or_else(|| "the link dropped".to_owned());
                 match self.reconnect(way, reason) {
                     Some(next) => {
@@ -236,7 +242,7 @@ impl Reader {
                 }
                 Ok(Some(_)) => {}
                 Ok(None) => return Ending::Dropped(None),
-                Err(err) => return Ending::Dropped(Some(err.to_string())),
+                Err(err) => return Ending::Dropped(Some(err)),
             }
         }
     }

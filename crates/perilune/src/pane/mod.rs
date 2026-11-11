@@ -1,5 +1,6 @@
 //! A pane is a client of one session host plus a local copy of its screen.
 
+mod held;
 mod reader;
 mod reconnect;
 mod remote;
@@ -24,9 +25,10 @@ use crate::colors::RenderPalette;
 use crate::marks::PromptMarks;
 use crate::triggers::highlight::{HighlightCache, Highlights};
 use crate::triggers::{Hit, SharedRules};
+pub use held::Dropped;
+use held::Held;
 use reader::Reader;
-pub use reconnect::MAX_HELD;
-use reconnect::{Held, Nudge};
+use reconnect::Nudge;
 pub use remote::{Arrival, Machine, RemoteOrigin};
 
 pub type PaneId = u64;
@@ -314,7 +316,7 @@ impl Pane {
                 }
             }
             None if matches!(self.state, PaneState::Reconnecting { .. }) => {
-                self.held().hold(bytes);
+                self.held().hold(bytes, std::time::SystemTime::now());
             }
             None => {}
         }
@@ -326,14 +328,24 @@ impl Pane {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// What was typed while reconnecting, to send now the pane is back, and whether more
-    /// was typed than is held, so none of it is to be sent.
-    pub fn take_held(&self) -> (Vec<u8>, bool) {
-        self.held().take()
+    /// What was typed while reconnecting, to send now the pane is back, or why none is.
+    /// `mismatch` says why the session it came back to is not the one typed at.
+    pub fn take_held(&self, mismatch: Option<Dropped>) -> Result<Vec<u8>, Dropped> {
+        self.held().take(std::time::SystemTime::now(), mismatch)
     }
 
-    /// Whether typing was dropped while reconnecting, as more came than is held.
-    pub fn dropped_typing(&self) -> bool {
+    /// Forgets what was typed while reconnecting, as retrying has stopped.
+    pub fn discard_held(&self) {
+        *self.held() = Held::default();
+    }
+
+    /// Marks what is typed from now until the pane is back as not to be sent.
+    pub fn drop_held(&self, why: Dropped) {
+        self.held().drop_all(why);
+    }
+
+    /// Why typing while reconnecting will not be sent, if it will not.
+    pub fn dropped_typing(&self) -> Option<Dropped> {
         self.held().dropped()
     }
 

@@ -231,13 +231,14 @@ impl App {
                     eprintln!("perilune: could not size the new session");
                 }
                 let asked = state.saved_session();
+                let running = state.info.as_ref().map(|info| info.foreground.clone());
                 state.cwd = state.cwd.take().or_else(|| info.cwd.clone());
                 state.info = Some(*info);
                 state.sender = Some(sender);
                 state.state = PaneState::Running;
                 state.link = link;
                 self.save_layout();
-                self.send_held(pane, asked);
+                self.send_held(pane, asked, running);
                 self.place_pending(pane);
                 if let Some(arrival) = arrival {
                     self.remote_arrived(pane, arrival);
@@ -250,7 +251,7 @@ impl App {
                 }
                 if let Some(pane) = self.panes.get_mut(&pane) {
                     pane.state = PaneState::Failed(error.clone());
-                    pane.take_held();
+                    pane.discard_held();
                 }
                 self.notice = Some(format!("Could not start a session: {error}").into());
             }
@@ -333,7 +334,7 @@ impl App {
                     pane.sender = None;
                     pane.state = PaneState::Lost(reason);
                     // Retrying has stopped, so what was held is not sent.
-                    pane.take_held();
+                    pane.discard_held();
                 }
             }
             AppEvent::ConfigChanged(Ok(config)) => {
@@ -625,7 +626,11 @@ impl App {
             match (pane.session_id(), pane.host()) {
                 (Some(id), _) => self.end_session(id),
                 (None, Some(host)) if pane.sender.is_none() && pane.info.is_some() => {
-                    let left = format!("{host} is out of reach, so its session may still run.");
+                    let left = if pane.state == PaneState::Elsewhere {
+                        format!("The session on {host} is attached elsewhere, so it runs on.")
+                    } else {
+                        format!("{host} is out of reach, so its session may still run there.")
+                    };
                     self.notice = Some(left.into());
                 }
                 (None, _) => pane.end_remote(),

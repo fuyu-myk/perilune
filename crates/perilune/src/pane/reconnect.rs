@@ -16,8 +16,6 @@ use super::reader::{Attached, Reader};
 use super::remote::RemoteOrigin;
 use crate::events::{self, AppEvent};
 
-/// Typing held while a pane reconnects, at most.
-pub const MAX_HELD: usize = 64 * 1024;
 /// Seconds before each try in turn, and before every one after them.
 const DELAYS: [u64; 5] = [1, 2, 4, 8, 16];
 const LONGEST: u64 = 30;
@@ -79,38 +77,6 @@ pub fn after_failure(
         ClientError::Remote(remote) if remote.retryable() => Next::Retry,
         ClientError::Io(_) | ClientError::Closed | ClientError::Frame(_) => Next::Retry,
         other => Next::Stop(other.to_string()),
-    }
-}
-
-/// What is typed while a pane reconnects, sent once it is back. Typing with a gap in it
-/// could run something else, so once more comes than is held, none of it is sent.
-#[derive(Debug, Default)]
-pub struct Held {
-    bytes: Vec<u8>,
-    dropped: bool,
-}
-
-impl Held {
-    pub fn hold(&mut self, input: &[u8]) {
-        if self.dropped {
-            return;
-        }
-        if self.bytes.len() + input.len() > MAX_HELD {
-            self.bytes = Vec::new();
-            self.dropped = true;
-        } else {
-            self.bytes.extend_from_slice(input);
-        }
-    }
-
-    /// What to send now, and whether typing was dropped instead.
-    pub fn take(&mut self) -> (Vec<u8>, bool) {
-        let dropped = std::mem::take(&mut self.dropped);
-        (std::mem::take(&mut self.bytes), dropped)
-    }
-
-    pub fn dropped(&self) -> bool {
-        self.dropped
     }
 }
 
@@ -193,7 +159,7 @@ impl Way {
     /// without the master. Should the host then want keys only the master had, which a
     /// host with passwords or a second factor does, it goes back to the master; true then,
     /// as the try is worth making again whatever the error said.
-    fn learn(&mut self, err: &ClientError) -> bool {
+    pub(super) fn learn(&mut self, err: &ClientError) -> bool {
         let ClientError::Remote(remote) = err else {
             return false;
         };
@@ -211,7 +177,9 @@ impl Way {
         if matches!(remote, RemoteError::Timeout { .. }) {
             self.timeouts += 1;
         }
-        if remote.shared_connection_refused() || self.timeouts >= TIMEOUTS_BEFORE_ALONE {
+        // A link that went silent may have gone through a master that has died.
+        let silent = matches!(remote, RemoteError::Silent { .. });
+        if silent || remote.shared_connection_refused() || self.timeouts >= TIMEOUTS_BEFORE_ALONE {
             self.ssh = self.shared.alone();
         }
         false
@@ -272,20 +240,21 @@ impl Reader {
         let mut unresolved = None;
         loop {
             let next = Instant::now() + delay(failed, jitter());
-            events::send(AppEvent::Reconnecting {
-                pane: self.id,
-                attempt: failed + 1,
-                next,
-                reason: reason.clone(),
-            });
+            self.say_reconnecting(failed, next, &reason);
             match self.wait_to_retry(next, &wakes, &mut seen) {
                 Waited::Released => {
                     self.went();
                     return None;
                 }
-                Waited::Woke => failed = 0,
+                // Every pane on a host wakes at once, so each waits its own short while,
+                // and sshd's limit on new connections turns none away.
+                Waited::Woke => {
+                    failed = 0;
+                    continue;
+                }
                 Waited::Due => {}
             }
+            self.say_reconnecting(failed, Instant::now(), &reason);
             let err = match self.connect_remote(way.origin(), false) {
                 Ok(attached) => return Some(attached),
                 Err(err) => err,
@@ -314,9 +283,44 @@ impl Reader {
                         pane: self.id,
                         reason: Some(why),
                     });
-                    return None;
+                    // Reconnect on the pane starts again, as when its host is back.
+                    if !self.wait_to_reconnect(&mut seen) {
+                        self.went();
+                        return None;
+                    }
+                    failed = 0;
+                    unresolved = None;
                 }
             }
+        }
+    }
+
+    fn say_reconnecting(&self, failed: u32, next: Instant, reason: &str) {
+        events::send(AppEvent::Reconnecting {
+            pane: self.id,
+            attempt: failed + 1,
+            next,
+            reason: reason.to_owned(),
+        });
+    }
+
+    /// Waits for Reconnect on a pane that stopped retrying; false when the pane goes.
+    fn wait_to_reconnect(&self, seen: &mut Seen) -> bool {
+        let mut nudges = self.nudge.lock();
+        loop {
+            if self.released.load(Ordering::Acquire) {
+                return false;
+            }
+            if *nudges != seen.nudges {
+                seen.nudges = *nudges;
+                return true;
+            }
+            nudges = self
+                .nudge
+                .nudged
+                .wait_timeout(nudges, POLL)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
         }
     }
 
@@ -448,23 +452,5 @@ mod tests {
             after_failure(&refused, &host, Some(since), later(6000)),
             Next::Retry
         );
-    }
-
-    #[test]
-    fn typing_is_held_whole_or_not_at_all() {
-        let mut held = Held::default();
-        held.hold(&vec![b'a'; MAX_HELD - 1]);
-        held.hold(b"b");
-        assert!(!held.dropped());
-        let (typed, dropped) = held.take();
-        assert_eq!((typed.len(), dropped), (MAX_HELD, false));
-        assert!(typed.ends_with(b"ab"));
-
-        held.hold(b"cat > notes.md <<EOF\r");
-        held.hold(&vec![b'x'; MAX_HELD]);
-        held.hold(b"EOF\r");
-        assert!(held.dropped());
-        assert_eq!(held.take(), (Vec::new(), true), "nothing with a gap in it");
-        assert_eq!(held.take(), (Vec::new(), false));
     }
 }

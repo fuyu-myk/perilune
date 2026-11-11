@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use iced::{Task, window};
-use perilune_client::SshSettings;
+use perilune_client::{SessionSender, SshSettings};
 use perilune_config::{Config, Palette, Rgb};
 use perilune_proto::{
     ClientMessage, HostAlias, ProxyRequest, RemoteSpawn, SessionId, SessionInfo, SpawnColors,
@@ -13,7 +13,7 @@ use perilune_proto::{
 };
 
 use crate::app::{App, Message};
-use crate::pane::{Arrival, MAX_HELD, Origin, Pane, PaneId, PaneState, RemoteOrigin};
+use crate::pane::{Arrival, Dropped, Origin, Pane, PaneId, PaneState, RemoteOrigin};
 use crate::workspace::{WindowState, input_targets};
 
 /// Pastes into a pane on another machine are at most this long. A longer one could fill the
@@ -56,6 +56,11 @@ impl RemoteState {
             when: now,
             unanswered: 0,
         });
+        // A host drops answers its client cannot take in time, so a question unanswered
+        // past the patience never will be.
+        if now.saturating_duration_since(asked.when) > OUTPUT_PATIENCE {
+            asked.unanswered = 0;
+        }
         asked.window = window;
         asked.when = now;
         asked.unanswered += 1;
@@ -112,6 +117,14 @@ impl App {
         // A question the old link never answered never will be.
         self.remote.forget(pane);
         if let Some(pane) = self.panes.get_mut(&pane) {
+            // Typing the host may not have heard leaves what follows it without its start.
+            if pane
+                .sender
+                .as_ref()
+                .is_some_and(SessionSender::typed_unheard)
+            {
+                pane.drop_held(Dropped::Unheard);
+            }
             pane.sender = None;
             pane.state = PaneState::Reconnecting {
                 attempt,
@@ -122,31 +135,36 @@ impl App {
     }
 
     /// Sends what was typed while a pane reconnected, if it came back to `asked`, the
-    /// session it had; typing meant for that session never goes to a new one.
-    pub fn send_held(&mut self, pane: PaneId, asked: Option<SessionId>) {
+    /// session it had, still running `running`, what it ran when last heard from; typing
+    /// meant for one program never goes to another. Says why when it is not sent.
+    pub fn send_held(
+        &mut self,
+        pane: PaneId,
+        asked: Option<SessionId>,
+        running: Option<Option<String>>,
+    ) {
         let Some(state) = self.panes.get(&pane) else {
             return;
         };
-        let (held, dropped) = state.take_held();
-        let same = state
-            .info
-            .as_ref()
-            .is_some_and(|info| Some(info.id) == asked);
-        let notice = if dropped {
-            format!(
-                "More than {} KiB was typed while reconnecting, so none of it was sent.",
-                MAX_HELD / 1024
-            )
-        } else if held.is_empty() {
-            return;
-        } else if same {
-            state.send(&held);
-            return;
+        let info = state.info.as_ref();
+        let mismatch = if info.is_none_or(|info| Some(info.id) != asked) {
+            Some(Dropped::NewSession)
+        } else if running.is_some_and(|before| info.is_none_or(|info| info.foreground != before)) {
+            Some(Dropped::Changed)
         } else {
-            "The pane came back to a new session, so what was typed meanwhile was not sent."
-                .to_owned()
+            None
         };
-        self.notice = Some(notice.into());
+        match state.take_held(mismatch) {
+            Ok(held) if held.is_empty() => {}
+            Ok(held) => state.send(&held),
+            Err(why) => {
+                let notice = format!(
+                    "What was typed while reconnecting was not sent: {}.",
+                    why.why()
+                );
+                self.notice = Some(notice.into());
+            }
+        }
     }
 
     /// What a remote session runs, which ending it asks about without waiting on the link.
@@ -527,19 +545,24 @@ mod tests {
         state.forget(8);
         assert_eq!(state.asked_output(8, now), None, "the pane went");
 
-        // Asked, unanswered past patience, asked again: the first answer is stale.
+        // Asked twice in a row: only the answer to the latest counts.
         state.expect_output(9, window, now);
-        let again = now + OUTPUT_PATIENCE + Duration::from_secs(1);
-        state.expect_output(9, window, again);
+        state.expect_output(9, window, now);
+        assert_eq!(state.asked_output(9, now), None, "the answer to the first");
         assert_eq!(
-            state.asked_output(9, again),
-            None,
-            "the answer to the first question"
-        );
-        assert_eq!(
-            state.asked_output(9, again),
+            state.asked_output(9, now),
             Some(window),
             "the answer to the latest"
+        );
+
+        // A question whose answer never came is given up once its time is past.
+        state.expect_output(10, window, now);
+        let again = now + OUTPUT_PATIENCE + Duration::from_secs(1);
+        state.expect_output(10, window, again);
+        assert_eq!(
+            state.asked_output(10, again),
+            Some(window),
+            "the count recovered"
         );
     }
 }

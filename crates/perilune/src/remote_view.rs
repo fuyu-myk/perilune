@@ -1,19 +1,20 @@
-//! What a remote pane shows while it reconnects: its last screen, dimmed, under a card
-//! saying how reconnecting goes, with Retry Now and Close. The dimming takes no clicks, so
-//! the screen below still scrolls, selects and searches.
+//! What a remote pane shows while its link is down: its last screen, dimmed, under a card
+//! saying how the link stands, with a button to bring it back and one to close. The
+//! dimming takes no clicks, so the screen below still scrolls, selects and searches.
 
 use std::time::{Duration, Instant};
 
-use iced::widget::{button, column, container, row, text};
+use iced::widget::{Column, button, column, container, row, text};
 use iced::{Background, Color, Element, Fill, Subscription, Task, time};
 
 use crate::app::{App, Message};
 use crate::chrome::{card_style, sentence};
 use crate::lifecycle::Closing;
-use crate::pane::{MAX_HELD, Pane, PaneId, PaneState};
+use crate::pane::{Pane, PaneId, PaneState};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReconnectAction {
+    /// Retry Now, Reconnect or Reattach, as the card names it.
     RetryNow,
     Close,
 }
@@ -27,34 +28,65 @@ fn when(attempt: u32, left: Duration) -> String {
     format!("Trying again in {seconds} s (attempt {attempt}).")
 }
 
-/// The reconnecting card over a remote pane, while it reconnects.
-pub fn reconnecting<'a>(app: &App, pane: &Pane) -> Option<Element<'a, Message>> {
-    let PaneState::Reconnecting {
-        attempt,
-        next,
-        reason,
-    } = &pane.state
-    else {
-        return None;
+/// What the card over a remote pane says, and what its button to bring it back is called.
+fn says(pane: &Pane, host: &str) -> Option<(Vec<String>, &'static str)> {
+    let lines = match &pane.state {
+        PaneState::Reconnecting {
+            attempt,
+            next,
+            reason,
+        } => {
+            let left = next.saturating_duration_since(Instant::now());
+            let mut lines = vec![
+                format!("Reconnecting to {host}…"),
+                sentence(reason),
+                when(*attempt, left),
+            ];
+            if let Some(dropped) = pane.dropped_typing() {
+                lines.push(format!(
+                    "Nothing typed now will be sent: {}.",
+                    dropped.why()
+                ));
+            }
+            return Some((lines, "Retry Now"));
+        }
+        PaneState::Lost(reason) => vec![
+            format!("Disconnected from {host}."),
+            reason
+                .as_deref()
+                .map_or_else(|| "The link ended.".to_owned(), sentence),
+            "Its session may still run there. Closing this pane leaves it running.".to_owned(),
+        ],
+        PaneState::Elsewhere => vec![
+            "Attached elsewhere.".to_owned(),
+            format!("Another window or terminal took up the session on {host}."),
+            "Reattach takes it back. Closing this pane leaves it running there.".to_owned(),
+        ],
+        _ => return None,
     };
+    let again = if pane.state == PaneState::Elsewhere {
+        "Reattach"
+    } else {
+        "Reconnect"
+    };
+    Some((lines, again))
+}
+
+/// The card over a remote pane whose link is down, reconnecting or not.
+pub fn card<'a>(app: &App, pane: &Pane) -> Option<Element<'a, Message>> {
     let host = pane.host()?;
-    let left = next.saturating_duration_since(Instant::now());
-    let mut lines = column![
-        text(format!("Reconnecting to {host}…")).size(14),
-        text(sentence(reason)).size(12).style(text::secondary),
-        text(when(*attempt, left)).size(12).style(text::secondary),
-    ]
-    .spacing(4);
-    if pane.dropped_typing() {
-        let dropped = format!(
-            "More than {} KiB was typed, so none of it will be sent.",
-            MAX_HELD / 1024
-        );
-        lines = lines.push(text(dropped).size(12));
+    let (said, again) = says(pane, host.as_str())?;
+    let mut lines = Column::new().spacing(4);
+    for (index, line) in said.into_iter().enumerate() {
+        lines = lines.push(if index == 0 {
+            text(line).size(14)
+        } else {
+            text(line).size(12).style(text::secondary)
+        });
     }
     let id = pane.id;
     let buttons = row![
-        button(text("Retry Now").size(12))
+        button(text(again).size(12))
             .on_press(Message::Reconnect(id, ReconnectAction::RetryNow))
             .style(button::primary),
         button(text("Close").size(12))

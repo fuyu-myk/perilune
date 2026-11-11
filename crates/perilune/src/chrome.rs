@@ -280,9 +280,11 @@ fn pane_body<'a>(
         .as_ref()
         .filter(|(pane, _)| *pane == id)
         .map(|(_, uri)| link_preview(app, uri));
-    let over = match (banner, link) {
-        (Some(message), _) => Some(pane_banner(app, message)),
-        (None, link) => crate::remote_view::reconnecting(app, pane).or(link),
+    // A remote pane's own card says how its link stands, and how to bring it back.
+    let over = match (crate::remote_view::card(app, pane), banner) {
+        (Some(card), _) => Some(card),
+        (None, Some(message)) => Some(pane_banner(app, message)),
+        (None, None) => link,
     };
     let badges = badges(app, pane.in_copy_mode(), broadcast);
     let toolbar = crate::blocks::toolbar::overlay(app, pane, window.cell, view.padding);
