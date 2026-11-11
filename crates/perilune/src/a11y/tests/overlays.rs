@@ -1,0 +1,254 @@
+//! What shows over a window and beside its panes, built from fixtures and read back
+//! through AccessKit's consumer.
+
+use std::collections::HashMap;
+
+use iced::{Point, Rectangle, Size};
+use perilune_a11y::accesskit::{Action, NodeId, Role};
+use perilune_a11y::ids;
+
+use super::super::Reading;
+use super::super::extras::{Agents, Card, Dialog, Extras, FileRow, Files, Notice, Palette};
+use super::{child_ids, consumer, gather, node, split_window};
+
+fn spot() -> Rectangle {
+    Rectangle::new(Point::new(10.0, 40.0), Size::new(100.0, 20.0))
+}
+
+fn palette() -> Palette {
+    Palette {
+        label: "Type a command".to_owned(),
+        query: "spl".to_owned(),
+        options: vec![
+            ("Split right".to_owned(), "cmd-d".to_owned()),
+            ("Split down".to_owned(), String::new()),
+        ],
+        selected: 1,
+        bounds: spot(),
+    }
+}
+
+fn files(focused: bool) -> Files {
+    let row = |hash: u64, name: &str, depth, expanded, selected| FileRow {
+        hash: Some(hash),
+        name: name.to_owned(),
+        depth,
+        expanded,
+        selected,
+        bounds: spot(),
+    };
+    Files {
+        label: "perilune".to_owned(),
+        rows: vec![
+            row(1, "src", 0, Some(true), false),
+            row(2, "main.rs", 1, None, true),
+            FileRow {
+                hash: None,
+                name: "Reading…".to_owned(),
+                depth: 1,
+                expanded: None,
+                selected: false,
+                bounds: spot(),
+            },
+        ],
+        focused,
+        cursor: Some(2),
+        bounds: spot(),
+    }
+}
+
+fn card(pane: u64, countdown: &str) -> Card {
+    Card {
+        pane,
+        lines: vec![
+            "Reconnecting to devbox…".to_owned(),
+            "The link dropped.".to_owned(),
+            countdown.to_owned(),
+        ],
+        news: "Reconnecting to devbox… The link dropped.".to_owned(),
+        buttons: vec!["Retry Now".to_owned(), "Close".to_owned()],
+        bounds: spot(),
+    }
+}
+
+#[test]
+fn the_palette_is_a_dialog_whose_field_points_at_the_option_selected() {
+    let mut scene = gather(&split_window());
+    scene.extras.palette = Some(palette());
+    let tree = consumer(&scene, &HashMap::new());
+    let field = tree.state().focus_in_tree();
+    assert_eq!(
+        field.role(),
+        Role::SearchInput,
+        "the field has the keyboard"
+    );
+    assert_eq!(field.value().as_deref(), Some("spl"));
+    assert_eq!(
+        field.data().active_descendant(),
+        Some(ids::palette_option(1))
+    );
+    let read = tree.state().focus().expect("what a screen reader reads");
+    assert_eq!(
+        read.label().as_deref(),
+        Some("Split down"),
+        "the option selected"
+    );
+    let list = node(&tree, ids::PALETTE_LIST);
+    assert_eq!(list.role(), Role::ListBox);
+    let options: Vec<(Option<String>, Option<bool>)> = list
+        .children()
+        .map(|option| (option.label(), option.is_selected()))
+        .collect();
+    assert_eq!(
+        options,
+        [
+            (Some("Split right".to_owned()), Some(false)),
+            (Some("Split down".to_owned()), Some(true))
+        ]
+    );
+    let dialog = node(&tree, ids::PALETTE);
+    assert_eq!(dialog.role(), Role::Dialog);
+    assert!(dialog.is_modal());
+}
+
+#[test]
+fn a_confirmation_is_a_dialog_whose_confirm_button_has_the_keyboard() {
+    let mut scene = gather(&split_window());
+    scene.extras.dialog = Some(Dialog {
+        title: "End this session?".to_owned(),
+        detail: "make is still running and will be stopped.".to_owned(),
+        confirm: "End session".to_owned(),
+        cancel: "Keep it".to_owned(),
+        bounds: spot(),
+    });
+    let tree = consumer(&scene, &HashMap::new());
+    let dialog = node(&tree, ids::DIALOG);
+    assert_eq!(dialog.label().as_deref(), Some("End this session?"));
+    assert_eq!(
+        child_ids(&dialog),
+        [ids::dialog_button(1), ids::dialog_button(0)]
+    );
+    let focus = tree.state().focus().expect("a button has the keyboard");
+    assert_eq!(focus.label().as_deref(), Some("End session"));
+    assert!(focus.supports_action(Action::Click, &|_| {
+        accesskit_consumer::FilterResult::Include
+    }));
+}
+
+#[test]
+fn the_files_sidebar_is_a_tree_whose_selected_row_has_the_keyboard_when_it_does() {
+    let mut scene = gather(&split_window());
+    scene.extras.files = Some(files(true));
+    let tree = consumer(&scene, &HashMap::new());
+    let sidebar = node(&tree, ids::FILES);
+    assert_eq!(sidebar.role(), Role::Tree);
+    let rows: Vec<_> = sidebar.children().collect();
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0].data().is_expanded(), Some(true));
+    assert_eq!(rows[1].data().level(), Some(2));
+    assert_eq!(rows[1].is_selected(), Some(true));
+    assert_eq!(
+        tree.state().focus().map(|focus| focus.id()),
+        Some(rows[1].id())
+    );
+    scene.extras.files = Some(files(false));
+    let unfocused = consumer(&scene, &HashMap::new());
+    assert_eq!(
+        unfocused.state().focus().map(|focus| focus.role()),
+        Some(Role::Terminal),
+        "the pane keeps the keyboard"
+    );
+}
+
+#[test]
+fn agents_the_notice_and_a_pane_card_read_with_their_buttons() {
+    let mut scene = gather(&split_window());
+    scene.extras.agents = Some(Agents {
+        rows: vec![
+            ("working: claude · build, active".to_owned(), true),
+            ("elsewhere: codex · in Zed".to_owned(), false),
+        ],
+        bounds: spot(),
+    });
+    scene.extras.notice = Some(Notice {
+        text: "Could not start a session".to_owned(),
+        action: Some("Settings".to_owned()),
+        bounds: spot(),
+    });
+    scene.extras.cards = vec![card(1, "Trying again in 3 s (attempt 2).")];
+    let tree = consumer(&scene, &HashMap::new());
+    let agents = node(&tree, ids::AGENTS);
+    assert_eq!(agents.role(), Role::List);
+    assert_eq!(agents.children().count(), 2);
+    let notice = node(&tree, ids::NOTICE);
+    assert_eq!(notice.role(), Role::Status);
+    assert_eq!(
+        child_ids(&notice),
+        [ids::notice_button(0), ids::notice_button(1)]
+    );
+    let panel = node(&tree, ids::TAB_PANEL);
+    assert_eq!(
+        child_ids(&panel),
+        [ids::terminal(1), ids::card(1), ids::terminal(2)],
+        "a card follows its pane"
+    );
+    let card = node(&tree, ids::card(1));
+    assert_eq!(card.role(), Role::Status);
+    let buttons: Vec<Option<String>> = card.children().map(|button| button.label()).collect();
+    assert_eq!(
+        buttons,
+        [Some("Retry Now".to_owned()), Some("Close".to_owned())]
+    );
+}
+
+#[test]
+fn a_notice_and_a_cards_news_are_said_once_and_a_countdown_never() {
+    let mut scene = gather(&split_window());
+    let mut reading = Reading::default();
+    scene.extras.notice = Some(Notice {
+        text: "Saved".to_owned(),
+        action: None,
+        bounds: spot(),
+    });
+    scene.extras.cards = vec![card(1, "Trying again in 3 s (attempt 2).")];
+    let first = super::super::news(&mut reading, &scene);
+    assert_eq!(
+        first.as_deref(),
+        Some("Saved\nReconnecting to devbox… The link dropped.")
+    );
+    scene.extras.cards = vec![card(1, "Trying again in 2 s (attempt 2).")];
+    assert_eq!(
+        super::super::news(&mut reading, &scene),
+        None,
+        "a tick down"
+    );
+    scene.extras.notice = None;
+    scene.extras.cards.clear();
+    assert_eq!(super::super::news(&mut reading, &scene), None);
+    scene.extras.cards = vec![card(1, "Trying now (attempt 3).")];
+    assert!(
+        super::super::news(&mut reading, &scene).is_some(),
+        "a card back again is news"
+    );
+}
+
+#[test]
+fn every_node_added_hangs_from_the_window() {
+    let mut scene = gather(&split_window());
+    scene.extras = Extras {
+        palette: Some(palette()),
+        files: Some(files(false)),
+        cards: vec![card(2, "")],
+        ..Extras::default()
+    };
+    let built = super::super::tree::build(&scene, &HashMap::new(), None);
+    let ids: Vec<NodeId> = built.nodes.iter().map(|(id, _)| *id).collect();
+    let tree = consumer(&scene, &HashMap::new());
+    for id in ids {
+        let node = node(&tree, id);
+        assert!(
+            node.is_root() || node.parent().is_some(),
+            "{id:?} hangs from nothing"
+        );
+    }
+}

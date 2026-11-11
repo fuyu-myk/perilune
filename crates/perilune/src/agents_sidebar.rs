@@ -66,6 +66,38 @@ struct Card {
     open: Option<Message>,
 }
 
+/// Each agent card as a screen reader reads it: its section and what it says, and the
+/// session a click on it shows, when there is one.
+pub fn entries(app: &App, window: window::Id) -> Vec<(String, Option<perilune_proto::SessionId>)> {
+    let Some(shown) = &app.agents.shown else {
+        return Vec::new();
+    };
+    let colors = Colors::of(app);
+    sections(window, shown, &colors)
+        .into_iter()
+        .flat_map(|(section, cards)| {
+            cards.into_iter().map(move |card| {
+                let words = [
+                    Some(card.title),
+                    Some(card.age),
+                    card.detail,
+                    Some(card.place),
+                ]
+                .into_iter()
+                .flatten()
+                .filter(|part| !part.is_empty())
+                .collect::<Vec<_>>()
+                .join(", ");
+                let session = match card.open {
+                    Some(Message::OpenAgent(_, session)) => Some(session),
+                    _ => None,
+                };
+                (format!("{}: {words}", section.to_lowercase()), session)
+            })
+        })
+        .collect()
+}
+
 pub fn view<'a>(app: &App, window: window::Id) -> Element<'a, Message> {
     let colors = Colors::of(app);
     let font = colors.font;

@@ -22,6 +22,7 @@ use crate::colors::RenderPalette;
 use crate::pane::{Origin, Pane, PaneId, StartOptions};
 use crate::workspace::{Tab, WindowState};
 
+mod overlays;
 mod speech;
 
 const BAND: Rectangle = Rectangle {

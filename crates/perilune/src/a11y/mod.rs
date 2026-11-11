@@ -5,6 +5,8 @@
 //! and panes for as long as the window is open.
 
 mod actions;
+mod extras;
+mod overlays;
 mod pane;
 mod platform;
 mod scene;
@@ -123,6 +125,9 @@ struct Reading {
     pending: Option<(NodeId, Node)>,
     /// New lines said as they come, where there are no marks.
     lines: speak::Lines,
+    /// The notice and each pane card's news last said, so each is said once.
+    heard_notice: Option<String>,
+    heard_cards: HashMap<PaneId, String>,
 }
 
 impl Reading {
@@ -381,9 +386,14 @@ fn push(app: &mut App, window: window::Id) {
             .pending
             .as_ref()
             .is_some_and(|(_, node)| node.live() == Some(Live::Assertive));
-        if !ending && let Some(words) = reading.lines.look(said, screen, limit, now) {
-            app.a11y.announced += 1;
-            reading.announce(app.a11y.announced, &words, Live::Polite);
+        if !ending {
+            let lines = reading.lines.look(said, screen, limit, now);
+            let news = scene.keyboard.then(|| news(&mut reading, scene)).flatten();
+            let words: Vec<String> = [news, lines].into_iter().flatten().collect();
+            if !words.is_empty() {
+                app.a11y.announced += 1;
+                reading.announce(app.a11y.announced, &words.join("\n"), Live::Polite);
+            }
         }
         let due = app
             .a11y
@@ -406,6 +416,33 @@ fn push(app: &mut App, window: window::Id) {
     }
     reading.scene = scene;
     app.a11y.reading.insert(window, reading);
+}
+
+/// A notice that appeared, and pane cards whose news changed, said once each. A card's
+/// countdown is not news.
+fn news(reading: &mut Reading, scene: &Scene) -> Option<String> {
+    let extras = &scene.extras;
+    let mut said = Vec::new();
+    let notice = extras.notice.as_ref().map(|notice| notice.text.clone());
+    if notice.is_some() && notice != reading.heard_notice {
+        said.extend(notice.clone());
+    }
+    reading.heard_notice = notice;
+    reading
+        .heard_cards
+        .retain(|pane, _| extras.cards.iter().any(|card| card.pane == *pane));
+    for card in &extras.cards {
+        if reading.heard_cards.get(&card.pane) != Some(&card.news) {
+            reading.heard_cards.insert(card.pane, card.news.clone());
+            said.push(card.news.clone());
+        }
+    }
+    (!said.is_empty()).then(|| {
+        said.iter()
+            .map(|words| perilune_a11y::speech::sanitise(words))
+            .collect::<Vec<_>>()
+            .join("\n")
+    })
 }
 
 /// Sends `scene`'s tree through `send`, taking away the announcement sent last time. A

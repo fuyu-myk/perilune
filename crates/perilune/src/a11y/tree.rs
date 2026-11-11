@@ -31,17 +31,30 @@ pub fn build(
     let mut nodes = Vec::new();
     let mut children = Vec::new();
     let mut met = HashSet::new();
+    let added = super::overlays::add(&scene.extras, &mut nodes);
+    let card_of = |pane: PaneId| {
+        added
+            .cards
+            .iter()
+            .find(|(card, _)| *card == pane)
+            .map(|(_, id)| *id)
+    };
     if let Some(bar) = &scene.bar {
         children.push(ids::TAB_LIST);
         tab_list(bar, &mut met, &mut nodes);
     }
     children.push(ids::TAB_PANEL);
+    // Each pane's card follows its terminal.
     let terminals = scene
         .panel
         .panes
         .iter()
         .filter(|placed| met.insert(ids::terminal(placed.pane)))
-        .map(|placed| terminal(placed, texts, &mut nodes))
+        .flat_map(|placed| {
+            let terminal = terminal(placed, texts, &mut nodes);
+            [Some(terminal), card_of(placed.pane)]
+        })
+        .flatten()
         .collect::<Vec<_>>();
     let mut panel = Node::new(Role::TabPanel);
     panel.set_label(scene.panel.label.as_str());
@@ -54,7 +67,9 @@ pub fn build(
         .filter(|floating| met.insert(ids::terminal(floating.pane)))
     {
         children.push(terminal(floating, texts, &mut nodes));
+        children.extend(card_of(floating.pane));
     }
+    children.extend(added.children);
     if let Some((id, node)) = announcement {
         children.push(*id);
         nodes.push((*id, node.clone()));
@@ -65,10 +80,12 @@ pub fn build(
     window.set_bounds(rect(Rectangle::with_size(scene.size)));
     window.set_children(children);
     nodes.push((ids::WINDOW, window));
-    let focus = scene
-        .focused
-        .filter(|pane| scene.shows(*pane))
-        .map_or(ids::WINDOW, ids::terminal);
+    let focus = added.focus.unwrap_or_else(|| {
+        scene
+            .focused
+            .filter(|pane| scene.shows(*pane))
+            .map_or(ids::WINDOW, ids::terminal)
+    });
     Built { nodes, focus }
 }
 

@@ -9,7 +9,11 @@ use perilune_a11y::accesskit::{Action, ActionRequest};
 use perilune_a11y::ids::{self, Target};
 
 use crate::app::{App, Message};
+use crate::files::FilesMessage;
 use crate::groups::GroupId;
+use crate::overlay::{Overlay, OverlayMessage};
+use crate::palette::PaletteMessage;
+use crate::remote_view::ReconnectAction;
 use crate::tab_edit::TabMessage;
 use crate::workspace::WindowState;
 
@@ -52,6 +56,9 @@ pub fn decide(state: &WindowState, request: &ActionRequest) -> Option<Act> {
 /// Does what a screen reader asked of `window` at once, as the click it stands for
 /// would, so nothing handled in between can make the tab or pane it found stale.
 pub fn perform(app: &mut App, window: window::Id, request: &ActionRequest) -> Task<Message> {
+    if let Some(task) = perform_over(app, window, request) {
+        return task;
+    }
     let Some(act) = app
         .windows
         .get(&window)
@@ -83,4 +90,72 @@ pub fn perform(app: &mut App, window: window::Id, request: &ActionRequest) -> Ta
         Act::ToggleGroup(id) => app.on_tabs(window, TabMessage::ToggleGroup(id)),
         Act::GroupPanel(id) => app.on_tabs(window, TabMessage::OpenPanel(id)),
     }
+}
+
+/// Requests on what shows over the window and beside its panes: the palette's options,
+/// a confirmation's buttons, files and agent rows, the notice and pane cards.
+fn perform_over(
+    app: &mut App,
+    window: window::Id,
+    request: &ActionRequest,
+) -> Option<Task<Message>> {
+    let task = match (ids::target(request.target_node)?, request.action) {
+        (Target::PaletteOption(row), Action::Click) => {
+            let row = usize::try_from(row).ok()?;
+            app.on_palette(window, PaletteMessage::Pick(row))
+        }
+        (Target::PaletteOption(row), Action::Focus) => {
+            let Some(Overlay::Palette(palette)) = app.overlays.get(&window) else {
+                return None;
+            };
+            let step = i64::try_from(row).ok()? - i64::try_from(palette.selected()).ok()?;
+            app.on_palette(window, PaletteMessage::Move(i32::try_from(step).ok()?))
+        }
+        (Target::DialogButton(0), Action::Click) => app.on_overlay(window, OverlayMessage::Confirm),
+        (Target::DialogButton(1), Action::Click) => app.on_overlay(window, OverlayMessage::Cancel),
+        (Target::FilesRow(hash), Action::Click) => {
+            let path = files_path(app, window, hash)?;
+            let pressed = app.on_files(window, FilesMessage::Press(path));
+            Task::batch([pressed, app.on_files(window, FilesMessage::Released)])
+        }
+        (Target::FilesRow(hash), Action::ShowContextMenu) => {
+            let path = files_path(app, window, hash)?;
+            app.on_files(window, FilesMessage::Context(path))
+        }
+        (Target::AgentRow(index), Action::Click) => {
+            let index = usize::try_from(index).ok()?;
+            let (_, session) = crate::agents_sidebar::entries(app, window)
+                .into_iter()
+                .nth(index)?;
+            app.open_session_in(window, session?)
+        }
+        (Target::NoticeButton(0), Action::Click) => {
+            let (_, action) = app.notice.as_ref()?.action?;
+            app.perform(window, action)
+        }
+        (Target::NoticeButton(1), Action::Click) => {
+            app.notice = None;
+            Task::none()
+        }
+        (Target::CardButton(pane, 0), Action::Click) => {
+            let action = super::extras::card_action(app, pane)?;
+            app.on_reconnect(pane, action)
+        }
+        (Target::CardButton(pane, 1), Action::Click) => {
+            app.on_reconnect(pane, ReconnectAction::Close)
+        }
+        _ => return None,
+    };
+    Some(task)
+}
+
+/// The path of the files row with this hash, among the rows the sidebar shows.
+fn files_path(app: &App, window: window::Id, hash: u64) -> Option<std::path::PathBuf> {
+    let panel = app.windows.get(&window)?.files.as_ref()?;
+    panel
+        .shown()
+        .order
+        .iter()
+        .find(|path| ids::hash_of(path) == hash)
+        .cloned()
 }

@@ -113,6 +113,32 @@ impl PaletteState {
         self.selected = 0;
     }
 
+    /// What its field says while empty.
+    pub fn placeholder(&self) -> &'static str {
+        match self.mode {
+            PaletteMode::Commands => "Type a command, tab, session or directory",
+            PaletteMode::Sessions => "Pick a session to attach",
+            PaletteMode::Hosts => "Type a host to open a tab on, as you would after ssh",
+            PaletteMode::Watch => "Pick a session to watch",
+        }
+    }
+
+    pub fn query(&self) -> &str {
+        &self.query
+    }
+
+    /// The options listed, as `view` lists them, and which of them is selected.
+    pub fn options(&self) -> impl Iterator<Item = &PaletteItem> {
+        self.visible
+            .iter()
+            .take(VISIBLE_ROWS * 4)
+            .filter_map(|index| self.items.get(*index))
+    }
+
+    pub fn selected(&self) -> usize {
+        self.selected
+    }
+
     pub fn chosen(&self) -> Option<&Choice> {
         self.visible
             .get(self.selected)
@@ -384,13 +410,7 @@ impl App {
 }
 
 pub fn view<'a>(app: &'a App, window: window::Id, state: &'a PaletteState) -> Element<'a, Message> {
-    let placeholder = match state.mode {
-        PaletteMode::Commands => "Type a command, tab, session or directory",
-        PaletteMode::Sessions => "Pick a session to attach",
-        PaletteMode::Hosts => "Type a host to open a tab on, as you would after ssh",
-        PaletteMode::Watch => "Pick a session to watch",
-    };
-    let input = text_input(placeholder, &state.query)
+    let input = text_input(state.placeholder(), &state.query)
         .id(INPUT_ID)
         .on_input(move |query| {
             Message::Overlay(

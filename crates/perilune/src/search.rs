@@ -39,6 +39,10 @@ pub enum SearchMessage {
 }
 
 impl SearchState {
+    pub fn query(&self) -> &str {
+        &self.query
+    }
+
     pub fn new(pane: PaneId) -> Self {
         Self {
             pane,

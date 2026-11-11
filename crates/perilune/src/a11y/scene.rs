@@ -31,6 +31,8 @@ pub struct Scene {
     pub focused: Option<PaneId>,
     /// The window has the keyboard.
     pub keyboard: bool,
+    /// What shows over the window and beside its panes.
+    pub extras: super::extras::Extras,
 }
 
 impl Scene {
@@ -124,7 +126,9 @@ pub fn scene(app: &App, window: window::Id) -> Option<Scene> {
         band: crate::tab_bar::band(app, state),
         padding: f32::from(app.config.app.padding),
     };
-    Some(gather(state, &frame, &AppSource(app)))
+    let mut scene = gather(state, &frame, &AppSource(app));
+    scene.extras = super::extras::gather(app, window, &scene);
+    Some(scene)
 }
 
 struct AppSource<'a>(&'a App);
@@ -188,6 +192,7 @@ pub fn gather(state: &WindowState, frame: &Frame, source: &impl Source) -> Scene
         floating,
         focused: state.focused_pane(),
         keyboard: state.focused,
+        extras: super::extras::Extras::default(),
     }
 }
 

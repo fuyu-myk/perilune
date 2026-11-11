@@ -266,18 +266,7 @@ fn pane_body<'a>(
         hint_labels: hints.map(|(_, labels)| labels).unwrap_or_default(),
         scale: window.scale,
     };
-    let banner = match &pane.state {
-        PaneState::Running | PaneState::Connecting | PaneState::Reconnecting { .. } => None,
-        PaneState::Failed(error) => Some(format!("This session could not start: {error}")),
-        PaneState::Elsewhere => {
-            Some("This session is attached in another window or terminal.".to_owned())
-        }
-        PaneState::Lost(reason) => Some(match (pane.host(), reason) {
-            (Some(_), Some(reason)) => sentence(reason),
-            (Some(host), None) => format!("The connection to {host} ended."),
-            (None, _) => "The session host stopped unexpectedly.".to_owned(),
-        }),
-    };
+    let banner = banner(pane);
     let link = app
         .hovered_link
         .as_ref()
@@ -309,6 +298,22 @@ fn pane_body<'a>(
             .flatten(),
     )
     .into()
+}
+
+/// What the banner over a pane says, when its session is not running there.
+pub(crate) fn banner(pane: &crate::pane::Pane) -> Option<String> {
+    match &pane.state {
+        PaneState::Running | PaneState::Connecting | PaneState::Reconnecting { .. } => None,
+        PaneState::Failed(error) => Some(format!("This session could not start: {error}")),
+        PaneState::Elsewhere => {
+            Some("This session is attached in another window or terminal.".to_owned())
+        }
+        PaneState::Lost(reason) => Some(match (pane.host(), reason) {
+            (Some(_), Some(reason)) => sentence(reason.as_str()),
+            (Some(host), None) => format!("The connection to {host} ended."),
+            (None, _) => "The session host stopped unexpectedly.".to_owned(),
+        }),
+    }
 }
 
 /// `text` with a capital first letter, as a banner shows it.
@@ -440,6 +445,24 @@ fn overlay_view<'a>(
     window: window::Id,
     overlay: &'a Overlay,
 ) -> Element<'a, Message> {
+    match overlay {
+        Overlay::Palette(state) => {
+            crate::dialog::scrim(window, crate::palette::view(app, window, state))
+        }
+        Overlay::RenameTab(_) | Overlay::GroupPanel(_) => {
+            crate::tab_popover::view(app, window, overlay)
+        }
+        _ => match overlay_dialog(app, window, overlay) {
+            Some(dialog) => {
+                crate::dialog::scrim(window, crate::dialog::confirm(app, window, dialog))
+            }
+            None => Space::new().into(),
+        },
+    }
+}
+
+/// What a confirmation over the window says, for the overlays that are one.
+pub(crate) fn overlay_dialog(app: &App, window: window::Id, overlay: &Overlay) -> Option<Dialog> {
     let dialog = match overlay {
         Overlay::Paste {
             pane,
@@ -571,12 +594,6 @@ fn overlay_view<'a>(
                 hint: "Return opens · Esc doesn't",
             }
         }
-        Overlay::Palette(state) => {
-            return crate::dialog::scrim(window, crate::palette::view(app, window, state));
-        }
-        Overlay::RenameTab(_) | Overlay::GroupPanel(_) => {
-            return crate::tab_popover::view(app, window, overlay);
-        }
         Overlay::CloseGroup { group, count } => {
             let name = app
                 .windows
@@ -596,9 +613,13 @@ fn overlay_view<'a>(
                 hint: "Return closes them · Esc keeps them",
             }
         }
-        Overlay::Search(_) | Overlay::Hints(_) => return Space::new().into(),
+        Overlay::Palette(_)
+        | Overlay::RenameTab(_)
+        | Overlay::GroupPanel(_)
+        | Overlay::Search(_)
+        | Overlay::Hints(_) => return None,
     };
-    crate::dialog::scrim(window, crate::dialog::confirm(app, window, dialog))
+    Some(dialog)
 }
 
 /// A scrollbar that stays out of sight until the list is hovered, with its own gutter so

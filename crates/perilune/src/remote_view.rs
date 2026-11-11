@@ -31,7 +31,7 @@ fn when(attempt: u32, left: Duration) -> String {
 }
 
 /// What the card over a remote pane says, and its button to bring the pane back.
-fn says(pane: &Pane, host: &str) -> Option<(Vec<String>, &'static str, ReconnectAction)> {
+pub fn says(pane: &Pane, host: &str) -> Option<(Vec<String>, &'static str, ReconnectAction)> {
     let lines = match &pane.state {
         PaneState::Reconnecting {
             attempt,
