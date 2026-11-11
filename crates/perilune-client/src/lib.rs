@@ -29,7 +29,7 @@ pub use agents::{
 };
 pub use discovery::{SessionEntry, list_sessions, live_sessions, prune_stale};
 pub use harness::{Harness, Homes, ResumeCommand};
-pub use remote::{RemoteError, SshSettings, Timings};
+pub use remote::{RemoteError, SshSettings, Timings, ssh_hosts};
 pub use spawn::{SpawnOptions, default_shell, host_binary, sibling_binary, spawn_host};
 
 const QUERY_TIMEOUT: Duration = Duration::from_secs(3);

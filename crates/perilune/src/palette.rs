@@ -44,6 +44,8 @@ pub struct PaletteItem {
 
 pub struct PaletteState {
     mode: PaletteMode,
+    /// For a remote tab, the hosts `~/.ssh/config` names.
+    hosts: Vec<HostAlias>,
     query: String,
     items: Vec<PaletteItem>,
     visible: Vec<usize>,
@@ -69,8 +71,15 @@ impl PaletteState {
             PaletteMode::Sessions => session_items(app, true),
             PaletteMode::Hosts => Vec::new(),
         };
+        let hosts = match mode {
+            PaletteMode::Hosts => std::env::var_os("HOME")
+                .map(|home| perilune_client::ssh_hosts(std::path::Path::new(&home)))
+                .unwrap_or_default(),
+            PaletteMode::Commands | PaletteMode::Sessions => Vec::new(),
+        };
         let mut state = Self {
             mode,
+            hosts,
             query: String::new(),
             visible: Vec::new(),
             items,
@@ -82,10 +91,7 @@ impl PaletteState {
 
     fn refilter(&mut self) {
         if self.mode == PaletteMode::Hosts {
-            self.items = typed_host(&self.query).into_iter().collect();
-            self.visible = (0..self.items.len()).collect();
-            self.selected = 0;
-            return;
+            self.items = host_items(&self.hosts, &self.query);
         }
         let pattern = Pattern::parse(&self.query, CaseMatching::Ignore, Normalization::Smart);
         let mut matcher = Matcher::new(MatcherConfig::DEFAULT);
@@ -122,6 +128,20 @@ fn typed_host(query: &str) -> Result<PaletteItem, InvalidHost> {
         detail: "over ssh".into(),
         choice: Choice::Remote(host),
     })
+}
+
+/// The host typed, when it is not one already listed, then the hosts `~/.ssh/config`
+/// names.
+fn host_items(hosts: &[HostAlias], query: &str) -> Vec<PaletteItem> {
+    let typed = typed_host(query)
+        .ok()
+        .filter(|item| !matches!(&item.choice, Choice::Remote(host) if hosts.contains(host)));
+    let listed = hosts.iter().map(|host| PaletteItem {
+        label: format!("Open a tab on {host}"),
+        detail: "~/.ssh/config".into(),
+        choice: Choice::Remote(host.clone()),
+    });
+    typed.into_iter().chain(listed).collect()
 }
 
 struct Haystack<'a>(usize, &'a String);
@@ -396,6 +416,32 @@ pub fn view<'a>(app: &'a App, window: window::Id, state: &'a PaletteState) -> El
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hosts_from_ssh_config_are_listed_after_a_new_typed_one() {
+        let hosts: Vec<HostAlias> = ["devbox", "build"].map(|host| host.parse().unwrap()).into();
+        let labels = |query: &str| -> Vec<String> {
+            host_items(&hosts, query)
+                .into_iter()
+                .map(|item| item.label)
+                .collect()
+        };
+        assert_eq!(labels(""), ["Open a tab on devbox", "Open a tab on build"]);
+        assert_eq!(
+            labels("me@db"),
+            [
+                "Open a tab on me@db",
+                "Open a tab on devbox",
+                "Open a tab on build"
+            ]
+        );
+        assert_eq!(
+            labels("devbox").len(),
+            2,
+            "a listed host is not offered twice"
+        );
+        assert_eq!(labels("a;b").len(), 2, "a hostile host is not offered");
+    }
 
     #[test]
     fn a_typed_host_becomes_a_remote_tab_to_pick() {

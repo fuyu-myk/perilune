@@ -9,6 +9,7 @@ mod link;
 mod outbox;
 mod process;
 mod ssh;
+mod ssh_config;
 
 use perilune_proto::{
     HostAlias, PROTOCOL_VERSION, PROXY_VERSION, ProxyHello, ProxyReply, ProxyRequest,
@@ -21,6 +22,7 @@ pub(crate) use heartbeat::watch;
 pub(crate) use link::{SshLink, SshReader};
 pub(crate) use outbox::Outbox;
 pub use ssh::SshSettings;
+pub use ssh_config::ssh_hosts;
 
 use crate::{ClientError, Connection, Link, Result, welcome};
 
