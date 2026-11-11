@@ -561,8 +561,26 @@ fn trees_keep_up_for_any_assistive_app_and_a_change_of_mode_drops_old_news() {
         "make finished",
         perilune_a11y::accesskit::Live::Assertive,
     );
+    let mut scene = gather(&split_window());
+    scene.extras.notice = Some(super::extras::Notice {
+        text: "Could not start a session".to_owned(),
+        action: None,
+        bounds: BODY,
+    });
+    scene.extras.cards = vec![super::extras::Card {
+        pane: 1,
+        lines: vec!["Reconnecting to devbox…".to_owned()],
+        news: "Reconnecting to devbox…".to_owned(),
+        buttons: Vec::new(),
+        bounds: BODY,
+    }];
     reading.heard_notice = Some("Saved".to_owned());
+    reading.scene = Some(scene.clone());
     reading.resume();
     assert!(reading.pending.is_none(), "not said late, all at once");
-    assert!(reading.heard_notice.is_none());
+    assert_eq!(
+        super::news(&mut reading, &scene),
+        None,
+        "what shows as the mode changes is not news"
+    );
 }

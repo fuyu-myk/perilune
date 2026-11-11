@@ -137,14 +137,26 @@ impl Reading {
         self.scene.as_ref().is_some_and(|scene| scene.shows(pane))
     }
 
-    /// After a change of mode: what was said or waited to be said is old news. What the
-    /// tree was last sent, and the panes' text, still hold.
+    /// After a change of mode: what was said or waited to be said is old news, and so is
+    /// the notice and the cards that show now. What the tree was last sent, and the
+    /// panes' text, still hold.
     fn resume(&mut self) {
         self.pending = None;
         self.said = None;
         self.lines = speak::Lines::default();
-        self.heard_notice = None;
-        self.heard_cards.clear();
+        let extras = self.scene.as_ref().map(|scene| &scene.extras);
+        self.heard_notice = extras
+            .and_then(|extras| extras.notice.as_ref())
+            .map(|notice| notice.text.clone());
+        self.heard_cards = extras
+            .map(|extras| {
+                extras
+                    .cards
+                    .iter()
+                    .map(|card| (card.pane, card.news.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
         self.endings = speak::Endings::default();
     }
 
@@ -206,9 +218,9 @@ pub fn on_event(app: &mut App, event: AccessEvent) -> Task<Message> {
             if app.a11y.voiceover.is_none() {
                 app.a11y.voiceover = platform::watch_voiceover();
             }
-            let full = platform::voiceover_on();
+            // The mode first, so the new window is sent its tree once.
+            switch_mode(app, platform::voiceover_on());
             app.a11y.reading.insert(window, Reading::default());
-            switch_mode(app, full);
             push(app, window);
             Task::none()
         }
