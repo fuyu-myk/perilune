@@ -97,8 +97,15 @@ struct Unseen {
 }
 
 impl Unseen {
+    /// Ends the session unless this app attached it, or another client has since.
     fn end_unless_attached(&self) {
-        if !self.attached.load(Ordering::Acquire) && !self.ended.swap(true, Ordering::AcqRel) {
+        if self.attached.load(Ordering::Acquire) || self.ended.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let in_use = Connection::open(&self.paths, self.id)
+            .map(|connection| connection.info().attached)
+            .unwrap_or(false);
+        if !in_use {
             end_session(&self.paths, self.id);
         }
     }
@@ -139,10 +146,14 @@ fn answer(paths: &Paths, request: ProxyRequest) -> Result<Option<Found>> {
 }
 
 /// The running session called `name`, or one started under it. Opens wait on each other
-/// from looking the name up until its session runs, so two at once start one session.
+/// from looking the name up until its session runs, so two at once start one session. One
+/// started is left running should the app go before attaching it, as another open may
+/// have found it meanwhile, and the next open of the name attaches it.
 fn open(paths: &Paths, name: SessionName, spawn: RemoteSpawn) -> Result<Option<Found>> {
-    let lock = File::create(paths.private_run_dir()?.join("open.lock"))?;
-    rustix::fs::flock(&lock, rustix::fs::FlockOperation::LockExclusive)?;
+    let lock =
+        File::create(paths.private_run_dir()?.join("open.lock")).context("creating open.lock")?;
+    rustix::fs::flock(&lock, rustix::fs::FlockOperation::LockExclusive)
+        .context("locking open.lock")?;
     let found = match named(paths, &name)? {
         Some(id) => connect(paths, id)?.map(|socket| Found {
             id,
@@ -153,13 +164,17 @@ fn open(paths: &Paths, name: SessionName, spawn: RemoteSpawn) -> Result<Option<F
     };
     match found {
         Some(found) => Ok(Some(found)),
-        None => start(
-            paths,
-            RemoteSpawn {
+        None => {
+            let named = RemoteSpawn {
                 name: Some(name),
                 ..spawn
-            },
-        ),
+            };
+            let started = start(paths, named)?;
+            Ok(started.map(|found| Found {
+                started: false,
+                ..found
+            }))
+        }
     }
 }
 
