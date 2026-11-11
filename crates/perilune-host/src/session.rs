@@ -207,6 +207,9 @@ struct Session {
     name: Option<SessionName>,
     created_unix: u64,
     shell_pid: u32,
+    /// The shell plugin has started a command with the key, so starts and ends without
+    /// it are output, until the keyed shell is seen gone.
+    keyed_mode: bool,
     colors: ([u8; 3], [u8; 3]),
     env_path: std::path::PathBuf,
     screen: Screen<Listener>,
@@ -268,6 +271,7 @@ impl Session {
                 .duration_since(UNIX_EPOCH)
                 .map_or(0, |elapsed| elapsed.as_secs()),
             shell_pid,
+            keyed_mode: false,
             colors: (config.foreground, config.background),
             screen: Screen::new(size, term_config, listener.clone()),
             listener,
@@ -370,11 +374,15 @@ impl Session {
             last_output,
             typed,
             mark_key,
+            keyed_mode,
+            pty,
+            shell_pid,
             ..
         } = self;
-        // While a command the shell plugin started with the key runs, only its keyed end
-        // ends it: a start or end printed in its output is output. Shells without the
-        // plugin, which never hold the key, are taken at their word as before.
+        // Once the shell plugin has started a command with the key, starts and ends without
+        // it are output, which neither start, name nor end a command: not those a running
+        // command prints, nor a background job's at the prompt. Shells that never held the
+        // key are taken at their word, as before.
         let keyed = |key: &Option<String>| {
             mark_key
                 .as_ref()
@@ -388,9 +396,8 @@ impl Session {
                 keys = Some(typed);
             }
             match marker {
-                Some(Marker::CommandStart { command, key })
-                    if keyed(key) || !running.as_ref().is_some_and(|run| run.keyed) =>
-                {
+                Some(Marker::CommandStart { command, key }) if keyed(key) || !*keyed_mode => {
+                    *keyed_mode |= keyed(key);
                     *running = Some(RunningCommand {
                         command: command.clone(),
                         started: Instant::now(),
@@ -398,9 +405,17 @@ impl Session {
                         keyed: keyed(key),
                     });
                 }
-                Some(Marker::CommandEnd { exit_code, key })
-                    if keyed(key) || !running.as_ref().is_some_and(|run| run.keyed) =>
+                // A prompt without the key while a keyed command runs, with the session's
+                // shell in front: the keyed shell is gone, replaced by exec under the same
+                // pid. Its command ends unrecorded, and the new shell's marks count.
+                Some(Marker::PromptStart)
+                    if running.as_ref().is_some_and(|run| run.keyed)
+                        && pty.foreground_group() == i32::try_from(*shell_pid).ok() =>
                 {
+                    *running = None;
+                    *keyed_mode = false;
+                }
+                Some(Marker::CommandEnd { exit_code, key }) if keyed(key) || !*keyed_mode => {
                     agent_ended = Some(*exit_code);
                     if let Some(done) = running.take() {
                         *last_output = Some(done.capture.finish());

@@ -72,6 +72,8 @@ struct Mark {
     ended: bool,
     /// The exit status the latest end of the command said.
     exit: Option<i32>,
+    /// A named command a new shell prompted over, no longer counted as running.
+    abandoned: bool,
     folded: bool,
     /// The prompt's logical line once its command started, to find it again.
     text: Option<String>,
@@ -113,7 +115,7 @@ impl LastCommand {
         Self {
             block: mark.id,
             name: mark.command.clone(),
-            ended: mark.ended,
+            ended: mark.ended || mark.abandoned,
             exit: mark.exit,
         }
     }
@@ -138,6 +140,8 @@ pub struct PromptMarks {
     image_rows: i64,
     /// The key the session's shell plugin marks its commands with.
     key: Option<MarkKey>,
+    /// The plugin has started a command with the key, so marks without it are output.
+    keyed_mode: bool,
     /// Lines compared while looking for prompts that moved.
     #[cfg(test)]
     checked: std::cell::Cell<usize>,
@@ -182,17 +186,25 @@ impl PromptMarks {
         let reach = reach(segment_len, term.screen_lines()).saturating_add(self.image_rows);
         self.reanchor(term, reach);
         match marker {
-            Some(Marker::PromptStart) => self.prompt_started(term),
+            Some(Marker::PromptStart) => {
+                self.leave_keyed_mode_for_a_new_shell();
+                self.prompt_started(term);
+            }
             Some(Marker::InputStart) => self.input_started(term),
+            // Any output can claim a command ran; only the plugin knows the key. Once it
+            // has started one, starts without the key are output.
             Some(Marker::CommandStart { command, key }) => {
-                // Any output can claim a command ran; only the plugin knows the key.
                 let trusted = self.vouches_for(key.as_deref());
-                self.command_started(term, command.as_deref().filter(|_| trusted));
+                self.keyed_mode |= trusted;
+                if trusted || !self.keyed_mode {
+                    self.command_started(term, command.as_deref().filter(|_| trusted));
+                }
             }
             Some(Marker::CommandEnd { exit_code, key }) => {
                 let keyed = self.vouches_for(key.as_deref());
                 // A command the plugin named ends only at the plugin's own end, even after
-                // prompts its output drew; an end printed in its output is output.
+                // prompts its output drew; an end printed in its output is output, and so
+                // is one without the key once the plugin keys its ends.
                 let named = keyed
                     .then(|| {
                         self.marks
@@ -203,10 +215,10 @@ impl PromptMarks {
                     .flatten();
                 let ending = match named {
                     Some(mark) => Some(mark),
-                    None => self
-                        .marks
-                        .back_mut()
-                        .filter(|mark| mark.output.is_some() && (mark.command.is_none() || keyed)),
+                    None if keyed || !self.keyed_mode => self.marks.back_mut().filter(|mark| {
+                        mark.output.is_some() && mark.command.is_none() && !mark.ended
+                    }),
+                    None => None,
                 };
                 if let Some(mark) = ending {
                     mark.ended = true;
@@ -214,6 +226,22 @@ impl PromptMarks {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// A prompt while a command the plugin named runs is a new shell's: `exec` replaced the
+    /// plugin's, or a shell started inside prompts. That command stops counting as running
+    /// and the new shell's marks count, though its commands are never named. Its keyed
+    /// end, should the plugin's shell come back, still ends it.
+    fn leave_keyed_mode_for_a_new_shell(&mut self) {
+        if let Some(running) = self
+            .marks
+            .iter_mut()
+            .rev()
+            .find(|mark| mark.command.is_some() && !mark.ended && !mark.abandoned)
+        {
+            running.abandoned = true;
+            self.keyed_mode = false;
         }
     }
 
@@ -234,6 +262,7 @@ impl PromptMarks {
             command: None,
             ended: false,
             exit: None,
+            abandoned: false,
             folded: false,
             text: None,
             shape: None,

@@ -207,7 +207,7 @@ fn the_shell_waits_only_at_an_empty_prompt() {
     assert!(waiting(&session));
     session.feed("l");
     assert!(!waiting(&session), "something typed");
-    session.feed("s\r\n\x1b]133;C\x07");
+    session.feed(&format!("s\r\n\x1b]133;C;perilune_key={KEY}\x07"));
     assert!(!waiting(&session), "running");
     assert_eq!(
         session.shown().blocks.last().map(|b| b.state),
@@ -235,7 +235,7 @@ fn folds_come_only_from_finished_blocks_marked_folded() {
     let mut session = Session::new(20, 8, 100);
     session.run("ls", &["a"]);
     session.feed(&format!(
-        "{PROMPT}sleep\r\n\x1b]133;C;cmdline_url=sleep\x07z\r\n"
+        "{PROMPT}sleep\r\n\x1b]133;C;cmdline_url=sleep;perilune_key={KEY}\x07z\r\n"
     ));
     session.fold(0);
     session.fold(1);

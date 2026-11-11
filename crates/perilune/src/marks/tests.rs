@@ -257,7 +257,7 @@ fn a_burst_that_moves_lines_further_than_a_screenful_keeps_the_blocks() {
     feed(
         &mut screen,
         &mut marks,
-        &format!("{PROMPT}seq\r\n\x1b]133;C;cmdline_url=seq\x07"),
+        &format!("{PROMPT}seq\r\n\x1b]133;C;cmdline_url=seq;perilune_key={KEY}\x07"),
     );
     let burst: String = (0..6000).map(|n| format!("{n}\r\n")).collect();
     feed(&mut screen, &mut marks, &burst);
@@ -607,4 +607,68 @@ fn a_keyed_end_ends_the_named_command_past_prompts_its_output_drew() {
     let ended = marks.last_ended().expect("ssh ended");
     assert_eq!(ended.name.as_deref(), Some("ssh box"));
     assert_eq!(ended.exit, Some(255));
+}
+
+#[test]
+fn a_background_job_at_the_prompt_names_and_ends_nothing() {
+    let (mut shown, mut marks) = (screen(40, 12, 100), keyed());
+    feed(&mut shown, &mut marks, &command("make", &["built"]));
+    let make = marks.last_ended().expect("make ended");
+    feed(&mut shown, &mut marks, PROMPT);
+    feed(
+        &mut shown,
+        &mut marks,
+        "\x1b]133;C;cmdline_url=forged\x07\x1b]133;D;9\x07",
+    );
+    assert_eq!(marks.last_ended(), Some(make.clone()), "nothing new ended");
+    feed(&mut shown, &mut marks, &command("ls", &["a"]));
+    let ls = marks.last_ended().expect("ls ended");
+    assert_eq!(
+        ls.name.as_deref(),
+        Some("ls"),
+        "the forged start took nothing"
+    );
+    assert_ne!(ls.block, make.block);
+    assert_eq!(make.exit, Some(0));
+}
+
+#[test]
+fn a_shell_replaced_by_exec_has_its_own_marks_counted_again() {
+    let (mut shown, mut marks) = (screen(40, 12, 100), keyed());
+    let exec =
+        format!("{PROMPT}exec fish\r\n\x1b]133;C;cmdline_url=exec%20fish;perilune_key={KEY}\x07");
+    feed(&mut shown, &mut marks, &exec);
+    assert!(
+        marks
+            .last_command()
+            .is_some_and(|last| last.trusted_and_running())
+    );
+    feed(
+        &mut shown,
+        &mut marks,
+        "\x1b]133;A\x07$ \x1b]133;B\x07false\r\n\x1b]133;C;cmdline_url=false\x07\x1b]133;D;1\x07",
+    );
+    let last = marks.last_command().expect("false ran");
+    assert_eq!(last.name, None, "the new shell's commands are never named");
+    assert!(last.ended && last.exit == Some(1));
+    assert_eq!(marks.last_ended(), None, "exec fish never said it ended");
+}
+
+#[test]
+fn a_nested_shell_ends_with_the_command_that_started_it() {
+    let (mut shown, mut marks) = (screen(40, 12, 100), keyed());
+    let started = format!("{PROMPT}sh\r\n\x1b]133;C;cmdline_url=sh;perilune_key={KEY}\x07");
+    feed(&mut shown, &mut marks, &started);
+    feed(
+        &mut shown,
+        &mut marks,
+        "\x1b]133;A\x07$ \x1b]133;C;cmdline_url=inner\x07\x1b]133;D;0\x07",
+    );
+    feed(
+        &mut shown,
+        &mut marks,
+        &format!("\x1b]133;D;3;perilune_key={KEY}\x07"),
+    );
+    let ended = marks.last_ended().expect("sh ended");
+    assert_eq!((ended.name.as_deref(), ended.exit), (Some("sh"), Some(3)));
 }

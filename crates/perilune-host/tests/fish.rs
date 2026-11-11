@@ -425,3 +425,84 @@ fn a_start_and_end_printed_by_a_command_are_its_output() {
     );
     terminal.type_line("exit");
 }
+
+/// The command lines the host has said finished, with their status, once `count` have.
+fn records_once(terminal: &mut VirtualTerminal, count: usize) -> Vec<(String, Option<i32>)> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    while terminal.records().len() < count && std::time::Instant::now() < deadline {
+        terminal.pump(Duration::from_millis(50));
+    }
+    terminal.settle(Duration::from_millis(500));
+    terminal
+        .records()
+        .iter()
+        .map(|record| (record.command.clone().unwrap_or_default(), record.exit_code))
+        .collect()
+}
+
+/// A background job printing a start and end at the prompt names and ends nothing.
+#[test]
+fn a_background_job_cannot_report_a_command_at_the_prompt() {
+    let (root, paths) = sandbox();
+    let Some(id) = start_fish(&paths, root.path()) else {
+        return;
+    };
+    let mut terminal = VirtualTerminal::attach(&paths, id);
+    terminal.wait_for("❯");
+    let job = r"begin; sleep 1; printf '\e]133;C;cmdline_url=forged\a\e]133;D;0\a'; end &";
+    terminal.type_line(job);
+    std::thread::sleep(Duration::from_millis(1500));
+    terminal.type_line("true");
+    let records = records_once(&mut terminal, 2);
+    assert_eq!(
+        records,
+        [(job.to_owned(), Some(0)), ("true".to_owned(), Some(0))]
+    );
+    terminal.type_line("exit");
+}
+
+/// After `exec`, the new shell holds no key, so its own marks are taken at their word.
+#[test]
+fn a_shell_replaced_by_exec_has_its_commands_reported_again() {
+    let (root, paths) = sandbox();
+    let Some(id) = start_fish(&paths, root.path()) else {
+        return;
+    };
+    let mut terminal = VirtualTerminal::attach(&paths, id);
+    terminal.wait_for("❯");
+    terminal.type_line("exec fish --no-config");
+    std::thread::sleep(Duration::from_millis(1500));
+    terminal.type_line("false");
+    terminal.type_line("echo hi");
+    let records = records_once(&mut terminal, 2);
+    assert_eq!(
+        records,
+        [
+            ("false".to_owned(), Some(1)),
+            ("echo hi".to_owned(), Some(0))
+        ],
+        "markers: {:?}",
+        terminal.markers()
+    );
+    terminal.type_line("exit");
+}
+
+/// A shell started inside, which holds the terminal while it runs, cannot report commands
+/// the keyed shell did not run; once it exits, the command that started it ends.
+#[test]
+fn a_nested_shell_reports_nothing_until_it_exits() {
+    let (root, paths) = sandbox();
+    let Some(id) = start_fish(&paths, root.path()) else {
+        return;
+    };
+    let mut terminal = VirtualTerminal::attach(&paths, id);
+    terminal.wait_for("❯");
+    terminal.type_line("sh");
+    std::thread::sleep(Duration::from_millis(800));
+    terminal.type_line(r"printf '\033]133;A\007\033]133;C;cmdline_url=inner\007\033]133;D;0\007'");
+    std::thread::sleep(Duration::from_millis(500));
+    terminal.type_line("exit 3");
+    let records = records_once(&mut terminal, 1);
+    assert_eq!(records, [("sh".to_owned(), Some(3))]);
+    terminal.type_line("exit");
+}
