@@ -218,3 +218,33 @@ fn the_first_prompt_ignores_how_the_startup_files_ended() {
     terminal.wait_for("✘ 1");
     terminal.type_line("exit");
 }
+
+/// Output printing an end of its own ends nothing: zsh's keyed end does, with its status.
+#[test]
+fn an_end_printed_by_a_command_is_its_output() {
+    let (root, paths) = sandbox();
+    let Some(id) = start_shell(&paths, root.path(), PathBuf::from("/bin/zsh")) else {
+        return;
+    };
+    let mut terminal = VirtualTerminal::attach(&paths, id);
+    terminal.wait_for("❯");
+    terminal.type_line(r"printf '\e]133;C;cmdline_url=tests\a\e]133;D;0\a'; false");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while terminal.records().is_empty() && std::time::Instant::now() < deadline {
+        terminal.pump(std::time::Duration::from_millis(50));
+    }
+    terminal.settle(std::time::Duration::from_millis(300));
+    let records: Vec<(Option<String>, Option<i32>)> = terminal
+        .records()
+        .iter()
+        .map(|record| (record.command.clone(), record.exit_code))
+        .collect();
+    assert_eq!(
+        records,
+        [(
+            Some(r"printf '\e]133;C;cmdline_url=tests\a\e]133;D;0\a'; false".to_owned()),
+            Some(1)
+        )]
+    );
+    terminal.type_line("exit");
+}

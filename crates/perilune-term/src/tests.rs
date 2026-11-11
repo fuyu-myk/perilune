@@ -375,7 +375,13 @@ fn markers_are_reported_with_grid_state_at_that_point() {
     });
     assert_eq!(
         lines_at_marker,
-        vec![(Marker::CommandEnd { exit_code: Some(0) }, 1)]
+        vec![(
+            Marker::CommandEnd {
+                exit_code: Some(0),
+                key: None
+            },
+            1
+        )]
     );
 }
 

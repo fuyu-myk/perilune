@@ -107,7 +107,7 @@ fn prompt_and_marks(real: &Path, modern: bool) {
     let ends: Vec<_> = markers
         .iter()
         .filter_map(|marker| match marker {
-            Marker::CommandEnd { exit_code } => Some(*exit_code),
+            Marker::CommandEnd { exit_code, .. } => Some(*exit_code),
             _ => None,
         })
         .collect();

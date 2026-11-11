@@ -70,6 +70,8 @@ struct Mark {
     output: Option<i64>,
     command: Option<Arc<str>>,
     ended: bool,
+    /// The exit status the latest end of the command said.
+    exit: Option<i32>,
     folded: bool,
     /// The prompt's logical line once its command started, to find it again.
     text: Option<String>,
@@ -102,9 +104,20 @@ pub struct LastCommand {
     /// Named only when its start carried the session's key.
     pub name: Option<Arc<str>>,
     pub ended: bool,
+    /// The exit status its end said.
+    pub exit: Option<i32>,
 }
 
 impl LastCommand {
+    fn of(mark: &Mark) -> Self {
+        Self {
+            block: mark.id,
+            name: mark.command.clone(),
+            ended: mark.ended,
+            exit: mark.exit,
+        }
+    }
+
     /// A command the shell's plugin vouched for, still running: its end will be said.
     pub fn trusted_and_running(&self) -> bool {
         self.name.is_some() && !self.ended
@@ -147,6 +160,10 @@ impl PromptMarks {
         self.key.as_ref().is_some_and(|key| key.matches(claimed))
     }
 
+    fn vouches_for(&self, claimed: Option<&str>) -> bool {
+        claimed.is_some_and(|claimed| self.vouches(claimed))
+    }
+
     /// Readies for a chunk of output, whose images move lines further than their bytes.
     pub fn before_output(&mut self, bytes: &[u8]) {
         self.image_rows = image_rows(bytes);
@@ -169,14 +186,20 @@ impl PromptMarks {
             Some(Marker::InputStart) => self.input_started(term),
             Some(Marker::CommandStart { command, key }) => {
                 // Any output can claim a command ran; only the plugin knows the key.
-                let trusted = self.key.as_ref().is_some_and(|ours| {
-                    key.as_deref().is_some_and(|claimed| ours.matches(claimed))
-                });
+                let trusted = self.vouches_for(key.as_deref());
                 self.command_started(term, command.as_deref().filter(|_| trusted));
             }
-            Some(Marker::CommandEnd { .. }) => {
-                if let Some(last) = self.marks.back_mut().filter(|mark| mark.output.is_some()) {
+            Some(Marker::CommandEnd { exit_code, key }) => {
+                let keyed = self.vouches_for(key.as_deref());
+                // A command the plugin named ends only at the plugin's own end; an end
+                // printed in its output is output.
+                if let Some(last) = self
+                    .marks
+                    .back_mut()
+                    .filter(|mark| mark.output.is_some() && (mark.command.is_none() || keyed))
+                {
                     last.ended = true;
+                    last.exit = *exit_code;
                 }
             }
             _ => {}
@@ -199,6 +222,7 @@ impl PromptMarks {
             output: None,
             command: None,
             ended: false,
+            exit: None,
             folded: false,
             text: None,
             shape: None,
@@ -382,17 +406,23 @@ impl PromptMarks {
     }
 
     /// The latest command to start: its block's id, its name when its start carried the
-    /// session's key, and whether it has ended.
+    /// session's key, and whether it has ended and how.
     pub fn last_command(&self) -> Option<LastCommand> {
         self.marks
             .iter()
             .rev()
             .find(|mark| mark.output.is_some())
-            .map(|mark| LastCommand {
-                block: mark.id,
-                name: mark.command.clone(),
-                ended: mark.ended,
-            })
+            .map(LastCommand::of)
+    }
+
+    /// The latest command the plugin named to have ended, which the next one starting
+    /// at once, as typed ahead, does not hide.
+    pub fn last_ended(&self) -> Option<LastCommand> {
+        self.marks
+            .iter()
+            .rev()
+            .find(|mark| mark.command.is_some() && mark.ended)
+            .map(LastCommand::of)
     }
 
     /// The blocks, oldest first; the last one runs down to `bottom`.

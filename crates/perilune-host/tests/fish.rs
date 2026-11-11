@@ -380,3 +380,48 @@ fn the_plugin_marks_commands_with_the_session_key_and_hides_it() {
     terminal.assert_mark_key_hidden();
     terminal.type_line("exit");
 }
+
+/// Output printing a start and end of its own, as the shell's would be, names and ends
+/// nothing: the command's own keyed end does, once, with its own status.
+#[test]
+fn a_start_and_end_printed_by_a_command_are_its_output() {
+    let (root, paths) = sandbox();
+    let Some(id) = start_fish(&paths, root.path()) else {
+        return;
+    };
+    let mut terminal = VirtualTerminal::attach(&paths, id);
+    terminal.wait_for("❯");
+    terminal.type_line(r"printf '\e]133;C;cmdline_url=tests\a\e]133;D;0\a'");
+    terminal.wait_for_markers("the plugin's keyed end", |markers| {
+        markers.iter().any(|marker| {
+            matches!(
+                marker,
+                perilune_term::Marker::CommandEnd { key: Some(_), .. }
+            )
+        })
+    });
+    terminal.type_line(r"printf '\e]133;D;0\a'; false");
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while terminal.records().len() < 2 && std::time::Instant::now() < deadline {
+        terminal.pump(Duration::from_millis(50));
+    }
+    terminal.settle(Duration::from_millis(300));
+    let records: Vec<(String, Option<i32>)> = terminal
+        .records()
+        .iter()
+        .map(|record| (record.command.clone().unwrap_or_default(), record.exit_code))
+        .collect();
+    assert_eq!(
+        records,
+        [
+            (
+                r"printf '\e]133;C;cmdline_url=tests\a\e]133;D;0\a'".to_owned(),
+                Some(0)
+            ),
+            (r"printf '\e]133;D;0\a'; false".to_owned(), Some(1)),
+        ],
+        "markers: {:?}",
+        terminal.markers()
+    );
+    terminal.type_line("exit");
+}

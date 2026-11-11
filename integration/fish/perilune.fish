@@ -312,6 +312,13 @@ function __perilune_mark_command --on-event fish_preexec
     printf '\e]133;C;cmdline_url=%s;perilune_key=%s\a' (string escape --style=url -- $argv[1]) $__perilune_mark_key
 end
 
+# The command's end, with the key, as output printing an end of its own cannot know it.
+function __perilune_mark_end --on-event fish_postexec
+    set -l last_status $status
+    set -q __perilune_mark_key; or return
+    printf '\e]133;D;%s;perilune_key=%s\a' $last_status $__perilune_mark_key
+end
+
 function __perilune_hook_postexec --on-event fish_postexec
     set -l last_status $status
     __perilune_wants_hook postexec; or return

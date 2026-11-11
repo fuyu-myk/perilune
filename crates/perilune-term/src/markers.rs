@@ -18,6 +18,8 @@ pub enum Marker {
     },
     CommandEnd {
         exit_code: Option<i32>,
+        /// The key Perilune's shell plugin adds to the shell's own end of a command.
+        key: Option<String>,
     },
     WorkingDirectory {
         host: String,
@@ -285,9 +287,16 @@ fn parse_semantic_prompt(rest: &str) -> Option<Marker> {
                 key: value("perilune_key=").map(str::to_owned),
             })
         }
-        "D" => Some(Marker::CommandEnd {
-            exit_code: fields.next().and_then(|code| code.parse().ok()),
-        }),
+        "D" => {
+            let fields: Vec<&str> = fields.collect();
+            Some(Marker::CommandEnd {
+                exit_code: fields.first().and_then(|code| code.parse().ok()),
+                key: fields
+                    .iter()
+                    .find_map(|field| field.strip_prefix("perilune_key="))
+                    .map(str::to_owned),
+            })
+        }
         _ => None,
     }
 }
@@ -446,7 +455,8 @@ mod tests {
                     key: None,
                 },
                 Marker::CommandEnd {
-                    exit_code: Some(101)
+                    exit_code: Some(101),
+                    key: None
                 },
             ]
         );
@@ -486,11 +496,45 @@ mod tests {
     }
 
     #[test]
+    fn a_shells_own_end_carries_its_key_and_older_ends_still_read() {
+        let mut scanner = MarkerScanner::default();
+        let found =
+            scanner.scan(b"\x1b]133;D;2;perilune_key=0f9a\x07\x1b]133;D;1\x1b\\\x1b]133;D\x07");
+        let ends: Vec<Marker> = found.into_iter().map(|(_, marker)| marker).collect();
+        assert_eq!(
+            ends,
+            [
+                Marker::CommandEnd {
+                    exit_code: Some(2),
+                    key: Some("0f9a".to_owned())
+                },
+                Marker::CommandEnd {
+                    exit_code: Some(1),
+                    key: None
+                },
+                Marker::CommandEnd {
+                    exit_code: None,
+                    key: None
+                }
+            ]
+        );
+    }
+
+    #[test]
     fn markers_split_across_chunks_are_found() {
         let mut scanner = MarkerScanner::default();
         assert!(scanner.scan(b"text\x1b]13").is_empty());
         let found = scanner.scan(b"3;D;0\x1b\\more");
-        assert_eq!(found, vec![(7, Marker::CommandEnd { exit_code: Some(0) })]);
+        assert_eq!(
+            found,
+            vec![(
+                7,
+                Marker::CommandEnd {
+                    exit_code: Some(0),
+                    key: None
+                }
+            )]
+        );
     }
 
     #[test]

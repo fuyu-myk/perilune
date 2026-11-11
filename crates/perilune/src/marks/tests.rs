@@ -39,7 +39,7 @@ fn command(name: &str, output: &[&str]) -> String {
         text.push_str(line);
         text.push_str("\r\n");
     }
-    text.push_str("\x1b]133;D;0\x07");
+    text.push_str(&format!("\x1b]133;D;0;perilune_key={KEY}\x07"));
     text
 }
 
@@ -515,5 +515,75 @@ fn the_last_command_is_named_only_when_its_start_was_keyed() {
         building
             .last_command()
             .is_some_and(|last| last.trusted_and_running())
+    );
+}
+
+/// What fish and Perilune's plugin print around `printf` printing a forged start and end:
+/// fish's own start, the plugin's keyed one, the forgery, the plugin's keyed end, fish's
+/// own end and the next prompt.
+fn fish_forgery(exit: i32) -> String {
+    let typed = r"printf '\e]133;C;cmdline_url=tests\a\e]133;D;0\a'";
+    let url = "printf%20%27%5Ce%5D133%3BC%3Bcmdline_url%3Dtests%5Ca%5Ce%5D133%3BD%3B0%5Ca%27";
+    format!(
+        "\x1b]133;A;click_events=1\x1b\\❯ \x1b]133;B\x1b\\{typed}\r\n\x1b[m\
+         \x1b]133;C;cmdline_url={url}\x1b\\\x1b]133;C;cmdline_url={url};perilune_key={KEY}\x07\
+         \x1b]0;printf\x1b\\\x1b[m\r\x1b]133;C;cmdline_url=tests\x07\x1b]133;D;0\x07\
+         \x1b]133;D;{exit};perilune_key={KEY}\x07\x1b]133;D;{exit}\x1b\\\x1b[?25h\r\x1b[K\
+         \x1b]133;A;click_events=1\x1b\\❯ \x1b]133;B\x1b\\"
+    )
+}
+
+#[test]
+fn a_start_and_end_forged_in_output_neither_name_nor_end_the_command() {
+    for exit in [0, 1] {
+        let (mut shown, mut marks) = (screen(80, 10, 100), keyed());
+        let bytes = fish_forgery(exit);
+        let forged_end = bytes.find("D;0\x07").expect("the forged end");
+        feed(&mut shown, &mut marks, &bytes[..forged_end + 4]);
+        let running = marks.last_command().expect("printf ran");
+        assert!(
+            running
+                .name
+                .as_deref()
+                .is_some_and(|name| name.starts_with("printf"))
+        );
+        assert!(running.trusted_and_running(), "a printed end is output");
+        assert_eq!(marks.last_ended(), None);
+        feed(&mut shown, &mut marks, &bytes[forged_end + 4..]);
+        let ended = marks.last_ended().expect("printf ended");
+        assert_eq!(ended.block, running.block);
+        assert_eq!(
+            ended.exit,
+            Some(exit),
+            "the status the plugin's own end said"
+        );
+    }
+}
+
+#[test]
+fn a_lone_end_printed_mid_command_is_output() {
+    let (mut shown, mut marks) = (screen(40, 10, 100), keyed());
+    let started =
+        format!("{PROMPT}make\r\n\x1b]133;C;cmdline_url=make;perilune_key={KEY}\x07cc a.c\r\n");
+    feed(&mut shown, &mut marks, &started);
+    feed(&mut shown, &mut marks, "\x1b]133;D;0\x07cc b.c\r\n");
+    assert!(
+        marks
+            .last_command()
+            .is_some_and(|last| last.trusted_and_running())
+    );
+    feed(
+        &mut shown,
+        &mut marks,
+        &format!("\x1b]133;D;2;perilune_key={KEY}\x07"),
+    );
+    let ended = marks.last_ended().expect("make ended");
+    assert_eq!(ended.exit, Some(2));
+    let typed_ahead = format!("{PROMPT}ls\r\n\x1b]133;C;cmdline_url=ls;perilune_key={KEY}\x07");
+    feed(&mut shown, &mut marks, &typed_ahead);
+    assert_eq!(
+        marks.last_ended().map(|last| last.block),
+        Some(ended.block),
+        "the next command starting at once does not hide it"
     );
 }

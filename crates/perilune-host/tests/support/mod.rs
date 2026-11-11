@@ -37,6 +37,8 @@ pub struct VirtualTerminal {
     screen: Screen<Replies>,
     replies: Replies,
     markers: Vec<Marker>,
+    /// The commands the host said finished, in order.
+    records: Vec<perilune_proto::CommandRecord>,
     sender: SessionSender,
     incoming: mpsc::Receiver<HostMessage>,
     paths: Paths,
@@ -117,6 +119,7 @@ impl VirtualTerminal {
             screen,
             replies,
             markers: Vec::new(),
+            records: Vec::new(),
             sender,
             incoming,
             paths: paths.clone(),
@@ -153,8 +156,13 @@ impl VirtualTerminal {
         if std::env::var_os("PERILUNE_TEST_TRACE").is_some() {
             eprintln!("received {message:?}");
         }
-        let (HostMessage::Output(bytes) | HostMessage::Snapshot(bytes)) = message else {
-            return false;
+        let bytes = match message {
+            HostMessage::Output(bytes) | HostMessage::Snapshot(bytes) => bytes,
+            HostMessage::CommandFinished(record) => {
+                self.records.push(record);
+                return false;
+            }
+            _ => return false,
         };
         let markers = &mut self.markers;
         self.screen
@@ -289,6 +297,11 @@ impl VirtualTerminal {
         while Instant::now() < deadline {
             self.pump(Duration::from_millis(20));
         }
+    }
+
+    /// The commands the host said finished so far, as the app hears of them.
+    pub fn records(&self) -> &[perilune_proto::CommandRecord] {
+        &self.records
     }
 
     /// The key every command marker carried, all of which must agree.

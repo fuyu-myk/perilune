@@ -43,7 +43,7 @@ impl Session {
             text.push_str(line);
             text.push_str("\r\n");
         }
-        text.push_str("\x1b]133;D;0\x07");
+        text.push_str(&format!("\x1b]133;D;0;perilune_key={KEY}\x07"));
         self.feed(&text);
     }
 

@@ -367,8 +367,16 @@ impl Session {
             cwd,
             last_output,
             typed,
+            mark_key,
             ..
         } = self;
+        // With a key, only the shell plugin's own start and end count: anything else
+        // printed is the command's output, which must not name or end it.
+        let counts = |key: &Option<String>| {
+            mark_key
+                .as_ref()
+                .is_none_or(|ours| key.as_deref().is_some_and(|claimed| ours.matches(claimed)))
+        };
         screen.feed(&bytes, |_, segment, marker| {
             if let Some(command) = running.as_mut() {
                 command.capture.feed(segment);
@@ -377,14 +385,14 @@ impl Session {
                 keys = Some(typed);
             }
             match marker {
-                Some(Marker::CommandStart { command, .. }) => {
+                Some(Marker::CommandStart { command, key }) if counts(key) => {
                     *running = Some(RunningCommand {
                         command: command.clone(),
                         started: Instant::now(),
                         capture: OutputCapture::default(),
                     });
                 }
-                Some(Marker::CommandEnd { exit_code }) => {
+                Some(Marker::CommandEnd { exit_code, key }) if counts(key) => {
                     agent_ended = Some(*exit_code);
                     if let Some(done) = running.take() {
                         *last_output = Some(done.capture.finish());

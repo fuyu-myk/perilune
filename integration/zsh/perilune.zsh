@@ -93,7 +93,7 @@ __perilune_precmd() {
         __perilune_status=0
     fi
     if (( __perilune_ran )); then
-        print -n "\e]133;D;${__perilune_status}\e\\"
+        print -n "\e]133;D;${__perilune_status}${__perilune_mark_key:+;perilune_key=$__perilune_mark_key}\e\\"
         __perilune_duration=$(( (EPOCHREALTIME - __perilune_started) * 1000 ))
         __perilune_duration=${__perilune_duration%.*}
         __perilune_ran=0

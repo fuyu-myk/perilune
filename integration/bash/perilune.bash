@@ -138,7 +138,8 @@ __perilune_precmd() {
         __perilune_status=0
     fi
     if (( __perilune_ran )); then
-        printf '\e]133;D;%s\e\\' "$__perilune_status"
+        printf '\e]133;D;%s%s\e\\' "$__perilune_status" \
+            "${__perilune_mark_key:+;perilune_key=$__perilune_mark_key}"
         __perilune_clock
         __perilune_duration=$(( __perilune_now - __perilune_started ))
         __perilune_ran=0
