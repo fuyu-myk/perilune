@@ -556,11 +556,7 @@ fn trees_keep_up_for_any_assistive_app_and_a_change_of_mode_drops_old_news() {
         .insert(iced::window::Id::unique(), super::Reading::default());
     assert!(a11y.on(), "Voice Control or Zoom asked: the tree keeps up");
     let mut reading = super::Reading::default();
-    reading.announce(
-        1,
-        "make finished",
-        perilune_a11y::accesskit::Live::Assertive,
-    );
+    reading.announce_words(1, "make finished".to_owned());
     let mut scene = gather(&split_window());
     scene.extras.notice = Some(super::extras::Notice {
         text: "Could not start a session".to_owned(),

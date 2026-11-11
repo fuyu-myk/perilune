@@ -12,7 +12,7 @@ use super::super::pane::{Carets, Look, PaneText};
 use super::super::scene::Scene;
 use super::super::speak::{self, Heard, Lines};
 use super::super::{Reading, tree};
-use super::{BODY, gather, look, pane, split_window, write};
+use super::{gather, look, pane, split_window, write};
 use crate::marks::LastCommand;
 
 fn ended(block: u64, name: &str, exit: i32) -> LastCommand {
@@ -82,11 +82,7 @@ fn a_command_ending_is_said_assertively_after_the_caret_moves_and_again_when_rep
         if let Some(text) = live.texts.get_mut(&2) {
             text.refresh(&pane, grid, look(true, false));
         }
-        live.announce(
-            sequence,
-            &speak::words(Heard::Focused, &record),
-            Live::Assertive,
-        );
+        live.announce_endings(sequence, vec![(2, record.clone())]);
         let updates = deliver(&mut live, &scene, true, &mut tree);
         assert_eq!(
             updates.len(),
@@ -134,8 +130,8 @@ fn announcements_wait_their_turn_and_the_latest_goes_out() {
         reading.cache.update(ids::WINDOW, first.focus, first.nodes),
         true,
     );
-    reading.announce(1, "make finished", Live::Assertive);
-    reading.announce(2, "make failed, exit 2", Live::Assertive);
+    reading.announce_words(1, "make finished".to_owned());
+    reading.announce_words(2, "make failed, exit 2".to_owned());
     let early = deliver(&mut reading, &scene, false, &mut tree);
     assert_eq!(early, [Vec::new()], "not yet a second since the last");
     assert!(reading.pending.is_some(), "kept for the next tick");
@@ -144,10 +140,7 @@ fn announcements_wait_their_turn_and_the_latest_goes_out() {
         later,
         [
             Vec::new(),
-            vec![Change::Said(
-                "make failed, exit 2".to_owned(),
-                Live::Assertive
-            )]
+            vec![Change::Said("make failed, exit 2".to_owned(), Live::Polite)]
         ],
         "only the latest"
     );
@@ -214,7 +207,7 @@ fn an_ending_beside_moves_nothing_in_the_focused_pane() {
         }
     }
     assert!(!carets.follows(2, now));
-    reading.announce(1, "pane 1: false failed, exit 1", Live::Assertive);
+    reading.announce_endings(1, vec![(1, ended(4, "false", 1))]);
     let focused: Vec<FullNodeId> = reading.texts[&2]
         .runs
         .ids()
@@ -257,7 +250,7 @@ fn an_ending_is_said_alike_whether_focus_moved_by_click_or_key() {
         // By key, focus moved well before the ending; by click, as it came.
         let moved = if clicked { 2000 } else { 500 };
         deliver_at(&mut reading, &in_two, at(moved), None, &mut tree);
-        reading.announce(1, "pane 1: false failed, exit 1", Live::Assertive);
+        reading.announce_endings(1, vec![(1, ended(4, "false", 1))]);
         let words = [Change::Said(
             "pane 1: false failed, exit 1".to_owned(),
             Live::Assertive,
@@ -322,26 +315,26 @@ impl TreeChangeHandler for Changes {
 #[test]
 fn only_panes_in_view_in_the_focused_window_are_heard() {
     let mut state = split_window();
-    assert_eq!(speak::heard(&state, BODY, 2), Some(Heard::Focused));
-    assert_eq!(speak::heard(&state, BODY, 1), Some(Heard::Beside(1)));
+    assert_eq!(speak::heard(&gather(&state), 2), Some(Heard::Focused));
+    assert_eq!(speak::heard(&gather(&state), 1), Some(Heard::Beside(1)));
     let record = ended(2, "cargo test", 0);
     assert_eq!(
         speak::words(Heard::Beside(1), &record),
         "pane 1: cargo finished"
     );
     state.tabs.push(Tab::new(3));
-    assert_eq!(speak::heard(&state, BODY, 3), None, "a tab behind");
+    assert_eq!(speak::heard(&gather(&state), 3), None, "a tab behind");
     state.floating = Some(4);
-    assert_eq!(speak::heard(&state, BODY, 4), Some(Heard::Focused));
+    assert_eq!(speak::heard(&gather(&state), 4), Some(Heard::Focused));
     assert_eq!(
-        speak::heard(&state, BODY, 1),
+        speak::heard(&gather(&state), 1),
         None,
         "covered by the floating pane"
     );
     state.floating = None;
     state.focused = false;
     assert_eq!(
-        speak::heard(&state, BODY, 2),
+        speak::heard(&gather(&state), 2),
         None,
         "another window has the keyboard"
     );

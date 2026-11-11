@@ -12,6 +12,7 @@ use super::super::Reading;
 use super::super::pane::{Carets, Look};
 use super::super::scene::{self, PaneFacts, Source};
 use super::{frame, node, pane, split_window, write};
+use crate::marks::LastCommand;
 use crate::pane::{Pane, PaneId};
 use crate::workspace::{Tab, WindowState};
 
@@ -83,7 +84,8 @@ fn local(node: &NodeRef) -> NodeId {
     node.locate().0
 }
 
-/// The notifications one update raises, in the order raised.
+/// The notifications one update raises, in the order raised. Of a node going, only one
+/// that was in the tree a reader sees is told: macOS tells it of those a reader asked for.
 #[derive(Default)]
 struct MacOs {
     told: Vec<Told>,
@@ -292,6 +294,18 @@ impl Window {
 }
 
 const ENDED: &str = "pane 1: false failed, exit 1";
+/// The same, said in pane 1 itself.
+const ALONE: &str = "false failed, exit 1";
+
+/// `false`, ended as the shell's plugin said.
+fn false_ended() -> LastCommand {
+    LastCommand {
+        block: 4,
+        name: Some("false".into()),
+        ended: true,
+        exit: Some(1),
+    }
+}
 
 /// `sleep 2; false` runs in pane 1; a second later a click focuses pane 2; a second after
 /// that the command ends. Pane 2 is told of focus once and of nothing else, and the
@@ -315,7 +329,7 @@ fn a_click_on_another_pane_is_told_once_and_the_ending_follows_once_it_is_spoken
             write(&one, "$ ");
             window.names.insert(1, "fish".to_owned());
             window.carets.moves(1, now);
-            window.reading.announce(1, ENDED, Live::Assertive);
+            window.reading.announce_endings(1, vec![(1, false_ended())]);
         }
         for mut told in window.look(&[&one, &two], now) {
             if !told.is_empty() {
@@ -354,31 +368,43 @@ fn a_click_on_another_pane_is_told_once_and_the_ending_follows_once_it_is_spoken
     );
 }
 
-/// Focus moving just after an ending went out cuts it short, so it is said again once
-/// focus settles; focus moving well after leaves it said.
+/// Focus moving just after an ending went out cuts it short, so it is said once more
+/// once focus settles, worded for where focus went; never a third time, and not at all
+/// when focus moves well after.
 #[test]
-fn an_ending_cut_short_by_focus_moving_is_said_again_once_focus_settles() {
+fn an_ending_cut_short_by_focus_moving_is_said_once_more_where_focus_went() {
     let start = Instant::now();
     let at = |millis: u64| start + Duration::from_millis(millis);
-    for (moved, again) in [(300, Some(1800)), (2000, None)] {
+    // When focus moves, and what is said when.
+    type Case = (&'static [u64], &'static [(u64, &'static str)]);
+    let cases: [Case; 2] = [
+        (&[300, 1900], &[(100, ALONE), (1800, ENDED)]),
+        (&[2000], &[(100, ALONE)]),
+    ];
+    for (moves, expected) in cases {
         let one = pane(1, "$ false\r\n$ ");
         let two = pane(2, "$ ");
         let mut window = Window::new(split_window(), &[(1, "one"), (2, "two")]);
         window.focus(1);
         window.look(&[&one, &two], at(0));
-        window.reading.announce(1, ENDED, Live::Assertive);
+        window.reading.announce_endings(1, vec![(1, false_ended())]);
         let mut said = Vec::new();
-        for tick in (100..=4000).step_by(100) {
-            if tick == moved {
-                window.focus(2);
+        for tick in (100..=5000).step_by(100) {
+            if let Some(index) = moves.iter().position(|moved| *moved == tick) {
+                window.focus(if index % 2 == 0 { 2 } else { 1 });
             }
             for told in window.look(&[&one, &two], at(tick)) {
-                if told.iter().any(|told| matches!(told, Told::Announce(..))) {
-                    said.push(tick);
+                for told in told {
+                    if let Told::Announce(words, _) = told {
+                        said.push((tick, words));
+                    }
                 }
             }
         }
-        let expected: Vec<u64> = [Some(100), again].into_iter().flatten().collect();
-        assert_eq!(said, expected, "focus moved at {moved}");
+        let expected: Vec<(u64, String)> = expected
+            .iter()
+            .map(|(tick, words)| (*tick, (*words).to_owned()))
+            .collect();
+        assert_eq!(said, expected, "focus moved at {moves:?}");
     }
 }

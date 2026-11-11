@@ -206,11 +206,21 @@ fn agents_the_notice_and_a_pane_card_read_with_their_buttons() {
 fn a_notice_and_a_cards_news_are_said_once_and_a_countdown_never() {
     let mut scene = gather(&split_window());
     let mut reading = Reading::default();
-    scene.extras.notice = Some(Notice {
+    let saved = Notice {
         text: "Saved".to_owned(),
         action: None,
         bounds: spot(),
-    });
+    };
+    let mut showing = scene.clone();
+    showing.extras.notice = Some(saved.clone());
+    assert_eq!(
+        super::super::news(&mut reading, &showing),
+        None,
+        "what shows as a reader first looks is not news"
+    );
+    reading.scene = Some(scene.clone());
+    reading.heard_notice = None;
+    scene.extras.notice = Some(saved);
     scene.extras.cards = vec![card(1, "Trying again in 3 s (attempt 2).")];
     let first = super::super::news(&mut reading, &scene);
     assert_eq!(

@@ -20,12 +20,13 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use iced::{Subscription, Task, keyboard, time, window};
-use perilune_a11y::accesskit::{ActionRequest, Live, Node, NodeId};
+use perilune_a11y::accesskit::{ActionRequest, Node, NodeId};
 use perilune_a11y::diff::TreeCache;
 use perilune_a11y::ids;
 
 use crate::app::{App, Message};
 use crate::events::AppEvent;
+use crate::marks::LastCommand;
 use crate::pane::PaneId;
 use pane::PaneText;
 use scene::Scene;
@@ -112,10 +113,10 @@ struct Reading {
     scene: Option<Scene>,
     /// The announcement last sent, taken away with the next update.
     announcement: Option<(NodeId, Node)>,
-    /// The announcement last sent, and when, to say again should focus cut it short.
-    said: Option<(Instant, (NodeId, Node))>,
-    /// The latest announcement waiting to go out.
-    pending: Option<(NodeId, Node)>,
+    /// Endings last said, and when, to say once more should focus moving cut them short.
+    said: Option<(Instant, speak::Pending)>,
+    /// What waits to be said: endings gathered, or the latest words.
+    pending: Option<speak::Pending>,
     /// The node focus was last sent on, and when it last moved.
     focus_sent: Option<NodeId>,
     focus_moved_at: Option<Instant>,
@@ -160,11 +161,30 @@ impl Reading {
         self.endings = speak::Endings::default();
     }
 
-    fn announce(&mut self, sequence: u64, words: &str, live: Live) {
-        self.pending = Some((
-            ids::announcement(sequence),
-            perilune_a11y::speech::announcement(words, live),
-        ));
+    /// Commands that ended, said with any endings still waiting.
+    fn announce_endings(&mut self, sequence: u64, ended: Vec<(PaneId, LastCommand)>) {
+        let mut all = match self.pending.take() {
+            Some(speak::Pending {
+                saying: speak::Saying::Endings(waiting),
+                ..
+            }) => waiting,
+            _ => Vec::new(),
+        };
+        all.extend(ended);
+        self.pending = Some(speak::Pending {
+            sequence,
+            saying: speak::Saying::Endings(all),
+            again: false,
+        });
+    }
+
+    /// New lines or news, in place of any waiting.
+    fn announce_words(&mut self, sequence: u64, words: String) {
+        self.pending = Some(speak::Pending {
+            sequence,
+            saying: speak::Saying::Words(words),
+            again: false,
+        });
     }
 }
 
@@ -409,25 +429,23 @@ pub fn finished(app: &mut App, pane: PaneId) {
     app.a11y.dirty = true;
 }
 
-/// Commands that ended in the panes in view of `window` since they were last looked at,
+/// Commands that ended in the panes heard in `scene` since they were last looked at,
 /// as their own marks say: the shell plugin's keyed end, which output cannot print.
-fn endings(app: &App, window: window::Id, reading: &mut Reading, scene: &Scene) -> Option<String> {
-    let state = app.windows.get(&window)?;
-    let mut said = Vec::new();
+fn endings(app: &App, reading: &mut Reading, scene: &Scene) -> Vec<(PaneId, LastCommand)> {
+    let mut ended = Vec::new();
     for placed in scene.panes() {
         let last = app
             .panes
             .get(&placed.pane)
             .and_then(|pane| pane.marks().last_ended());
-        let Some(ended) = reading.endings.take(placed.pane, last) else {
-            continue;
-        };
-        if let Some(heard) = speak::heard(state, scene.panel.bounds, placed.pane) {
-            said.push(speak::words(heard, &ended));
+        if let Some(command) = reading.endings.take(placed.pane, last)
+            && speak::heard(scene, placed.pane).is_some()
+        {
+            ended.push((placed.pane, command));
         }
     }
     reading.endings.retain(|pane| scene.shows(pane));
-    (!said.is_empty()).then(|| said.join("\n"))
+    ended
 }
 
 /// Builds `window`'s tree and sends what changed. The cache only changes inside the
@@ -451,12 +469,14 @@ fn push(app: &mut App, window: window::Id) {
         for pane in refresh_texts(app, &mut reading.texts, scene, now, said) {
             app.a11y.carets.changed(pane);
         }
-        if let Some(words) = full
-            .then(|| endings(app, window, &mut reading, scene))
-            .flatten()
-        {
+        let ended = if full {
+            endings(app, &mut reading, scene)
+        } else {
+            Vec::new()
+        };
+        if !ended.is_empty() {
             app.a11y.announced += 1;
-            reading.announce(app.a11y.announced, &words, Live::Assertive);
+            reading.announce_endings(app.a11y.announced, ended);
         }
         let text = said.and_then(|pane| reading.texts.get(&pane));
         let screen = text.and_then(|text| text.screen.as_ref());
@@ -466,14 +486,14 @@ fn push(app: &mut App, window: window::Id) {
         let ending = reading
             .pending
             .as_ref()
-            .is_some_and(|(_, node)| node.live() == Some(Live::Assertive));
+            .is_some_and(speak::Pending::is_ending);
         if full && !ending {
             let lines = reading.lines.look(said, block, screen, limit, now);
             let news = scene.keyboard.then(|| news(&mut reading, scene)).flatten();
             let words: Vec<String> = [news, lines].into_iter().flatten().collect();
             if !words.is_empty() {
                 app.a11y.announced += 1;
-                reading.announce(app.a11y.announced, &words.join("\n"), Live::Polite);
+                reading.announce_words(app.a11y.announced, words.join("\n"));
             }
         }
         let announced_at = app.a11y.announced_at;
@@ -499,10 +519,12 @@ fn push(app: &mut App, window: window::Id) {
 /// A notice that appeared, and pane cards whose news changed, said once each. A card's
 /// countdown is not news.
 fn news(reading: &mut Reading, scene: &Scene) -> Option<String> {
+    // What shows as a reader first looks is not news.
+    let first = reading.scene.is_none();
     let extras = &scene.extras;
     let mut said = Vec::new();
     let notice = extras.notice.as_ref().map(|notice| notice.text.clone());
-    if notice.is_some() && notice != reading.heard_notice {
+    if notice.is_some() && notice != reading.heard_notice && !first {
         said.extend(notice.clone());
     }
     reading.heard_notice = notice;
@@ -512,7 +534,9 @@ fn news(reading: &mut Reading, scene: &Scene) -> Option<String> {
     for card in &extras.cards {
         if reading.heard_cards.get(&card.pane) != Some(&card.news) {
             reading.heard_cards.insert(card.pane, card.news.clone());
-            said.push(card.news.clone());
+            if !first {
+                said.push(card.news.clone());
+            }
         }
     }
     (!said.is_empty()).then(|| {
@@ -528,8 +552,9 @@ fn news(reading: &mut Reading, scene: &Scene) -> Option<String> {
 /// and text changes it would otherwise come before, which a screen reader would read over
 /// it. It waits a second after the one `announced_at`, and until focus has stayed put
 /// a moment, however focus moved: what a screen reader says of focus moving would cut it
-/// short too, so one focus moving soon after is said again unless a newer one waits.
-/// Returns whether one went out.
+/// short too, so endings focus moved soon after are said once more unless something
+/// newer waits. Endings are worded for where focus is as they go out. Returns whether
+/// one went out.
 fn deliver(
     reading: &mut Reading,
     scene: &Scene,
@@ -564,9 +589,18 @@ fn deliver(
     let Some(next) = reading.pending.take() else {
         return false;
     };
-    let built = tree::build(scene, &reading.texts, Some(&next));
-    reading.said = Some((now, next.clone()));
-    reading.announcement = Some(next);
+    let Some(node) = next.node(scene) else {
+        return false;
+    };
+    let built = tree::build(scene, &reading.texts, Some(&node));
+    reading.said = (next.is_ending() && !next.again).then(|| {
+        let again = speak::Pending {
+            again: true,
+            ..next
+        };
+        (now, again)
+    });
+    reading.announcement = Some(node);
     send(&mut reading.cache, built);
     true
 }

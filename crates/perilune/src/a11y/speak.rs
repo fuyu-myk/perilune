@@ -7,14 +7,14 @@ use std::collections::HashMap;
 use std::time::Instant;
 
 use crate::marks::LastCommand;
-use iced::Rectangle;
+use perilune_a11y::accesskit::{Live, Node, NodeId};
+use perilune_a11y::ids;
 use perilune_a11y::lines::{self, Screenful, Seen};
 use perilune_a11y::speech;
 use perilune_a11y::throttle::Talk;
 
-use super::scene;
+use super::scene::Scene;
 use crate::pane::PaneId;
-use crate::workspace::WindowState;
 
 /// Whose command ended, as a listener hears of it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,21 +25,70 @@ pub enum Heard {
     Beside(usize),
 }
 
-/// How a command ending in `pane` is heard in the window shown as `state`, if at all.
+/// How a command ending in `pane` is heard in the window shown as `scene`, if at all.
 /// Panes behind a floating one are out of view.
-pub fn heard(state: &WindowState, body: Rectangle, pane: PaneId) -> Option<Heard> {
-    if !state.focused {
+pub fn heard(scene: &Scene, pane: PaneId) -> Option<Heard> {
+    if !scene.keyboard {
         return None;
     }
-    if state.focused_pane() == Some(pane) {
+    if scene.focused == Some(pane) {
         return Some(Heard::Focused);
     }
-    if state.floating.is_some() {
+    if scene.floating.is_some() {
         return None;
     }
-    let panes = scene::regions(state.active_tab()?, body);
-    let index = panes.iter().position(|(id, _)| *id == pane)?;
+    let index = scene
+        .panel
+        .panes
+        .iter()
+        .position(|placed| placed.pane == pane)?;
     Some(Heard::Beside(index + 1))
+}
+
+/// Something waiting to be said, as announcement number `sequence`.
+#[derive(Debug, Clone)]
+pub struct Pending {
+    pub sequence: u64,
+    pub saying: Saying,
+    /// Said once already and cut short by focus moving, so not said a third time.
+    pub again: bool,
+}
+
+#[derive(Debug, Clone)]
+pub enum Saying {
+    /// Commands that ended, each in its pane, worded for where focus is as they are said.
+    Endings(Vec<(PaneId, LastCommand)>),
+    /// New lines and news, said politely as worded.
+    Words(String),
+}
+
+impl Pending {
+    pub fn is_ending(&self) -> bool {
+        matches!(self.saying, Saying::Endings(_))
+    }
+
+    /// The announcement to send in `scene`, unless nothing in it is heard there now.
+    pub fn node(&self, scene: &Scene) -> Option<(NodeId, Node)> {
+        let (said, live) = match &self.saying {
+            Saying::Endings(ended) => {
+                let said: Vec<String> = ended
+                    .iter()
+                    .filter_map(|(pane, command)| {
+                        heard(scene, *pane).map(|heard| words(heard, command))
+                    })
+                    .collect();
+                if said.is_empty() {
+                    return None;
+                }
+                (said.join("\n"), Live::Assertive)
+            }
+            Saying::Words(words) => (words.clone(), Live::Polite),
+        };
+        Some((
+            ids::announcement(self.sequence),
+            speech::announcement(&said, live),
+        ))
+    }
 }
 
 /// Which commands' endings are news, per pane. A command the shell's plugin named has
