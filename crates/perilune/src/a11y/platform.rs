@@ -20,7 +20,8 @@ pub const ATTACH_BEFORE_SHOWING: bool = cfg!(target_os = "macos");
 pub fn attach(window: window::Id, key: u64) -> Task<Message> {
     window::run(window, move |handle| {
         let activation = Activation::new(window);
-        if let Err(err) = perilune_macos::access::attach(&handle, key, activation, NoActions) {
+        let actions = Actions { window };
+        if let Err(err) = perilune_macos::access::attach(&handle, key, activation, actions) {
             eprintln!("perilune: screen readers cannot read this window: {err}");
         }
     })
@@ -69,11 +70,15 @@ impl ActivationHandler for Activation {
     }
 }
 
-/// Nothing is done on a screen reader's request yet; such requests are to be ignored.
-struct NoActions;
+/// Passes a screen reader's requests on as events, to be done in turn like any other.
+struct Actions {
+    window: window::Id,
+}
 
-impl ActionHandler for NoActions {
-    fn do_action(&mut self, _request: ActionRequest) {}
+impl ActionHandler for Actions {
+    fn do_action(&mut self, request: ActionRequest) {
+        events::send(AppEvent::Access(AccessEvent::Action(self.window, request)));
+    }
 }
 
 #[cfg(test)]

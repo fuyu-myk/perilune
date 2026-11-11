@@ -25,6 +25,10 @@ impl GroupId {
         static NEXT: AtomicU32 = AtomicU32::new(1);
         Self(NEXT.fetch_add(1, Ordering::Relaxed))
     }
+
+    pub fn get(self) -> u64 {
+        u64::from(self.0)
+    }
 }
 
 impl fmt::Display for GroupId {

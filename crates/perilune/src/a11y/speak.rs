@@ -6,7 +6,7 @@ use iced::Rectangle;
 use perilune_a11y::speech;
 use perilune_proto::CommandRecord;
 
-use super::tree;
+use super::scene;
 use crate::pane::PaneId;
 use crate::workspace::WindowState;
 
@@ -31,7 +31,7 @@ pub fn heard(state: &WindowState, body: Rectangle, pane: PaneId) -> Option<Heard
     if state.floating.is_some() {
         return None;
     }
-    let panes = tree::regions(state.active_tab()?, body);
+    let panes = scene::regions(state.active_tab()?, body);
     let index = panes.iter().position(|(id, _)| *id == pane)?;
     Some(Heard::Beside(index + 1))
 }

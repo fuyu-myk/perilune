@@ -15,6 +15,20 @@ enum Kind {
     Terminal = 2,
     Run = 3,
     Announcement = 4,
+    TabList = 5,
+    TabPanel = 6,
+    Tab = 7,
+    CloseTab = 8,
+    Chip = 9,
+}
+
+/// What a node a screen reader acts on stands for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Target {
+    Terminal(u64),
+    Tab(u64),
+    CloseTab(u64),
+    Chip(u64),
 }
 
 const fn id(kind: Kind, entity: u64) -> NodeId {
@@ -41,6 +55,37 @@ pub fn announcement(sequence: u64) -> NodeId {
     id(Kind::Announcement, sequence)
 }
 
+pub const TAB_LIST: NodeId = id(Kind::TabList, 0);
+pub const TAB_PANEL: NodeId = id(Kind::TabPanel, 0);
+
+pub fn tab(tab: u64) -> NodeId {
+    id(Kind::Tab, tab)
+}
+
+pub fn close_tab(tab: u64) -> NodeId {
+    id(Kind::CloseTab, tab)
+}
+
+/// A tab group's chip.
+pub fn chip(group: u64) -> NodeId {
+    id(Kind::Chip, group)
+}
+
+/// What a node stands for, when it is one a screen reader can act on.
+pub fn target(node: NodeId) -> Option<Target> {
+    let entity = node.0 & ENTITY;
+    let kind = node.0 >> KIND_SHIFT;
+    [
+        (Kind::Terminal, Target::Terminal as fn(u64) -> Target),
+        (Kind::Tab, Target::Tab),
+        (Kind::CloseTab, Target::CloseTab),
+        (Kind::Chip, Target::Chip),
+    ]
+    .into_iter()
+    .find(|(each, _)| *each as u64 == kind)
+    .map(|(_, target)| target(entity))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -61,5 +106,21 @@ mod tests {
             assert!(!ids[index + 1..].contains(id), "{id:?} repeats");
         }
         assert_ne!(terminal(1), WINDOW, "pane 0 aside, every pane differs");
+        let more = [TAB_LIST, TAB_PANEL, tab(1), close_tab(1), chip(1)];
+        for id in more {
+            assert!(!ids.contains(&id), "{id:?} repeats");
+        }
+    }
+
+    #[test]
+    fn nodes_acted_on_say_what_they_stand_for() {
+        assert_eq!(target(terminal(7)), Some(Target::Terminal(7)));
+        assert_eq!(target(tab(3)), Some(Target::Tab(3)));
+        assert_eq!(target(close_tab(3)), Some(Target::CloseTab(3)));
+        assert_eq!(target(chip(2)), Some(Target::Chip(2)));
+        for other in [WINDOW, TAB_LIST, TAB_PANEL, run(1, 0, 0), announcement(1)] {
+            assert_eq!(target(other), None);
+        }
+        assert_eq!(target(NodeId(u64::MAX)), None);
     }
 }

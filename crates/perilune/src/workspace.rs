@@ -1,11 +1,29 @@
 //! Windows, their tabs and the split layout inside each tab.
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use iced::widget::pane_grid::{self, Axis, Direction};
 use iced::{Size, window};
 
 use crate::pane::PaneId;
 
+/// A tab's own id, which it keeps wherever it moves; tabs are otherwise known by place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TabId(u64);
+
+impl TabId {
+    fn fresh() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Self(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+
+    pub fn get(self) -> u64 {
+        self.0
+    }
+}
+
 pub struct Tab {
+    pub id: TabId,
     pub grid: pane_grid::State<PaneId>,
     pub focus: pane_grid::Pane,
     /// The pane zoomed while a `peri` panel in it is open.
@@ -30,6 +48,7 @@ impl Tab {
     pub fn new(pane: PaneId) -> Self {
         let (grid, focus) = pane_grid::State::new(pane);
         Self {
+            id: TabId::fresh(),
             grid,
             focus,
             panel_zoom: None,
@@ -43,6 +62,7 @@ impl Tab {
         let grid = pane_grid::State::with_configuration(configuration);
         let focus = *grid.iter().next()?.0;
         Some(Self {
+            id: TabId::fresh(),
             grid,
             focus,
             panel_zoom: None,

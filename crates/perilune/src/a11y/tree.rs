@@ -1,34 +1,17 @@
-//! The tree a window shows a screen reader: the window, titled as the app titles it, and
-//! the terminal of the pane with the keyboard. Positions are in points from the window's
-//! top left, title bar included; the window scales them to pixels.
+//! The tree a window shows a screen reader, built from its scene: the window, titled as
+//! the app titles it, holding the tab bar's tabs and chips, the front tab's panes as
+//! terminals reading their text, a floating pane, and the latest announcement.
 
-use iced::{Rectangle, Size, window};
-use perilune_a11y::accesskit::{Affine, Node, NodeId, Rect, Role};
+use std::collections::HashMap;
+
+use iced::Rectangle;
+use perilune_a11y::accesskit::{Action, Affine, Node, NodeId, Rect, Role};
 use perilune_a11y::ids;
-use perilune_a11y::text::{self, Grid, Runs};
+use perilune_a11y::text::{self, Runs};
 
-use crate::app::App;
-use crate::pane::{PaneId, Watching};
-use crate::workspace::{Tab, WindowState};
-
-/// A pane's place and name, for its terminal node.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Placed {
-    pub pane: PaneId,
-    pub label: String,
-    pub bounds: Rectangle,
-    pub grid: Grid,
-}
-
-/// What a window shows a screen reader, taken from the app.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Scene {
-    pub title: String,
-    pub size: Size,
-    pub scale: f32,
-    /// The pane with the keyboard.
-    pub focused: Option<Placed>,
-}
+use super::pane::PaneText;
+use super::scene::{Bar, BarItem, Placed, Scene};
+use crate::pane::PaneId;
 
 /// A whole tree, and the node with the keyboard.
 #[derive(Debug, Clone)]
@@ -37,128 +20,33 @@ pub struct Built {
     pub focus: NodeId,
 }
 
-pub fn scene(app: &App, window: window::Id) -> Option<Scene> {
-    let state = app.windows.get(&window)?;
-    let body = app.body_bounds(window, state);
-    let padding = f32::from(app.config.app.padding);
-    let focused = state.focused_pane().and_then(|id| {
-        let pane = app.panes.get(&id)?;
-        let fit = pane.watching.as_ref().and_then(Watching::last_fit);
-        place(state, body, padding, id, pane.label(), fit)
-    });
-    Some(Scene {
-        title: app.title(window),
-        size: state.size,
-        scale: state.scale,
-        focused,
-    })
-}
-
-/// Where pane `id` is in the window, named after `label` and its place among the panes.
-/// A viewer pane's grid is drawn to `fit` its owner's screen.
-pub fn place(
-    state: &WindowState,
-    body: Rectangle,
-    padding: f32,
-    id: PaneId,
-    label: String,
-    fit: Option<crate::viewers::fit::Fit>,
-) -> Option<Placed> {
-    let (bounds, label) = if state.floating == Some(id) {
-        (floating_bounds(state.size), label)
-    } else {
-        let panes = regions(state.active_tab()?, body);
-        let index = panes.iter().position(|(pane, _)| *pane == id)?;
-        let label = match panes.len() {
-            1 => label,
-            count => format!("{label}, pane {} of {count}", index + 1),
-        };
-        (panes[index].1, label)
-    };
-    let (grid, cell) = match fit {
-        Some(fit) => (fit.within(bounds), fit.cell),
-        None => (bounds, state.cell),
-    };
-    Some(Placed {
-        pane: id,
-        label,
-        bounds,
-        grid: Grid {
-            x: f64::from(grid.x + padding),
-            y: f64::from(grid.y + padding),
-            cell_width: f64::from(cell.width),
-            cell_height: f64::from(cell.height),
-        },
-    })
-}
-
-/// The front tab's panes with their places, in reading order: top to bottom, then left
-/// to right. A zoomed pane is the only one shown.
-pub fn regions(tab: &Tab, body: Rectangle) -> Vec<(PaneId, Rectangle)> {
-    let regions: Vec<_> = match tab.grid.maximized() {
-        Some(handle) => vec![(handle, Rectangle::with_size(body.size()))],
-        None => tab
-            .grid
-            .layout()
-            .pane_regions(
-                crate::dividers::SPACING,
-                crate::dividers::MIN_PANE_SIZE,
-                body.size(),
-            )
-            .into_iter()
-            .collect(),
-    };
-    let mut placed: Vec<(PaneId, Rectangle)> = regions
-        .into_iter()
-        .filter_map(|(handle, region)| {
-            let pane = *tab.grid.get(handle)?;
-            let region = Rectangle {
-                x: region.x + body.x,
-                y: region.y + body.y,
-                ..region
-            };
-            Some((pane, region))
-        })
-        .collect();
-    placed.sort_by(|(_, a), (_, b)| a.y.total_cmp(&b.y).then(a.x.total_cmp(&b.x)));
-    placed
-}
-
-/// `peri agents` floating over the window, as chrome.rs lays its card out, inside the
-/// card's padding.
-fn floating_bounds(window: Size) -> Rectangle {
-    const PADDING: f32 = 2.0;
-    let width = (window.width * 0.86).min(1200.0);
-    let height = (window.height * 0.8).max(200.0);
-    Rectangle {
-        x: (window.width - width) / 2.0 + PADDING,
-        y: (window.height - height) / 2.0 + PADDING,
-        width: width - 2.0 * PADDING,
-        height: height - 2.0 * PADDING,
-    }
-}
-
-fn rect(bounds: Rectangle) -> Rect {
-    Rect {
-        x0: f64::from(bounds.x),
-        y0: f64::from(bounds.y),
-        x1: f64::from(bounds.x + bounds.width),
-        y1: f64::from(bounds.y + bounds.height),
-    }
-}
-
-/// The window's whole tree, with `runs` as the focused pane's text, and the latest
-/// announcement last.
-pub fn build(scene: &Scene, runs: &Runs, announcement: Option<&(NodeId, Node)>) -> Built {
-    let mut nodes = Vec::with_capacity(runs.nodes.len() + 3);
+/// The window's whole tree. `texts` holds each pane's text, and the announcement comes
+/// last, after everything it speaks of.
+pub fn build(
+    scene: &Scene,
+    texts: &HashMap<PaneId, PaneText>,
+    announcement: Option<&(NodeId, Node)>,
+) -> Built {
+    let mut nodes = Vec::new();
     let mut children = Vec::new();
-    let mut focus = ids::WINDOW;
-    if let Some(placed) = &scene.focused {
-        let id = ids::terminal(placed.pane);
-        children.push(id);
-        focus = id;
-        nodes.push((id, text::terminal(&placed.label, rect(placed.bounds), runs)));
-        nodes.extend(runs.nodes.iter().cloned());
+    if let Some(bar) = &scene.bar {
+        children.push(ids::TAB_LIST);
+        tab_list(bar, &mut nodes);
+    }
+    children.push(ids::TAB_PANEL);
+    let terminals = scene
+        .panel
+        .panes
+        .iter()
+        .map(|placed| terminal(placed, texts, &mut nodes))
+        .collect::<Vec<_>>();
+    let mut panel = Node::new(Role::TabPanel);
+    panel.set_label(scene.panel.label.as_str());
+    panel.set_bounds(rect(scene.panel.bounds));
+    panel.set_children(terminals);
+    nodes.push((ids::TAB_PANEL, panel));
+    if let Some(floating) = &scene.floating {
+        children.push(terminal(floating, texts, &mut nodes));
     }
     if let Some((id, node)) = announcement {
         children.push(*id);
@@ -170,5 +58,101 @@ pub fn build(scene: &Scene, runs: &Runs, announcement: Option<&(NodeId, Node)>) 
     window.set_bounds(rect(Rectangle::with_size(scene.size)));
     window.set_children(children);
     nodes.push((ids::WINDOW, window));
+    let focus = scene
+        .focused
+        .filter(|pane| scene.shows(*pane))
+        .map_or(ids::WINDOW, ids::terminal);
     Built { nodes, focus }
+}
+
+/// A pane's terminal with its runs, returning its id.
+fn terminal(
+    placed: &Placed,
+    texts: &HashMap<PaneId, PaneText>,
+    nodes: &mut Vec<(NodeId, Node)>,
+) -> NodeId {
+    static NONE: Runs = Runs {
+        nodes: Vec::new(),
+        caret: None,
+    };
+    let id = ids::terminal(placed.pane);
+    let text = texts.get(&placed.pane);
+    let runs = text.map_or(&NONE, |text| &text.runs);
+    let mut node = text::terminal(&placed.label, rect(placed.bounds), runs);
+    let copying = text.is_some_and(|text| text.copying);
+    let description = match (copying, placed.description.is_empty()) {
+        (true, true) => "copy mode".to_owned(),
+        (true, false) => format!("copy mode, {}", placed.description),
+        (false, _) => placed.description.clone(),
+    };
+    if !description.is_empty() {
+        node.set_description(description);
+    }
+    node.add_action(Action::Focus);
+    nodes.push((id, node));
+    nodes.extend(runs.nodes.iter().cloned());
+    id
+}
+
+fn tab_list(bar: &Bar, nodes: &mut Vec<(NodeId, Node)>) {
+    let mut children = Vec::with_capacity(bar.items.len());
+    for item in &bar.items {
+        match item {
+            BarItem::Tab {
+                id,
+                label,
+                description,
+                selected,
+                bounds,
+                close,
+            } => {
+                let tab = id.get();
+                let mut button = Node::new(Role::Button);
+                button.set_label("Close tab");
+                button.set_bounds(rect(*close));
+                button.add_action(Action::Click);
+                nodes.push((ids::close_tab(tab), button));
+                let mut node = Node::new(Role::Tab);
+                node.set_label(label.as_str());
+                if !description.is_empty() {
+                    node.set_description(description.as_str());
+                }
+                node.set_selected(*selected);
+                node.set_bounds(rect(*bounds));
+                node.add_action(Action::Click);
+                node.add_action(Action::ShowContextMenu);
+                node.set_children([ids::close_tab(tab)]);
+                nodes.push((ids::tab(tab), node));
+                children.push(ids::tab(tab));
+            }
+            BarItem::Chip {
+                id,
+                label,
+                expanded,
+                bounds,
+            } => {
+                let mut node = Node::new(Role::Button);
+                node.set_label(label.as_str());
+                node.set_expanded(*expanded);
+                node.set_bounds(rect(*bounds));
+                node.add_action(Action::Click);
+                node.add_action(Action::ShowContextMenu);
+                nodes.push((ids::chip(id.get()), node));
+                children.push(ids::chip(id.get()));
+            }
+        }
+    }
+    let mut list = Node::new(Role::TabList);
+    list.set_bounds(rect(bar.bounds));
+    list.set_children(children);
+    nodes.push((ids::TAB_LIST, list));
+}
+
+fn rect(bounds: Rectangle) -> Rect {
+    Rect {
+        x0: f64::from(bounds.x),
+        y0: f64::from(bounds.y),
+        x1: f64::from(bounds.x + bounds.width),
+        y1: f64::from(bounds.y + bounds.height),
+    }
 }

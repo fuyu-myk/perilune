@@ -14,6 +14,8 @@ use crate::pane::Pane;
 pub struct PaneText {
     key: Option<Key>,
     pub runs: Runs,
+    /// The pane is in copy mode.
+    pub copying: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -32,6 +34,7 @@ impl PaneText {
         let screen = pane.screen();
         let term = screen.term();
         let shown = Shown::of(term, &pane.marks());
+        self.copying = term.mode().contains(TermMode::VI);
         let caret = match &self.key {
             Some(key) if !follow => key.caret,
             _ => cursor(term, &shown),

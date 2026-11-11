@@ -1,11 +1,13 @@
 //! What screen readers such as VoiceOver read: each window's tree of accessible nodes.
 //! Until an assistive app asks for a window's tree, nothing here does any work: the hooks
 //! the app calls check one flag and return. Once one has asked, whether a screen reader
-//! or any other app reading the accessibility tree, that window's tree follows its
-//! focused pane for as long as the window is open.
+//! or any other app reading the accessibility tree, that window's tree follows its tabs
+//! and panes for as long as the window is open.
 
+mod actions;
 mod pane;
 mod platform;
+mod scene;
 mod speak;
 #[cfg(test)]
 mod tests;
@@ -15,17 +17,16 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use iced::{Subscription, Task, keyboard, time, window};
+use perilune_a11y::accesskit::{ActionRequest, Node, NodeId};
 use perilune_a11y::diff::TreeCache;
 use perilune_a11y::ids;
-use perilune_a11y::text::Runs;
 use perilune_a11y::throttle::Recent;
+use perilune_proto::CommandRecord;
 
 use crate::app::{App, Message};
 use crate::pane::PaneId;
 use pane::PaneText;
-use perilune_a11y::accesskit::{Node, NodeId};
-use perilune_proto::CommandRecord;
-use tree::Scene;
+use scene::Scene;
 
 pub use platform::ATTACH_BEFORE_SHOWING;
 
@@ -38,6 +39,8 @@ const CARET_FOLLOWS: Duration = Duration::from_millis(500);
 pub enum AccessEvent {
     /// A screen reader asked for `window`'s tree for the first time.
     Activated(window::Id),
+    /// A screen reader asked for something to be done in `window`.
+    Action(window::Id, ActionRequest),
 }
 
 #[derive(Debug, Clone)]
@@ -55,7 +58,7 @@ pub struct A11y {
     next_key: u64,
     /// Windows a screen reader has asked about.
     live: HashMap<window::Id, Live>,
-    /// A focused pane may have changed since the trees were last sent.
+    /// A pane in view may have changed since the trees were last sent.
     dirty: bool,
     /// Keys typed or commands ended lately, while carets follow cursors.
     moved: Recent,
@@ -94,22 +97,29 @@ impl A11y {
 struct Live {
     /// What it was last sent.
     cache: TreeCache,
-    /// The focused pane's text, kept while that pane stays focused.
-    text: Option<(PaneId, PaneText)>,
-    /// What the tree was last built from, besides the focused pane's text.
+    /// Each pane in view's text, kept while it stays in view.
+    texts: HashMap<PaneId, PaneText>,
+    /// What the tree was last built from, besides the panes' text.
     scene: Option<Scene>,
     /// The latest announcement, kept until the next replaces it.
     announcement: Option<(NodeId, Node)>,
 }
 
 impl Live {
-    fn reads(&self) -> Option<PaneId> {
-        focused_pane(self.scene.as_ref())
+    fn focus(&self) -> Option<PaneId> {
+        self.scene.as_ref().and_then(|scene| scene.focused)
     }
-}
 
-fn focused_pane(scene: Option<&Scene>) -> Option<PaneId> {
-    scene?.focused.as_ref().map(|placed| placed.pane)
+    fn shows(&self, pane: PaneId) -> bool {
+        self.scene.as_ref().is_some_and(|scene| scene.shows(pane))
+    }
+
+    fn announce(&mut self, sequence: u64, words: &str) {
+        self.announcement = Some((
+            ids::announcement(sequence),
+            perilune_a11y::speech::announcement(words),
+        ));
+    }
 }
 
 /// A window finished opening. Its reader is added before anything else runs, and a
@@ -151,9 +161,10 @@ pub fn on_event(app: &mut App, event: AccessEvent) -> Task<Message> {
                 app.a11y.live.insert(window, Live::default());
                 push(app, window);
             }
+            Task::none()
         }
+        AccessEvent::Action(window, request) => actions::perform(app, window, &request),
     }
-    Task::none()
 }
 
 pub fn on_message(app: &mut App, message: AccessMessage) -> Task<Message> {
@@ -184,7 +195,8 @@ pub fn subscription(app: &App) -> Subscription<Message> {
     }
 }
 
-/// Before a message is handled: keys let the caret follow the cursor for a moment.
+/// Before a message is handled: keys let the caret follow the cursor for a moment, and
+/// keys and the pointer can change a screen with no output, as copy mode and scrolling do.
 pub fn note(app: &mut App, message: &Message) {
     if !app.a11y.on() {
         return;
@@ -198,21 +210,24 @@ pub fn note(app: &mut App, message: &Message) {
     if typed {
         app.a11y.moved.note(Instant::now());
     }
+    if typed || matches!(message, Message::Pointer(..)) {
+        app.a11y.dirty = true;
+    }
 }
 
 /// After a message is handled: a window whose focused pane changed is sent its tree at
-/// once, and one whose title, layout or names changed on the next tick.
+/// once, and one whose title, tabs or layout changed on the next tick.
 pub fn follow(app: &mut App) {
     if !app.a11y.on() {
         return;
     }
     let windows: Vec<window::Id> = app.a11y.live.keys().copied().collect();
     for window in windows {
-        let now = tree::scene(app, window);
+        let now = scene::scene(app, window);
         let Some(live) = app.a11y.live.get(&window) else {
             continue;
         };
-        if live.reads() != focused_pane(now.as_ref()) {
+        if live.focus() != now.as_ref().and_then(|scene| scene.focused) {
             push(app, window);
         } else if live.scene != now {
             app.a11y.dirty = true;
@@ -220,17 +235,12 @@ pub fn follow(app: &mut App) {
     }
 }
 
-/// Output reached `pane`; only a pane a screen reader is reading matters.
+/// Output reached `pane`; only a pane a screen reader can see matters.
 pub fn dirty(app: &mut App, pane: PaneId) {
     if !app.a11y.on() {
         return;
     }
-    let read = app
-        .a11y
-        .live
-        .values()
-        .any(|live| live.reads() == Some(pane));
-    if read {
+    if app.a11y.live.values().any(|live| live.shows(pane)) {
         app.a11y.dirty = true;
     }
 }
@@ -256,11 +266,7 @@ pub fn finished(app: &mut App, pane: PaneId, record: &CommandRecord) {
         return;
     };
     app.a11y.announced += 1;
-    let words = speak::words(heard, record);
-    live.announcement = Some((
-        ids::announcement(app.a11y.announced),
-        perilune_a11y::speech::announcement(&words),
-    ));
+    live.announce(app.a11y.announced, &speak::words(heard, record));
     push(app, window);
 }
 
@@ -273,11 +279,11 @@ fn push(app: &mut App, window: window::Id) {
     let Some(mut live) = app.a11y.live.remove(&window) else {
         return;
     };
-    let scene = tree::scene(app, window);
+    let scene = scene::scene(app, window);
     if let Some(scene) = &scene {
         let follow = app.a11y.moved.within(Instant::now());
-        let runs = refresh_text(app, &mut live.text, scene.focused.as_ref(), follow);
-        let built = tree::build(scene, runs, live.announcement.as_ref());
+        refresh_texts(app, &mut live.texts, scene, follow);
+        let built = tree::build(scene, &live.texts, live.announcement.as_ref());
         let cache = &mut live.cache;
         platform::update(key, move || {
             cache.update(ids::WINDOW, built.focus, built.nodes)
@@ -287,27 +293,17 @@ fn push(app: &mut App, window: window::Id) {
     app.a11y.live.insert(window, live);
 }
 
-/// The focused pane's runs, read again where they may have changed.
-fn refresh_text<'a>(
-    app: &App,
-    kept: &'a mut Option<(PaneId, PaneText)>,
-    focused: Option<&tree::Placed>,
-    follow: bool,
-) -> &'a Runs {
-    static NONE: Runs = Runs {
-        nodes: Vec::new(),
-        caret: None,
-    };
-    let Some(placed) = focused else {
-        *kept = None;
-        return &NONE;
-    };
-    let mut text = match kept.take() {
-        Some((pane, text)) if pane == placed.pane => text,
-        _ => PaneText::default(),
-    };
-    if let Some(pane) = app.panes.get(&placed.pane) {
-        text.refresh(pane, placed.grid, follow);
+/// Reads again the text of each pane in view where it may have changed, forgetting panes
+/// gone from view.
+fn refresh_texts(app: &App, texts: &mut HashMap<PaneId, PaneText>, scene: &Scene, follow: bool) {
+    texts.retain(|pane, _| scene.shows(*pane));
+    for placed in scene.panes() {
+        let Some(pane) = app.panes.get(&placed.pane) else {
+            continue;
+        };
+        texts
+            .entry(placed.pane)
+            .or_default()
+            .refresh(pane, placed.grid, follow);
     }
-    &kept.insert((placed.pane, text)).1.runs
 }
