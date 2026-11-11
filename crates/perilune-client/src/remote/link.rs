@@ -5,12 +5,14 @@ use std::collections::VecDeque;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::process::CommandExt;
 use std::process::{ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
-use perilune_proto::{FrameError, HostAlias, HostMessage, MarkKey, PROXY_MAGIC, read_frame};
+use perilune_proto::{
+    FrameError, HostAlias, HostMessage, MarkKey, PROXY_EXIT_NO_OWNERS, PROXY_MAGIC, read_frame,
+};
 
 use super::outbox::Outbox;
 use super::process::Process;
@@ -106,6 +108,8 @@ pub(crate) struct LinkState {
     heard: Mutex<Instant>,
     /// The host stopped answering, so the link was ended.
     silent: AtomicBool,
+    /// How many `Info` answers have arrived.
+    answers: AtomicU64,
 }
 
 impl LinkState {
@@ -115,6 +119,15 @@ impl LinkState {
 
     fn heard_now(&self) {
         *self.heard.lock().unwrap_or_else(PoisonError::into_inner) = Instant::now();
+    }
+
+    /// How many `Info` answers have arrived.
+    pub(crate) fn answers(&self) -> u64 {
+        self.answers.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn answered(&self) {
+        self.answers.fetch_add(1, Ordering::AcqRel);
     }
 
     /// The host stopped answering, so the link is ended, and says why.
@@ -174,6 +187,7 @@ impl LinkState {
             backlogged: AtomicBool::new(false),
             heard: Mutex::new(Instant::now()),
             silent: AtomicBool::new(false),
+            answers: AtomicU64::new(0),
         })
     }
 }
@@ -234,6 +248,7 @@ impl SshLink {
             backlogged: AtomicBool::new(false),
             heard: Mutex::new(Instant::now()),
             silent: AtomicBool::new(false),
+            answers: AtomicU64::new(0),
         });
         let deadline = arm_deadline(Arc::downgrade(&state));
         Ok(Self {
@@ -280,10 +295,10 @@ impl SshLink {
         self.state.explain(err)
     }
 
-    /// Whether ssh left with the far side's success, as when the host there ended the
-    /// connection and the proxy with it, rather than the link failing.
-    pub(crate) fn ended_cleanly(&self) -> bool {
-        self.state.process().exit_code(GRACE) == Some(0)
+    /// Whether the proxy said the session's host hung up on an owner's attach without
+    /// answering, as hosts from before owners do, rather than the link failing.
+    pub(crate) fn host_predates_owners(&self) -> bool {
+        self.state.process().exit_code(GRACE) == Some(i32::from(PROXY_EXIT_NO_OWNERS))
     }
 
     /// Closes ssh's input, so the proxy ends, and stops ssh if it lingers.
@@ -344,7 +359,12 @@ impl SshReader {
             state: &self.state,
         };
         match read_frame(&mut heard) {
-            Ok(Some(message)) => Ok(Some(message)),
+            Ok(Some(message)) => {
+                if matches!(message, HostMessage::Info(_)) {
+                    self.state.answered();
+                }
+                Ok(Some(message))
+            }
             Ok(None) => Err(self.state.explain(ClientError::Closed)),
             Err(err) => Err(self.state.explain(err.into())),
         }

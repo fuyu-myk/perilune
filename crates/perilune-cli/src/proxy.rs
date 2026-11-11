@@ -17,8 +17,9 @@ use perilune_client::{
 };
 use perilune_config::Paths;
 use perilune_proto::{
-    ClientMessage, MarkKey, PROTOCOL_VERSION, PROXY_MAGIC, PROXY_VERSION, ProxyHello, ProxyReply,
-    ProxyRequest, RemoteSpawn, SessionId, decode, read_frame, read_payload, write_frame,
+    ClientMessage, MarkKey, PROTOCOL_VERSION, PROXY_EXIT_NO_OWNERS, PROXY_MAGIC, PROXY_VERSION,
+    ProxyHello, ProxyReply, ProxyRequest, RemoteSpawn, SessionId, decode, read_frame, read_payload,
+    write_frame,
 };
 
 /// Longest directory or command the app may ask a new session for.
@@ -203,9 +204,11 @@ fn relay(mut input: File, mut output: File, found: Found, paths: &Paths) -> Resu
         })
     });
     let theirs = unseen.clone();
+    let as_owner = Arc::new(AtomicBool::new(false));
+    let owner = Arc::clone(&as_owner);
     std::thread::spawn(move || {
         let attached = theirs.as_ref().map(|unseen| &unseen.attached);
-        match forward_until_attach(&mut input, &mut upstream, attached) {
+        match forward_until_attach(&mut input, &mut upstream, attached, &owner) {
             Ok(true) => {
                 if let Err(err) = io::copy(&mut input, &mut upstream) {
                     eprintln!("peri proxy: reading from ssh failed: {err}");
@@ -222,13 +225,20 @@ fn relay(mut input: File, mut output: File, found: Found, paths: &Paths) -> Resu
             eprintln!("peri proxy: {err}");
         }
     });
-    let mut downstream = found.socket;
+    let mut downstream = Answers {
+        socket: found.socket,
+        asked: &as_owner,
+        answered: false,
+    };
     let copied = io::copy(&mut downstream, &mut output);
     // The proxy may end here, before the thread above, so this side ends it too.
     if let Some(unseen) = &unseen {
         unseen.end_unless_attached();
     }
     match copied {
+        // A host from before owners hangs up on an owner's attach, which the app hears
+        // this way rather than as the link failing.
+        Ok(_) if downstream.unanswered() => Ok(ExitCode::from(PROXY_EXIT_NO_OWNERS)),
         Ok(_) => Ok(ExitCode::SUCCESS),
         Err(err) if err.kind() == io::ErrorKind::BrokenPipe => Ok(ExitCode::SUCCESS),
         Err(err) => Err(err).context("writing to ssh failed"),
@@ -237,22 +247,25 @@ fn relay(mut input: File, mut output: File, found: Found, paths: &Paths) -> Resu
 
 /// Passes the app's frames on unchanged until one attaches; false when the link ends
 /// first. `attached` is set before the attaching frame goes, so a session is never ended
-/// once its app may have attached it.
+/// once its app may have attached it, and `as_owner` when it attaches as an owner.
 fn forward_until_attach(
     input: &mut impl Read,
     upstream: &mut impl Write,
     attached: Option<&AtomicBool>,
+    as_owner: &AtomicBool,
 ) -> Result<bool> {
     loop {
         let Some(payload) = read_payload(input)? else {
             return Ok(false);
         };
-        let attaching = matches!(
-            decode(&payload),
-            Ok(ClientMessage::Attach(_) | ClientMessage::AttachAs { .. })
-        );
+        let message = decode(&payload);
+        let owner = matches!(message, Ok(ClientMessage::AttachAs { .. }));
+        let attaching = owner || matches!(message, Ok(ClientMessage::Attach(_)));
         if attaching && let Some(attached) = attached {
             attached.store(true, Ordering::Release);
+        }
+        if owner {
+            as_owner.store(true, Ordering::Release);
         }
         let len = u32::try_from(payload.len()).context("a frame too long to pass on")?;
         upstream.write_all(&len.to_be_bytes())?;
@@ -260,6 +273,30 @@ fn forward_until_attach(
         if attaching {
             return Ok(true);
         }
+    }
+}
+
+/// The session's side of the link, noting whether the host sent anything once an owner's
+/// attach went to it.
+struct Answers<'a> {
+    socket: UnixStream,
+    asked: &'a AtomicBool,
+    answered: bool,
+}
+
+impl Answers<'_> {
+    fn unanswered(&self) -> bool {
+        self.asked.load(Ordering::Acquire) && !self.answered
+    }
+}
+
+impl Read for Answers<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let read = self.socket.read(buf)?;
+        if read > 0 && self.asked.load(Ordering::Acquire) {
+            self.answered = true;
+        }
+        Ok(read)
     }
 }
 
@@ -290,7 +327,9 @@ mod tests {
         let mut input = wire.as_slice();
         let mut passed = Vec::new();
         let attached = AtomicBool::new(false);
-        assert!(forward_until_attach(&mut input, &mut passed, Some(&attached)).unwrap());
+        let owner = AtomicBool::new(false);
+        assert!(forward_until_attach(&mut input, &mut passed, Some(&attached), &owner).unwrap());
+        assert!(!owner.load(Ordering::Acquire), "a plain attach");
         assert!(attached.load(Ordering::Acquire));
         assert_eq!(passed, wire[..wire.len() - 25]);
         assert_eq!(input, b"raw bytes after attaching");
@@ -299,9 +338,49 @@ mod tests {
         let mut passed = Vec::new();
         let attached = AtomicBool::new(false);
         let mut input = hello.as_slice();
-        assert!(!forward_until_attach(&mut input, &mut passed, Some(&attached)).unwrap());
+        let owner = AtomicBool::new(false);
+        assert!(!forward_until_attach(&mut input, &mut passed, Some(&attached), &owner).unwrap());
         assert!(!attached.load(Ordering::Acquire));
         assert_eq!(passed, hello);
+    }
+
+    #[test]
+    fn an_owner_s_attach_is_passed_on_and_a_host_that_hangs_up_on_it_is_told() {
+        let attach = ClientMessage::AttachAs {
+            request: AttachRequest {
+                size: WinSize::cells(80, 24),
+                env: Vec::new(),
+                replay_scrollback: false,
+            },
+            owner: perilune_proto::OwnerToken::random().unwrap(),
+            take: false,
+        };
+        let wire = encode(&attach).unwrap();
+        let (mut passed, owner) = (Vec::new(), AtomicBool::new(false));
+        assert!(forward_until_attach(&mut wire.as_slice(), &mut passed, None, &owner).unwrap());
+        assert!(owner.load(Ordering::Acquire));
+        assert_eq!(passed, wire);
+
+        let (host, socket) = UnixStream::pair().unwrap();
+        drop(host);
+        let mut hung_up = Answers {
+            socket,
+            asked: &owner,
+            answered: false,
+        };
+        io::copy(&mut hung_up, &mut io::sink()).unwrap();
+        assert!(hung_up.unanswered());
+
+        let (mut host, socket) = UnixStream::pair().unwrap();
+        host.write_all(b"owned").unwrap();
+        drop(host);
+        let mut answered = Answers {
+            socket,
+            asked: &owner,
+            answered: false,
+        };
+        io::copy(&mut answered, &mut io::sink()).unwrap();
+        assert!(!answered.unanswered());
     }
 
     fn spawn() -> RemoteSpawn {

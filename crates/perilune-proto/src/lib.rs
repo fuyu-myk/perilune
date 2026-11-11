@@ -19,8 +19,8 @@ pub use id::{HostAlias, InvalidHost, InvalidName, InvalidSessionId, SessionId, S
 pub use mark_key::{InvalidMarkKey, MarkKey};
 pub use owner::OwnerToken;
 pub use proxy::{
-    PROXY_MAGIC, PROXY_VERSION, ProxyHello, ProxyReply, ProxyRequest, ProxyVersions, RemoteSpawn,
-    SpawnColors,
+    PROXY_EXIT_NO_OWNERS, PROXY_MAGIC, PROXY_VERSION, ProxyHello, ProxyReply, ProxyRequest,
+    ProxyVersions, RemoteSpawn, SpawnColors,
 };
 
 use serde::{Deserialize, Serialize};

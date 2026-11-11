@@ -87,11 +87,12 @@ impl Link {
         }
     }
 
-    /// Whether the host itself ended the connection, rather than the link failing.
-    fn ended_cleanly(&self) -> bool {
+    /// Whether the connection ended as a host from before owners ends it on an owner's
+    /// attach: a socket here only the host closes, and the proxy says so over ssh.
+    fn host_predates_owners(&self) -> bool {
         match self {
             Link::Unix(_) => true,
-            Link::Ssh(ssh) => ssh.ended_cleanly(),
+            Link::Ssh(ssh) => ssh.host_predates_owners(),
         }
     }
 }
@@ -241,8 +242,10 @@ impl Connection {
         match self.request(&asked) {
             Ok(HostMessage::Owned) => self.split(),
             Ok(HostMessage::Taken) => Err(ClientError::Taken),
+            // The session ended just now; trying again finds it gone.
+            Ok(HostMessage::Exited(_)) => Err(ClientError::Closed),
             Ok(_) => Err(ClientError::UnexpectedReply),
-            Err(ClientError::Closed) if self.link.ended_cleanly() => {
+            Err(ClientError::Closed) if self.link.host_predates_owners() => {
                 Err(ClientError::PredatesOwners)
             }
             Err(err) => Err(self.link.explain(err)),
@@ -297,20 +300,29 @@ impl SessionSender {
                 let mut stream = stream.lock().map_err(|_| ClientError::Closed)?;
                 write_frame(&mut *stream, message)?;
             }
+            // What the host answers with `Info` is counted, so its answers tell how far it
+            // has read.
+            Sink::Ssh(outbox)
+                if matches!(message, ClientMessage::QueryInfo | ClientMessage::Rename(_)) =>
+            {
+                outbox.ask(encode(message)?)?;
+            }
             Sink::Ssh(outbox) => outbox.send(encode(message)?)?,
         }
         Ok(())
     }
 
     pub fn input(&self, bytes: &[u8]) -> Result<()> {
-        if let Sink::Ssh(outbox) = &self.0 {
-            outbox.typing();
+        let message = ClientMessage::Input(bytes.to_vec());
+        match &self.0 {
+            Sink::Ssh(outbox) => outbox.send_typing(encode(&message)?),
+            Sink::Unix(_) => self.send(&message),
         }
-        self.send(&ClientMessage::Input(bytes.to_vec()))
     }
 
-    /// Whether something was typed into a remote session after its host was last heard
-    /// from, so it may be lost should the link have gone. Never so for a session here.
+    /// Whether something was typed into a remote session that its host has not been
+    /// heard to have, so it may be lost should the link have gone. Never so for a session
+    /// here.
     pub fn typed_unheard(&self) -> bool {
         matches!(&self.0, Sink::Ssh(outbox) if outbox.typed_unheard())
     }
@@ -413,20 +425,23 @@ fn ignore_not_connected(err: io::Error) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use perilune_proto::ExitStatus;
+
     use super::*;
 
-    /// A connection to a host that answers an attach as `answer` does.
+    /// A connection to a host that answers an attach as `answer` does, keeping its end
+    /// open until the attach is done unless `answer` hangs up.
     fn attach_against(
-        answer: impl FnOnce(&mut UnixStream) + Send + 'static,
+        answer: impl FnOnce(UnixStream) -> Option<UnixStream> + Send + 'static,
     ) -> Result<(SessionSender, SessionReceiver)> {
         let (ours, mut theirs) = UnixStream::pair().unwrap();
-        std::thread::spawn(move || {
+        let host = std::thread::spawn(move || {
             let asked: Option<ClientMessage> = read_frame(&mut theirs).unwrap();
             assert!(matches!(
                 asked,
                 Some(ClientMessage::AttachAs { take: false, .. })
             ));
-            answer(&mut theirs);
+            answer(theirs)
         });
         let info = SessionInfo {
             id: SessionId::random(),
@@ -448,20 +463,36 @@ mod tests {
             env: Vec::new(),
             replay_scrollback: false,
         };
-        connection.attach_as(request, OwnerToken::random().unwrap(), false)
+        let attached = connection.attach_as(request, OwnerToken::random().unwrap(), false);
+        drop(host.join().unwrap());
+        attached
+    }
+
+    fn answering(message: HostMessage) -> impl FnOnce(UnixStream) -> Option<UnixStream> {
+        move |mut host| {
+            write_frame(&mut host, &message).unwrap();
+            Some(host)
+        }
     }
 
     #[test]
     fn an_owner_hears_whether_it_may_come_back() {
-        let owned = attach_against(|host| write_frame(host, &HostMessage::Owned).unwrap());
-        assert!(owned.is_ok());
-        let taken = attach_against(|host| write_frame(host, &HostMessage::Taken).unwrap());
+        assert!(attach_against(answering(HostMessage::Owned)).is_ok());
+        let taken = attach_against(answering(HostMessage::Taken));
         assert!(matches!(taken, Err(ClientError::Taken)));
+        let ended = attach_against(answering(HostMessage::Exited(ExitStatus {
+            code: Some(0),
+            signal: None,
+        })));
+        assert!(
+            matches!(ended, Err(ClientError::Closed)),
+            "found gone on the next try"
+        );
     }
 
     #[test]
     fn a_host_from_before_owners_is_told_by_how_it_hangs_up() {
-        let old = attach_against(|_| {});
+        let old = attach_against(|_| None);
         assert!(matches!(old, Err(ClientError::PredatesOwners)));
     }
 }

@@ -15,6 +15,10 @@ pub const PROXY_MAGIC: [u8; 8] = *b"\0PERIPXY";
 /// The shape of the messages in this module. Both ends must agree exactly.
 pub const PROXY_VERSION: u16 = 5;
 
+/// What the proxy exits with when the session's host hangs up on an `AttachAs` without
+/// answering, as hosts from before owners do.
+pub const PROXY_EXIT_NO_OWNERS: u8 = 3;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProxyHello {
     pub peri_version: String,

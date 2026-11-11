@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 use std::io::Write;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use super::RemoteError;
 use super::link::LinkState;
@@ -23,8 +23,23 @@ const BACKSTOP: Duration = Duration::from_secs(30);
 pub(crate) struct Outbox {
     queue: Arc<Queue>,
     link: Arc<LinkState>,
-    /// When something was last typed, to tell whether the host can have heard it.
-    typed: Mutex<Option<Instant>>,
+    /// The latest frame of typing, by number.
+    typed: AtomicU64,
+    questions: Mutex<Questions>,
+}
+
+/// The questions the host answers with `Info`. The host takes a link's frames in order,
+/// so the answer to one shows it has had every frame up to the question.
+#[derive(Default)]
+struct Questions {
+    /// Asked and not yet answered, by frame number, oldest first.
+    out: VecDeque<u64>,
+    /// Answers already matched to their question.
+    matched: u64,
+    /// The frame up to which the host has had everything.
+    had: u64,
+    /// The latest question.
+    last: u64,
 }
 
 #[derive(Default)]
@@ -115,7 +130,8 @@ impl Outbox {
         Self {
             queue,
             link,
-            typed: Mutex::new(None),
+            typed: AtomicU64::new(0),
+            questions: Mutex::default(),
         }
     }
 
@@ -123,16 +139,51 @@ impl Outbox {
         self.send_counted(frame).map(drop)
     }
 
-    /// Notes that what is about to be sent was typed.
-    pub(crate) fn typing(&self) {
-        *self.typed.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
+    /// Queues a frame of typing.
+    pub(crate) fn send_typing(&self, frame: Vec<u8>) -> Result<()> {
+        let number = self.send_counted(frame)?;
+        self.typed.fetch_max(number, Ordering::AcqRel);
+        Ok(())
     }
 
-    /// Whether something was typed after the host was last heard from, so it may not have
-    /// reached the host.
+    /// Queues a frame the host answers with `Info`, and says which one it is.
+    pub(crate) fn ask(&self, frame: Vec<u8>) -> Result<u64> {
+        let mut questions = self.questions();
+        let number = self.send_counted(frame)?;
+        questions.out.push_back(number);
+        questions.last = number;
+        Ok(number)
+    }
+
+    fn questions(&self) -> MutexGuard<'_, Questions> {
+        self.questions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The frame up to which the host has had everything, by the answers come so far.
+    fn had(&self) -> u64 {
+        let mut questions = self.questions();
+        let answers = self.link.answers();
+        while questions.matched < answers {
+            questions.matched += 1;
+            if let Some(asked) = questions.out.pop_front() {
+                questions.had = asked;
+            }
+        }
+        questions.had
+    }
+
+    /// Whether typing went out that the host has not been heard to have, so it may be
+    /// lost should the link have gone.
     pub(crate) fn typed_unheard(&self) -> bool {
-        let typed = *self.typed.lock().unwrap_or_else(PoisonError::into_inner);
-        typed.is_some_and(|typed| typed > self.link.last_heard())
+        self.typed.load(Ordering::Acquire) > self.had()
+    }
+
+    /// Whether typing was queued since the latest question, so only a question after it
+    /// can show the host had it.
+    pub(crate) fn typed_since_asked(&self) -> bool {
+        self.typed.load(Ordering::Acquire) > self.questions().last
     }
 
     /// How many frames have gone out to ssh so far.
@@ -219,12 +270,26 @@ mod tests {
             assert!(Instant::now() < out);
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    #[test]
+    fn typing_counts_as_had_once_a_question_after_it_is_answered() {
+        let (link, stdin, _stdout) = piped("cat", &[]);
+        let outbox = Outbox::start(stdin, Arc::clone(&link));
         assert!(!outbox.typed_unheard(), "nothing typed");
-        outbox.typing();
+        outbox.ask(b"q".to_vec()).unwrap();
+        outbox.send_typing(b"ls".to_vec()).unwrap();
+        assert!(outbox.typed_since_asked());
+        link.answered();
         assert!(
             outbox.typed_unheard(),
-            "typed since the host was last heard"
+            "the answer was to a question from before"
         );
+        outbox.ask(b"q".to_vec()).unwrap();
+        assert!(!outbox.typed_since_asked());
+        assert!(outbox.typed_unheard(), "not answered yet");
+        link.answered();
+        assert!(!outbox.typed_unheard());
     }
 
     #[test]

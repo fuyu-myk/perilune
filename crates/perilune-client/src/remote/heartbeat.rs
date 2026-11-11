@@ -54,11 +54,13 @@ struct Asked {
 /// `woke`. After a wake only an answer since counts. Otherwise the host has as long to
 /// answer a question as the quiet spell before it was short of `dead`, counted from when
 /// the question went out; one that never goes out ends the link after twice `dead`.
+/// Typing since the last question gets one, whose answer shows the host had it.
 fn verdict(
     now: Instant,
     heard: Instant,
     asked: Option<Asked>,
     woke: Option<Instant>,
+    typed: bool,
     timings: Timings,
 ) -> Verdict {
     if let Some(woke) = woke.filter(|woke| *woke > heard) {
@@ -71,21 +73,24 @@ fn verdict(
             Verdict::Fine
         };
     }
-    if now.saturating_duration_since(heard) < timings.quiet {
-        return Verdict::Fine;
-    }
+    let quiet = now.saturating_duration_since(heard) >= timings.quiet;
     let to_answer = timings.dead.saturating_sub(timings.quiet);
-    match asked.filter(|asked| asked.queued >= heard) {
-        None => Verdict::Ask,
+    let out = asked.filter(|asked| asked.queued >= heard);
+    let dead = match out {
         Some(Asked {
             sent: Some(sent), ..
-        }) if now.saturating_duration_since(sent) >= to_answer => Verdict::Dead,
-        Some(Asked { sent: None, queued })
-            if now.saturating_duration_since(queued) >= timings.dead * 2 =>
-        {
-            Verdict::Dead
+        }) => now.saturating_duration_since(sent) >= to_answer,
+        Some(Asked { sent: None, queued }) => {
+            now.saturating_duration_since(queued) >= timings.dead * 2
         }
-        Some(_) => Verdict::Fine,
+        None => false,
+    };
+    if quiet && dead {
+        Verdict::Dead
+    } else if typed || (quiet && out.is_none()) {
+        Verdict::Ask
+    } else {
+        Verdict::Fine
     }
 }
 
@@ -120,20 +125,29 @@ pub(crate) fn watch(
                 question.sent = Some(now);
             }
             let question = asked.map(|(_, question)| question);
-            match verdict(now, link.last_heard(), question, woke, timings) {
+            let heard = link.last_heard();
+            let typed = outbox.typed_since_asked();
+            match verdict(now, heard, question, woke, typed, timings) {
                 Verdict::Fine => {}
                 Verdict::Ask => {
                     let queued = encode(&ClientMessage::QueryInfo)
                         .map_err(crate::ClientError::from)
-                        .and_then(|frame| outbox.send_counted(frame));
+                        .and_then(|frame| outbox.ask(frame));
                     let Ok(frame) = queued else {
                         return;
                     };
-                    let question = Asked {
-                        queued: now,
-                        sent: None,
-                    };
-                    asked = Some((frame, question));
+                    // The oldest question still out keeps counting, so typing never puts
+                    // off the end of a dead link; after a wake only a new one counts.
+                    let still_out = question.is_some_and(|question| {
+                        question.queued >= heard && woke.is_none_or(|woke| question.queued >= woke)
+                    });
+                    if !still_out {
+                        let question = Asked {
+                            queued: now,
+                            sent: None,
+                        };
+                        asked = Some((frame, question));
+                    }
                 }
                 Verdict::Dead => {
                     link.went_quiet();
@@ -166,16 +180,22 @@ mod tests {
     fn a_quiet_link_is_asked_once_then_declared_dead() {
         let start = Instant::now();
         let heard = start;
-        assert_eq!(verdict(at(start, 14), heard, None, None, T), Verdict::Fine);
-        assert_eq!(verdict(at(start, 15), heard, None, None, T), Verdict::Ask);
+        assert_eq!(
+            verdict(at(start, 14), heard, None, None, false, T),
+            Verdict::Fine
+        );
+        assert_eq!(
+            verdict(at(start, 15), heard, None, None, false, T),
+            Verdict::Ask
+        );
         let question = asked(at(start, 15), Some(at(start, 15)));
         assert_eq!(
-            verdict(at(start, 30), heard, question, None, T),
+            verdict(at(start, 30), heard, question, None, false, T),
             Verdict::Fine,
             "asked once"
         );
         assert_eq!(
-            verdict(at(start, 45), heard, question, None, T),
+            verdict(at(start, 45), heard, question, None, false, T),
             Verdict::Dead
         );
     }
@@ -187,14 +207,20 @@ mod tests {
         // Behind a large paste on a slow link, the question left only at 70 s.
         let waiting = asked(at(start, 15), None);
         assert_eq!(
-            verdict(at(start, 60), heard, waiting, None, T),
+            verdict(at(start, 60), heard, waiting, None, false, T),
             Verdict::Fine
         );
         let sent = asked(at(start, 15), Some(at(start, 70)));
-        assert_eq!(verdict(at(start, 99), heard, sent, None, T), Verdict::Fine);
-        assert_eq!(verdict(at(start, 100), heard, sent, None, T), Verdict::Dead);
         assert_eq!(
-            verdict(at(start, 105), heard, waiting, None, T),
+            verdict(at(start, 99), heard, sent, None, false, T),
+            Verdict::Fine
+        );
+        assert_eq!(
+            verdict(at(start, 100), heard, sent, None, false, T),
+            Verdict::Dead
+        );
+        assert_eq!(
+            verdict(at(start, 105), heard, waiting, None, false, T),
             Verdict::Dead,
             "a question that never leaves ends the link after all"
         );
@@ -206,11 +232,11 @@ mod tests {
         let question = asked(at(start, 15), Some(at(start, 15)));
         let heard = at(start, 16);
         assert_eq!(
-            verdict(at(start, 30), heard, question, None, T),
+            verdict(at(start, 30), heard, question, None, false, T),
             Verdict::Fine
         );
         assert_eq!(
-            verdict(at(start, 31), heard, question, None, T),
+            verdict(at(start, 31), heard, question, None, false, T),
             Verdict::Ask
         );
     }
@@ -220,21 +246,44 @@ mod tests {
         let start = Instant::now();
         let heard = start;
         let woke = Some(at(start, 2));
-        assert_eq!(verdict(at(start, 2), heard, None, woke, T), Verdict::Ask);
+        assert_eq!(
+            verdict(at(start, 2), heard, None, woke, false, T),
+            Verdict::Ask
+        );
         let question = asked(at(start, 2), None);
         assert_eq!(
-            verdict(at(start, 11), heard, question, woke, T),
+            verdict(at(start, 11), heard, question, woke, false, T),
             Verdict::Fine
         );
         assert_eq!(
-            verdict(at(start, 12), heard, question, woke, T),
+            verdict(at(start, 12), heard, question, woke, false, T),
             Verdict::Dead
         );
         let answered = at(start, 3);
         assert_eq!(
-            verdict(at(start, 12), answered, question, woke, T),
+            verdict(at(start, 12), answered, question, woke, false, T),
             Verdict::Fine,
             "an answer since the wake clears it"
+        );
+    }
+
+    #[test]
+    fn typing_since_the_last_question_is_asked_after_at_once() {
+        let start = Instant::now();
+        let heard = at(start, 5);
+        assert_eq!(
+            verdict(at(start, 6), heard, None, None, true, T),
+            Verdict::Ask
+        );
+        let question = asked(at(start, 6), Some(at(start, 6)));
+        assert_eq!(
+            verdict(at(start, 7), heard, question, None, false, T),
+            Verdict::Fine
+        );
+        assert_eq!(
+            verdict(at(start, 50), heard, question, None, true, T),
+            Verdict::Dead,
+            "typing never puts off the end of a dead link"
         );
     }
 }
