@@ -2,7 +2,8 @@
 //! Until an assistive app asks for a window's tree, nothing here does any work: the hooks
 //! the app calls check one flag and return. Once one has asked, whether a screen reader
 //! or any other app reading the accessibility tree, that window's tree follows its tabs
-//! and panes for as long as the window is open.
+//! and panes: always while VoiceOver or Switch Control is on, otherwise for a while after
+//! an app last asked or acted.
 
 mod actions;
 mod extras;
@@ -39,6 +40,11 @@ const TICK: Duration = Duration::from_millis(100);
 /// How often for other assistive apps, such as Voice Control or Zoom, which need the tree
 /// fresh but nothing said.
 const LIGHT_TICK: Duration = Duration::from_secs(1);
+/// How long trees keep up for other assistive apps after one last asked for a window,
+/// acted in one, or VoiceOver or Switch Control turned off. Window managers and launchers
+/// ask too, and nothing tells when an app stops reading; after this, trees rest until
+/// one of those happens again.
+const LIGHT_IDLE: Duration = Duration::from_secs(10 * 60);
 /// Announcements are at least this far apart; a newer one waiting replaces an older.
 const ANNOUNCE_EVERY: Duration = Duration::from_secs(1);
 /// How long after focus moves an announcement waits: a screen reader says where focus
@@ -89,12 +95,23 @@ pub struct A11y {
     announced: u64,
     /// When the last announcement went out.
     announced_at: Option<Instant>,
+    /// When an assistive app last asked for a window, acted in one, or the mode changed.
+    asked_at: Option<Instant>,
 }
 
 impl A11y {
     /// Whether a screen reader listens to any window.
     pub fn on(&self) -> bool {
         !self.reading.is_empty()
+    }
+
+    /// Whether trees keep up now: always for VoiceOver or Switch Control, and for a while
+    /// after another assistive app last asked or acted.
+    fn keeping_up(&self, now: Instant) -> bool {
+        self.full
+            || self
+                .asked_at
+                .is_some_and(|at| now.saturating_duration_since(at) < LIGHT_IDLE)
     }
 
     fn key_for(&mut self, window: window::Id) -> u64 {
@@ -251,6 +268,7 @@ pub fn on_event(app: &mut App, event: AccessEvent) -> Task<Message> {
             if app.a11y.voiceover.is_none() {
                 app.a11y.voiceover = platform::watch_voiceover();
             }
+            app.a11y.asked_at = Some(Instant::now());
             // The mode first, so the new window is sent its tree once.
             switch_mode(app, platform::voiceover_on());
             let reading = Reading {
@@ -265,7 +283,11 @@ pub fn on_event(app: &mut App, event: AccessEvent) -> Task<Message> {
             switch_mode(app, platform::voiceover_on());
             Task::none()
         }
-        AccessEvent::Action(window, request) => actions::perform(app, window, &request),
+        AccessEvent::Action(window, request) => {
+            app.a11y.asked_at = Some(Instant::now());
+            app.a11y.dirty = true;
+            actions::perform(app, window, &request)
+        }
     }
 }
 
@@ -277,6 +299,7 @@ fn switch_mode(app: &mut App, full: bool) {
         return;
     }
     app.a11y.full = full;
+    app.a11y.asked_at = Some(Instant::now());
     let windows: Vec<window::Id> = app.a11y.reading.keys().copied().collect();
     for window in windows {
         if let Some(reading) = app.a11y.reading.get_mut(&window) {
@@ -309,7 +332,7 @@ pub fn on_message(app: &mut App, message: AccessMessage) -> Task<Message> {
 
 /// Trees catch up on a timer, only while one may be behind.
 pub fn subscription(app: &App) -> Subscription<Message> {
-    if app.a11y.on() && app.a11y.dirty {
+    if app.a11y.on() && app.a11y.dirty && app.a11y.keeping_up(Instant::now()) {
         let every = if app.a11y.full { TICK } else { LIGHT_TICK };
         time::every(every).map(|_| Message::Access(AccessMessage::Tick))
     } else {
@@ -409,7 +432,10 @@ fn is_modifier(key: &keyboard::Key) -> bool {
 /// focused pane changed is sent its tree at once, and one whose title, tabs or layout
 /// changed on the next tick.
 pub fn follow(app: &mut App) {
-    if !app.a11y.on() || !std::mem::take(&mut app.a11y.check) {
+    if !app.a11y.on()
+        || !std::mem::take(&mut app.a11y.check)
+        || !app.a11y.keeping_up(Instant::now())
+    {
         return;
     }
     let windows: Vec<window::Id> = app.a11y.reading.keys().copied().collect();

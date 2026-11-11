@@ -424,7 +424,7 @@ failed, as in "make failed, exit 2". In other shells, and in programs you type i
 as ssh or a REPL, it reads new lines as they come, a few at a time; past that it says
 that output continues. Full-screen programs stay quiet. With VoiceOver and Switch Control
 off, what another assistive app such as Voice Control or Zoom reads is kept up once a
-second, and nothing is said.
+second for ten minutes after one last opens a window or acts in it, and nothing is said.
 
 Scrollback is not exposed yet, and screen readers on Linux are not supported yet.
 

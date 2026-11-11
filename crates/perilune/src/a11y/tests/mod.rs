@@ -556,6 +556,18 @@ fn trees_keep_up_for_any_assistive_app_and_a_change_of_mode_drops_old_news() {
     a11y.reading
         .insert(iced::window::Id::unique(), super::Reading::default());
     assert!(a11y.on(), "Voice Control or Zoom asked: the tree keeps up");
+    let now = std::time::Instant::now();
+    a11y.asked_at = Some(now);
+    assert!(a11y.keeping_up(now + super::LIGHT_IDLE / 2));
+    assert!(
+        !a11y.keeping_up(now + super::LIGHT_IDLE),
+        "nothing asked for a while: trees rest"
+    );
+    a11y.full = true;
+    assert!(
+        a11y.keeping_up(now + super::LIGHT_IDLE * 2),
+        "never with VoiceOver on"
+    );
     let mut reading = super::Reading::default();
     reading.announce_words(1, "make finished".to_owned());
     let mut scene = gather(&split_window());
