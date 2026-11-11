@@ -7,15 +7,15 @@ use perilune_safety::text::strip;
 const MOST_CHARACTERS: usize = 400;
 /// The most characters of a command's name.
 const NAME_CHARACTERS: usize = 32;
-/// Punctuation repeated this often or more is said once.
+/// A run of punctuation or symbols this long or more is said as its first.
 const REPEATED: usize = 4;
 
 /// Text from a program made fit to speak: escapes and invisible characters removed, runs
-/// of box drawing, block and braille characters dropped, whitespace and punctuation
-/// repeated four or more times collapsed, and the whole cut to 400 characters.
+/// of box drawing, block and braille characters dropped, whitespace collapsed, a run of
+/// four or more punctuation marks, symbols, arrows or emoji said as its first, and the
+/// whole cut to 400 characters.
 pub fn sanitise(text: &str) -> String {
-    let stripped = strip(text);
-    let mut chars = stripped
+    let chars: Vec<char> = strip(text)
         .chars()
         .map(|c| {
             if c.is_whitespace() || is_drawing(c) {
@@ -24,27 +24,38 @@ pub fn sanitise(text: &str) -> String {
                 c
             }
         })
-        .peekable();
+        .collect();
     let mut spoken = String::new();
     let mut count = 0;
-    while let Some(c) = chars.next() {
-        let mut run = 1;
-        while chars.next_if_eq(&c).is_some() {
-            run += 1;
-        }
-        let said = if c == ' ' || (is_punctuation(c) && run >= REPEATED) {
-            1
+    let mut index = 0;
+    while index < chars.len() {
+        let c = chars[index];
+        let alike = |next: &char| match c {
+            ' ' => *next == ' ',
+            c if is_punctuation(c) => is_punctuation(*next),
+            _ => false,
+        };
+        let end = index
+            + chars[index..]
+                .iter()
+                .take_while(|next| alike(next))
+                .count()
+                .max(1);
+        let run = &chars[index..end];
+        index = end;
+        let said = if c == ' ' || run.len() >= REPEATED {
+            &run[..1]
         } else {
             run
         };
         if c == ' ' && spoken.is_empty() {
             continue;
         }
-        for _ in 0..said {
+        for ch in said {
             if count == MOST_CHARACTERS {
                 return spoken.trim_end().to_owned();
             }
-            spoken.push(c);
+            spoken.push(*ch);
             count += 1;
         }
     }
@@ -111,6 +122,8 @@ mod tests {
         assert_eq!(sanitise("  a \t\n  b  "), "a b");
         assert_eq!(sanitise("=====  passed !!! ????"), "= passed !!! ?");
         assert_eq!(sanitise("1000 items..."), "1000 items...");
+        assert_eq!(sanitise("done ✅🎉🚀✨🔥 ok"), "done ✅ ok");
+        assert_eq!(sanitise("a → ←→↑↓ b"), "a → ← b");
     }
 
     #[test]

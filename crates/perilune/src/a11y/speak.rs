@@ -3,13 +3,14 @@
 //! other windows stay quiet, as notifications cover those. In a shell without marks, the
 //! focused pane's new lines are said as they come instead.
 
+use std::collections::HashMap;
 use std::time::Instant;
 
+use crate::marks::LastCommand;
 use iced::Rectangle;
 use perilune_a11y::lines::{self, Screenful, Seen};
 use perilune_a11y::speech;
 use perilune_a11y::throttle::Talk;
-use perilune_proto::CommandRecord;
 
 use super::scene;
 use crate::pane::PaneId;
@@ -41,22 +42,34 @@ pub fn heard(state: &WindowState, body: Rectangle, pane: PaneId) -> Option<Heard
     Some(Heard::Beside(index + 1))
 }
 
-/// The block whose command ending is to be said, if any. Anything printed can claim a
-/// command started or ended, and the session's record believes it, so the record must
-/// name the command the pane's own marks last trusted, which only the shell's plugin can
-/// key. Each block is said once, however often its end is claimed.
-pub fn trusted(
-    record: &CommandRecord,
-    last: Option<(u64, Option<&str>)>,
-    said: Option<u64>,
-) -> Option<u64> {
-    let (block, name) = last?;
-    (name.is_some() && record.command.as_deref() == name && said != Some(block)).then_some(block)
+/// Which commands' endings are news, per pane. A command the shell's plugin named has
+/// ended at the plugin's keyed end, which output printing an end of its own cannot fake.
+/// What had ended when a pane was first seen is not news.
+#[derive(Debug, Default)]
+pub struct Endings {
+    ended: HashMap<PaneId, Option<u64>>,
 }
 
-/// What is said of a command ending, which comes only from the session's record of it.
-pub fn words(heard: Heard, record: &CommandRecord) -> String {
-    let said = speech::finished(record.command.as_deref(), record.exit_code);
+impl Endings {
+    /// The command whose ending `pane` should say now, given the latest named command to
+    /// have ended there.
+    pub fn take(&mut self, pane: PaneId, last: Option<LastCommand>) -> Option<LastCommand> {
+        let block = last.as_ref().map(|last| last.block);
+        match self.ended.insert(pane, block) {
+            Some(before) if before != block => last,
+            _ => None,
+        }
+    }
+
+    /// Forgets panes out of view, so coming back into view is a first sight.
+    pub fn retain(&mut self, shown: impl Fn(PaneId) -> bool) {
+        self.ended.retain(|pane, _| shown(*pane));
+    }
+}
+
+/// What is said of a command ending.
+pub fn words(heard: Heard, command: &LastCommand) -> String {
+    let said = speech::finished(command.name.as_deref(), command.exit);
     match heard {
         Heard::Focused => said,
         Heard::Beside(number) => format!("pane {number}: {said}"),
@@ -67,6 +80,8 @@ pub fn words(heard: Heard, record: &CommandRecord) -> String {
 #[derive(Debug, Default)]
 pub struct Lines {
     pane: Option<PaneId>,
+    /// The latest command the plugin named at the last look.
+    block: Option<u64>,
     before: Option<Screenful>,
     talk: Talk,
     /// Return was pressed since the screen last changed.
@@ -77,9 +92,12 @@ impl Lines {
     /// Looks at `pane`'s screen, returning what to say now. A screen of none is one where
     /// lines are not said, which also starts the next look afresh; so does another pane.
     /// `limit` is the scrollback's size.
+    /// A command the plugin named starting since the last look starts afresh too, so
+    /// what it prints is never said as lines, however the looks fall.
     pub fn look(
         &mut self,
         pane: Option<PaneId>,
+        block: Option<u64>,
         screen: Option<&Screenful>,
         limit: usize,
         now: Instant,
@@ -90,9 +108,11 @@ impl Lines {
                 ..Self::default()
             };
         }
+        if std::mem::replace(&mut self.block, block) != block {
+            self.before = None;
+        }
         let Some(screen) = screen else {
             self.before = None;
-            self.talk = Talk::default();
             self.returned = false;
             return None;
         };

@@ -2,16 +2,27 @@
 
 use std::time::{Duration, Instant};
 
+use accesskit_consumer::FullNodeId;
 use accesskit_consumer::{NodeRef, Tree, TreeChangeHandler};
 use perilune_a11y::accesskit::{Live, Role};
+use perilune_a11y::accesskit::{NodeId, TreeId};
 use perilune_a11y::ids;
-use perilune_proto::CommandRecord;
 
-use super::super::pane::PaneText;
+use super::super::pane::{Carets, Look, PaneText};
 use super::super::scene::Scene;
 use super::super::speak::{self, Heard, Lines};
 use super::super::{Reading, tree};
-use super::{BODY, gather, pane, split_window, write};
+use super::{BODY, gather, look, pane, split_window, write};
+use crate::marks::LastCommand;
+
+fn ended(block: u64, name: &str, exit: i32) -> LastCommand {
+    LastCommand {
+        block,
+        name: Some(name.into()),
+        ended: true,
+        exit: Some(exit),
+    }
+}
 use crate::pane::Pane;
 use crate::workspace::Tab;
 
@@ -44,23 +55,19 @@ fn a_command_ending_is_said_assertively_after_the_caret_moves_and_again_when_rep
         .grid;
     let mut live = Reading::default();
     let mut text = PaneText::default();
-    text.refresh(&pane, grid, true, false);
+    text.refresh(&pane, grid, look(true, false));
     live.texts.insert(2, text);
     let first = tree::build(&scene, &live.texts, None);
     let mut tree = Tree::new(
         live.cache.update(ids::WINDOW, first.focus, first.nodes),
         true,
     );
-    let record = CommandRecord {
-        command: Some("false".to_owned()),
-        exit_code: Some(1),
-        duration_ms: 3,
-    };
+    let record = ended(1, "false", 1);
     for sequence in [1, 2] {
         // The command ends: the prompt comes back and the caret follows it.
         write(&pane, "\r\n$ ");
         if let Some(text) = live.texts.get_mut(&2) {
-            text.refresh(&pane, grid, true, false);
+            text.refresh(&pane, grid, look(true, false));
         }
         live.announce(
             sequence,
@@ -134,36 +141,99 @@ fn announcements_wait_their_turn_and_the_latest_goes_out() {
 }
 
 #[test]
-fn only_a_command_its_pane_trusted_is_said_and_only_once() {
-    let record = |command: &str| CommandRecord {
-        command: Some(command.to_owned()),
-        exit_code: Some(0),
-        duration_ms: 1,
+fn an_ending_is_news_once_and_not_on_first_sight() {
+    let mut endings = speak::Endings::default();
+    assert_eq!(
+        endings.take(1, Some(ended(3, "make", 0))),
+        None,
+        "what had ended when the pane was first seen"
+    );
+    assert_eq!(endings.take(1, Some(ended(3, "make", 0))), None);
+    let next = ended(4, "make", 2);
+    assert_eq!(endings.take(1, Some(next.clone())), Some(next));
+    assert_eq!(endings.take(1, Some(ended(4, "make", 2))), None, "once");
+    endings.retain(|pane| pane != 1);
+    assert_eq!(
+        endings.take(1, Some(ended(5, "ls", 0))),
+        None,
+        "back in view is a first sight"
+    );
+}
+
+#[test]
+fn an_ending_beside_moves_nothing_in_the_focused_pane() {
+    let state = split_window();
+    let scene = gather(&state);
+    let one = pane(1, "$ sleep 2; false");
+    let two = pane(2, "$ cat notes\r\nhello\r\n$ ");
+    let grid = |id: u64| {
+        scene
+            .panes()
+            .find(|placed| placed.pane == id)
+            .expect("in view")
+            .grid
     };
-    let ran = Some((7, Some("make")));
-    assert_eq!(speak::trusted(&record("make"), ran, None), Some(7));
-    assert_eq!(
-        speak::trusted(&record("tests"), ran, None),
-        None,
-        "output claiming another command ended"
+    let mut reading = Reading::default();
+    for shown in [&one, &two] {
+        let mut text = PaneText::default();
+        text.refresh(shown, grid(shown.id), look(true, false));
+        reading.texts.insert(shown.id, text);
+    }
+    let first = tree::build(&scene, &reading.texts, None);
+    let mut tree = Tree::new(
+        reading.cache.update(ids::WINDOW, first.focus, first.nodes),
+        true,
     );
-    assert_eq!(
-        speak::trusted(&record("make"), ran, Some(7)),
-        None,
-        "said already"
+    // Pane 1's command ends: the session says so, and its prompt comes back.
+    let now = Instant::now();
+    let mut carets = Carets::default();
+    carets.moves(1, now);
+    write(&one, "\r\n$ ");
+    for shown in [&one, &two] {
+        let look = Look {
+            follow: carets.follows(shown.id, now),
+            lines: false,
+            typed: None,
+            now,
+        };
+        if let Some(text) = reading.texts.get_mut(&shown.id) {
+            text.refresh(shown, grid(shown.id), look);
+        }
+    }
+    assert!(!carets.follows(2, now));
+    reading.announce(1, "pane 1: false failed, exit 1", Live::Assertive);
+    let focused: Vec<FullNodeId> = reading.texts[&2]
+        .runs
+        .ids()
+        .chain([ids::terminal(2)])
+        .filter_map(|id: NodeId| tree.state().node_by_tree_local_id(id, TreeId::ROOT))
+        .map(|node| node.id())
+        .collect();
+    let mut touched = Touched::default();
+    super::super::deliver(&mut reading, &scene, true, |cache, built| {
+        let update = cache.update(ids::WINDOW, built.focus, built.nodes);
+        tree.update_and_process_changes(update, &mut touched);
+    });
+    assert!(!touched.0.is_empty(), "pane 1 and the words changed");
+    assert!(
+        touched.0.iter().all(|id| !focused.contains(id)),
+        "nothing in pane 2 changed, so nothing there is read out"
     );
-    assert_eq!(speak::trusted(&record("make"), ran, Some(6)), Some(7));
-    assert_eq!(
-        speak::trusted(&record("make"), Some((7, None)), None),
-        None,
-        "a start without the session's key"
-    );
-    assert_eq!(speak::trusted(&record("make"), None, None), None);
-    let unnamed = CommandRecord {
-        command: None,
-        ..record("make")
-    };
-    assert_eq!(speak::trusted(&unnamed, Some((7, None)), None), None);
+}
+
+/// Every node a consumer saw change.
+#[derive(Default)]
+struct Touched(Vec<FullNodeId>);
+
+impl TreeChangeHandler for Touched {
+    fn node_added(&mut self, node: &NodeRef) {
+        self.0.push(node.id());
+    }
+    fn node_updated(&mut self, _old: &NodeRef, new: &NodeRef) {
+        self.0.push(new.id());
+    }
+    fn focus_moved(&mut self, _old: Option<&NodeRef>, _new: Option<&NodeRef>) {}
+    fn node_removed(&mut self, _node: &NodeRef) {}
 }
 
 /// What a consumer saw change that a platform adapter would tell a screen reader of.
@@ -200,11 +270,7 @@ fn only_panes_in_view_in_the_focused_window_are_heard() {
     let mut state = split_window();
     assert_eq!(speak::heard(&state, BODY, 2), Some(Heard::Focused));
     assert_eq!(speak::heard(&state, BODY, 1), Some(Heard::Beside(1)));
-    let record = CommandRecord {
-        command: Some("cargo test".to_owned()),
-        exit_code: Some(0),
-        duration_ms: 10,
-    };
+    let record = ended(2, "cargo test", 0);
     assert_eq!(
         speak::words(Heard::Beside(1), &record),
         "pane 1: cargo finished"
@@ -228,16 +294,16 @@ fn only_panes_in_view_in_the_focused_window_are_heard() {
 }
 
 /// A pane's new lines as the window would say them: read with its screen as text, then
-/// looked at.
-fn look(pane: &Pane, text: &mut PaneText, lines: &mut Lines, at: Instant) -> Option<String> {
+/// heard.
+fn hear(pane: &Pane, text: &mut PaneText, lines: &mut Lines, at: Instant) -> Option<String> {
     let grid = perilune_a11y::text::Grid {
         x: 0.0,
         y: 0.0,
         cell_width: 8.0,
         cell_height: 16.0,
     };
-    text.refresh(pane, grid, false, true);
-    lines.look(Some(pane.id), text.screen.as_ref(), 10_000, at)
+    text.refresh(pane, grid, look(false, true));
+    lines.look(Some(pane.id), text.block, text.screen.as_ref(), 10_000, at)
 }
 
 #[test]
@@ -248,31 +314,31 @@ fn a_shell_without_marks_has_its_new_lines_said_but_not_on_the_alternate_screen(
     let start = Instant::now();
     let later = |seconds: u64| start + Duration::from_secs(seconds);
     assert_eq!(
-        look(&pane, &mut text, &mut lines, start),
+        hear(&pane, &mut text, &mut lines, start),
         None,
         "a first look"
     );
     write(&pane, "seq 3");
-    assert_eq!(look(&pane, &mut text, &mut lines, later(1)), None, "typing");
+    assert_eq!(hear(&pane, &mut text, &mut lines, later(1)), None, "typing");
     lines.returned = true;
     write(&pane, "\r\n1\r\n2\r\n3\r\n$ ");
     assert_eq!(
-        look(&pane, &mut text, &mut lines, later(2)).as_deref(),
+        hear(&pane, &mut text, &mut lines, later(2)).as_deref(),
         Some("1\n2\n3"),
         "the command typed is not said again"
     );
     write(&pane, "\x1b[?1049hvim\r\nfile\r\nmore\r\n");
-    assert_eq!(look(&pane, &mut text, &mut lines, later(3)), None);
+    assert_eq!(hear(&pane, &mut text, &mut lines, later(3)), None);
     assert!(text.screen.is_none(), "the alternate screen is silent");
     write(&pane, "\x1b[?1049l");
     assert_eq!(
-        look(&pane, &mut text, &mut lines, later(4)),
+        hear(&pane, &mut text, &mut lines, later(4)),
         None,
         "back, afresh"
     );
     write(&pane, "\r\ndone\r\n$ ");
     assert_eq!(
-        look(&pane, &mut text, &mut lines, later(5)).as_deref(),
+        hear(&pane, &mut text, &mut lines, later(5)).as_deref(),
         Some("$\ndone")
     );
 }
@@ -283,10 +349,10 @@ fn a_progress_bar_on_its_line_is_said_once_it_ends() {
     let mut text = PaneText::default();
     let mut lines = Lines::default();
     let start = Instant::now();
-    look(&pane, &mut text, &mut lines, start);
+    hear(&pane, &mut text, &mut lines, start);
     for (second, percent) in [(1, "10%"), (2, "60%"), (3, "99%")] {
         write(&pane, &format!("\r{percent}"));
-        let said = look(
+        let said = hear(
             &pane,
             &mut text,
             &mut lines,
@@ -296,7 +362,7 @@ fn a_progress_bar_on_its_line_is_said_once_it_ends() {
     }
     write(&pane, "\r100%\r\n$ ");
     assert_eq!(
-        look(&pane, &mut text, &mut lines, start + Duration::from_secs(4)).as_deref(),
+        hear(&pane, &mut text, &mut lines, start + Duration::from_secs(4)).as_deref(),
         Some("100%")
     );
 }

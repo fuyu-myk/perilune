@@ -22,8 +22,6 @@ use iced::{Subscription, Task, keyboard, time, window};
 use perilune_a11y::accesskit::{ActionRequest, Live, Node, NodeId};
 use perilune_a11y::diff::TreeCache;
 use perilune_a11y::ids;
-use perilune_a11y::throttle::Recent;
-use perilune_proto::CommandRecord;
 
 use crate::app::{App, Message};
 use crate::events::AppEvent;
@@ -35,8 +33,6 @@ pub use platform::ATTACH_BEFORE_SHOWING;
 
 /// How often trees catch up with changes, at most.
 const TICK: Duration = Duration::from_millis(100);
-/// How long after a key, or a command ending, the caret follows the cursor.
-const CARET_FOLLOWS: Duration = Duration::from_millis(500);
 /// Announcements are at least this far apart; a newer one waiting replaces an older.
 const ANNOUNCE_EVERY: Duration = Duration::from_secs(1);
 
@@ -56,7 +52,7 @@ pub enum AccessMessage {
     Attached(window::Id, u64),
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct A11y {
     /// The key each window's reader is kept under.
     keys: HashMap<window::Id, u64>,
@@ -67,34 +63,12 @@ pub struct A11y {
     dirty: bool,
     /// A message since the last look may have changed a window's tabs or layout.
     check: bool,
-    /// Keys typed or commands ended lately, while carets follow cursors.
-    moved: Recent,
-    /// A key was typed and the focused pane's screen has not changed since, so its caret
-    /// follows the cursor whenever it does.
-    awaiting: bool,
+    /// Which panes' carets follow their cursors.
+    carets: pane::Carets,
     /// The last announcement's number; each is a node of its own.
     announced: u64,
     /// When the last announcement went out.
     announced_at: Option<Instant>,
-    /// The block each pane's command ending was last said for.
-    said: HashMap<PaneId, u64>,
-}
-
-impl Default for A11y {
-    fn default() -> Self {
-        Self {
-            keys: HashMap::new(),
-            next_key: 0,
-            reading: HashMap::new(),
-            dirty: false,
-            check: false,
-            moved: Recent::new(CARET_FOLLOWS),
-            awaiting: false,
-            announced: 0,
-            announced_at: None,
-            said: HashMap::new(),
-        }
-    }
 }
 
 impl A11y {
@@ -128,6 +102,8 @@ struct Reading {
     /// The notice and each pane card's news last said, so each is said once.
     heard_notice: Option<String>,
     heard_cards: HashMap<PaneId, String>,
+    /// Which commands' endings each pane in view has said.
+    endings: speak::Endings,
 }
 
 impl Reading {
@@ -205,6 +181,8 @@ pub fn on_message(app: &mut App, message: AccessMessage) -> Task<Message> {
     match message {
         AccessMessage::Tick => {
             app.a11y.dirty = false;
+            let open = &app.panes;
+            app.a11y.carets.retain(|pane| open.contains_key(&pane));
             let windows: Vec<window::Id> = app.a11y.reading.keys().copied().collect();
             for window in windows {
                 push(app, window);
@@ -243,9 +221,16 @@ pub fn note(app: &mut App, message: &Message) {
             | Message::TypeText(..)
             | Message::Paste(..)
     );
-    if typed {
-        app.a11y.moved.note(Instant::now());
-        app.a11y.awaiting = true;
+    let typed_at = match message {
+        Message::Keyboard(window, keyboard::Event::KeyPressed { .. }) => app
+            .windows
+            .get(window)
+            .and_then(crate::workspace::WindowState::focused_pane),
+        Message::TypeText(pane, _) | Message::Paste(pane, _) => Some(*pane),
+        _ => None,
+    };
+    if let Some(pane) = typed_at {
+        app.a11y.carets.typed(pane, Instant::now());
     }
     let changes_screens = matches!(
         message,
@@ -263,7 +248,7 @@ pub fn note(app: &mut App, message: &Message) {
         Message::Event(AppEvent::Dirty(_))
             | Message::Pointer(..)
             | Message::PointerLeft(_)
-            | Message::TabPointer(..)
+            | Message::TabPointer(_, crate::tab_drag::TabPointer::Moved(_))
             | Message::Blink
             | Message::Redraw
             | Message::AgentsTick
@@ -318,43 +303,35 @@ pub fn dirty(app: &mut App, pane: PaneId) {
     }
 }
 
-/// A command ended in `pane`. When the pane's own marks trusted it, a screen reader in
-/// view of the pane hears how it went, assertively, so the prompt coming back cannot
-/// cut it short, and the caret may follow the cursor again. It goes out on a tick,
-/// however fast ends are claimed.
-pub fn finished(app: &mut App, pane: PaneId, record: &CommandRecord) {
+/// The session said a command ended in `pane`: its caret alone may follow its cursor
+/// again, and the trees catch up, where its pane's own marks say whether it really ended.
+pub fn finished(app: &mut App, pane: PaneId) {
     if !app.a11y.on() {
         return;
     }
-    let last = app
-        .panes
-        .get(&pane)
-        .and_then(|pane| pane.marks().last_command());
-    let last = last.as_ref().map(|last| (last.block, last.name.as_deref()));
-    let Some(block) = speak::trusted(record, last, app.a11y.said.get(&pane).copied()) else {
-        return;
-    };
-    app.a11y.said.retain(|said, _| app.panes.contains_key(said));
-    app.a11y.said.insert(pane, block);
-    app.a11y.moved.note(Instant::now());
-    app.a11y.awaiting = true;
+    app.a11y.carets.moves(pane, Instant::now());
     app.a11y.dirty = true;
-    let Some(window) = crate::workspace::window_of(app.windows.iter(), pane) else {
-        return;
-    };
-    let Some(state) = app.windows.get(&window) else {
-        return;
-    };
-    let body = app.body_bounds(window, state);
-    let Some(heard) = speak::heard(state, body, pane) else {
-        return;
-    };
-    let Some(reading) = app.a11y.reading.get_mut(&window) else {
-        return;
-    };
-    app.a11y.announced += 1;
-    let words = speak::words(heard, record);
-    reading.announce(app.a11y.announced, &words, Live::Assertive);
+}
+
+/// Commands that ended in the panes in view of `window` since they were last looked at,
+/// as their own marks say: the shell plugin's keyed end, which output cannot print.
+fn endings(app: &App, window: window::Id, reading: &mut Reading, scene: &Scene) -> Option<String> {
+    let state = app.windows.get(&window)?;
+    let mut said = Vec::new();
+    for placed in scene.panes() {
+        let last = app
+            .panes
+            .get(&placed.pane)
+            .and_then(|pane| pane.marks().last_ended());
+        let Some(ended) = reading.endings.take(placed.pane, last) else {
+            continue;
+        };
+        if let Some(heard) = speak::heard(state, scene.panel.bounds, placed.pane) {
+            said.push(speak::words(heard, &ended));
+        }
+    }
+    reading.endings.retain(|pane| scene.shows(pane));
+    (!said.is_empty()).then(|| said.join("\n"))
 }
 
 /// Builds `window`'s tree and sends what changed. The cache only changes inside the
@@ -369,17 +346,20 @@ fn push(app: &mut App, window: window::Id) {
     let scene = scene::scene(app, window);
     if let Some(scene) = &scene {
         let now = Instant::now();
-        let follow = app.a11y.awaiting || app.a11y.moved.within(now);
         // Lines are said only in the focused pane of the window with the keyboard.
         let said = scene
             .focused
             .filter(|pane| scene.keyboard && scene.shows(*pane));
-        if refresh_texts(app, &mut reading.texts, scene, follow, said) {
-            app.a11y.awaiting = false;
+        for pane in refresh_texts(app, &mut reading.texts, scene, now, said) {
+            app.a11y.carets.changed(pane);
         }
-        let screen = said
-            .and_then(|pane| reading.texts.get(&pane))
-            .and_then(|text| text.screen.as_ref());
+        if let Some(words) = endings(app, window, &mut reading, scene) {
+            app.a11y.announced += 1;
+            reading.announce(app.a11y.announced, &words, Live::Assertive);
+        }
+        let text = said.and_then(|pane| reading.texts.get(&pane));
+        let screen = text.and_then(|text| text.screen.as_ref());
+        let block = text.and_then(|text| text.block);
         let limit = app.config.session.scrollback;
         // Lines wait while a command ending waits, rather than take its place.
         let ending = reading
@@ -387,7 +367,7 @@ fn push(app: &mut App, window: window::Id) {
             .as_ref()
             .is_some_and(|(_, node)| node.live() == Some(Live::Assertive));
         if !ending {
-            let lines = reading.lines.look(said, screen, limit, now);
+            let lines = reading.lines.look(said, block, screen, limit, now);
             let news = scene.keyboard.then(|| news(&mut reading, scene)).flatten();
             let words: Vec<String> = [news, lines].into_iter().flatten().collect();
             if !words.is_empty() {
@@ -470,30 +450,35 @@ fn deliver(
 }
 
 /// Reads again the text of each pane in view where it may have changed, forgetting panes
-/// gone from view. The pane whose new lines are said keeps its screen as text too.
-/// Returns whether the focused pane's screen changed.
+/// gone from view. Only a pane typed at, or whose command ended, has its caret follow its
+/// cursor, so nothing in another pane moves a screen reader along. The pane whose new
+/// lines are said keeps its screen as text too. Returns the panes whose screen changed.
 fn refresh_texts(
     app: &App,
     texts: &mut HashMap<PaneId, PaneText>,
     scene: &Scene,
-    follow: bool,
+    now: Instant,
     said: Option<PaneId>,
-) -> bool {
+) -> Vec<PaneId> {
     texts.retain(|pane, _| scene.shows(*pane));
-    let mut focused_changed = false;
+    let mut changed = Vec::new();
     for placed in scene.panes() {
         let Some(pane) = app.panes.get(&placed.pane) else {
             continue;
         };
-        let lines = said == Some(placed.pane);
-        let changed =
-            texts
-                .entry(placed.pane)
-                .or_default()
-                .refresh(pane, placed.grid, follow, lines);
-        if scene.focused == Some(placed.pane) {
-            focused_changed = changed;
+        let look = pane::Look {
+            follow: app.a11y.carets.follows(placed.pane, now),
+            lines: said == Some(placed.pane),
+            typed: app.a11y.carets.typed_at(placed.pane),
+            now,
+        };
+        if texts
+            .entry(placed.pane)
+            .or_default()
+            .refresh(pane, placed.grid, look)
+        {
+            changed.push(placed.pane);
         }
     }
-    focused_changed
+    changed
 }

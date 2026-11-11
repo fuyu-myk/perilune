@@ -5,28 +5,6 @@ use std::time::{Duration, Instant};
 use crate::lines::Seen;
 use crate::speech::sanitise;
 
-/// Whether something happened lately: within `span` of the last time it was noted.
-#[derive(Debug, Clone, Copy)]
-pub struct Recent {
-    span: Duration,
-    at: Option<Instant>,
-}
-
-impl Recent {
-    pub const fn new(span: Duration) -> Self {
-        Self { span, at: None }
-    }
-
-    pub fn note(&mut self, now: Instant) {
-        self.at = Some(now);
-    }
-
-    pub fn within(&self, now: Instant) -> bool {
-        self.at
-            .is_some_and(|at| now.saturating_duration_since(at) <= self.span)
-    }
-}
-
 /// Most lines said at once.
 const LINES: usize = 3;
 /// Most characters of each line said.
@@ -93,6 +71,10 @@ impl Talk {
         }
         let lines = std::mem::take(&mut self.waiting);
         let more = std::mem::take(&mut self.more);
+        // Output slow enough to say in full again, as `tail -f` gives, is no flood.
+        if self.flooding && more == 0 && seen.unseen == 0 {
+            self.flooding = false;
+        }
         if self.flooding {
             let recently = self
                 .continued_at
@@ -136,18 +118,6 @@ fn compose(lines: &[String], more: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn it_holds_for_its_span_after_each_note() {
-        let start = Instant::now();
-        let mut recent = Recent::new(Duration::from_millis(500));
-        assert!(!recent.within(start), "nothing noted yet");
-        recent.note(start);
-        assert!(recent.within(start + Duration::from_millis(500)));
-        assert!(!recent.within(start + Duration::from_millis(501)));
-        recent.note(start + Duration::from_secs(2));
-        assert!(recent.within(start + Duration::from_secs(2)));
-    }
 
     fn seen(lines: &[&str]) -> Seen {
         Seen {
@@ -209,6 +179,25 @@ mod tests {
             Some("done"),
             "a quiet second ends the flood"
         );
+    }
+
+    #[test]
+    fn steady_output_after_a_burst_is_said_again() {
+        let start = Instant::now();
+        let mut talk = Talk::default();
+        let five = || seen(&["1", "2", "3", "4", "5"]);
+        assert!(talk.hear(start, five()).is_some());
+        // A line every 900 ms, as tail -f gives: never quiet a second, never a flood.
+        let said: Vec<Option<String>> = (1..=3)
+            .map(|line| talk.hear(after(start, 900 * line + 200), seen(&["tick"])))
+            .collect();
+        assert!(
+            said.iter()
+                .flatten()
+                .all(|words| words.lines().all(|line| line == "tick")),
+            "the lines, not that output continues: {said:?}"
+        );
+        assert!(said.iter().flatten().count() >= 2, "{said:?}");
     }
 
     #[test]

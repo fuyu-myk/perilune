@@ -316,7 +316,7 @@ impl App {
             AppEvent::CommandFinished { pane, record } => {
                 // Also covers a panel that ended without saying so, as when killed.
                 self.panel_closed(pane);
-                crate::a11y::finished(self, pane, &record);
+                crate::a11y::finished(self, pane);
                 self.maybe_notify(pane, &record);
             }
             AppEvent::LastOutput { pane, text } => return self.remote_last_output(pane, text),

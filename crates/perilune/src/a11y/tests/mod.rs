@@ -115,13 +115,23 @@ fn split_window() -> WindowState {
     state
 }
 
+/// A read of a pane, following its cursor or not, keeping its screen as text or not.
+fn look(follow: bool, lines: bool) -> super::pane::Look {
+    super::pane::Look {
+        follow,
+        lines,
+        typed: None,
+        now: std::time::Instant::now(),
+    }
+}
+
 /// Each pane in view's text, read from `panes`.
 fn texts(scene: &Scene, panes: &[&Pane], follow: bool) -> HashMap<PaneId, PaneText> {
     let mut texts = HashMap::new();
     for pane in panes {
         if let Some(placed) = scene.panes().find(|placed| placed.pane == pane.id) {
             let mut text = PaneText::default();
-            text.refresh(pane, placed.grid, follow, false);
+            text.refresh(pane, placed.grid, look(follow, false));
             texts.insert(pane.id, text);
         }
     }
@@ -417,16 +427,22 @@ fn the_caret_stays_put_while_output_streams_and_follows_after_a_key() {
         .grid;
     let mut text = PaneText::default();
     assert!(
-        text.refresh(&pane, grid, false, false),
+        text.refresh(&pane, grid, look(false, false)),
         "a first read is a change"
     );
     let first = text.runs.caret;
     assert!(first.is_some(), "the first read finds the cursor");
-    assert!(!text.refresh(&pane, grid, false, false), "nothing changed");
+    assert!(
+        !text.refresh(&pane, grid, look(false, false)),
+        "nothing changed"
+    );
     write(&pane, "\r\nline\r\nmore");
-    assert!(text.refresh(&pane, grid, false, false), "output changed it");
+    assert!(
+        text.refresh(&pane, grid, look(false, false)),
+        "output changed it"
+    );
     assert_eq!(text.runs.caret, first, "output alone leaves the caret");
-    text.refresh(&pane, grid, true, false);
+    text.refresh(&pane, grid, look(true, false));
     assert_ne!(
         text.runs.caret, first,
         "after a key it finds the cursor again"
@@ -447,7 +463,7 @@ fn only_the_rows_that_changed_are_sent_again() {
     let mut texts = HashMap::from([(2, PaneText::default())]);
     let refresh = |texts: &mut HashMap<PaneId, PaneText>| {
         if let Some(text) = texts.get_mut(&2) {
-            text.refresh(&pane, grid, false, false);
+            text.refresh(&pane, grid, look(false, false));
         }
     };
     let mut cache = TreeCache::default();

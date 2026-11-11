@@ -40,9 +40,16 @@ pub fn decide(state: &WindowState, request: &ActionRequest) -> Option<Act> {
             .find(|group| group.get() == id)
     };
     match (ids::target(request.target_node)?, request.action) {
-        (Target::Terminal(pane), Action::Focus) => state
+        // A pane hidden by a zoomed one, or under a floating one, cannot be focused.
+        (Target::Terminal(pane), Action::Focus) if state.floating.is_none() => state
             .active_tab()
-            .and_then(|tab| tab.handle_of(pane))
+            .and_then(|tab| {
+                let handle = tab.handle_of(pane)?;
+                tab.grid
+                    .maximized()
+                    .is_none_or(|zoomed| zoomed == handle)
+                    .then_some(handle)
+            })
             .map(Act::FocusPane),
         (Target::Tab(id), Action::Click) => tab(id).map(Act::SelectTab),
         (Target::Tab(id), Action::ShowContextMenu) => tab(id).map(Act::TabMenu),
