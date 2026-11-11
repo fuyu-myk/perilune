@@ -112,13 +112,14 @@ mod platform {
         fn drop(&mut self) {
             for key in keys() {
                 // SAFETY: `watch` added this observer for each of these key paths, once.
-                // A change being told on another thread as this runs could still reach the
-                // observer as it goes; the app keeps its watch for as long as it runs.
                 unsafe {
                     self.workspace
                         .removeObserver_forKeyPath(&self.observer, key)
                 };
             }
+            // A change told on another thread as this runs may still reach the observer,
+            // which observing does not retain, so it is never released.
+            std::mem::forget(self.observer.clone());
         }
     }
 }
