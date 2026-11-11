@@ -322,6 +322,7 @@ impl App {
                 reason,
             } => self.remote_reconnecting(pane, attempt, next, reason),
             AppEvent::Info { pane, info } => self.remote_info(pane, &info),
+            AppEvent::Taken { pane } => self.remote_taken(pane),
             AppEvent::Disconnected { pane, reason } => {
                 self.remote.forget(pane);
                 self.abandoned.remove(&pane);

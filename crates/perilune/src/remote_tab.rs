@@ -134,6 +134,20 @@ impl App {
         }
     }
 
+    /// A remote pane came back to find another window or terminal took up its session
+    /// since, so it waits for Reattach, and what was typed meanwhile goes nowhere.
+    pub fn remote_taken(&mut self, pane: PaneId) {
+        self.remote.forget(pane);
+        let Some(pane) = self.panes.get_mut(&pane) else {
+            return;
+        };
+        pane.sender = None;
+        pane.state = PaneState::Elsewhere;
+        if let Err(why) = pane.take_held(Some(Dropped::Taken)) {
+            self.notice = Some(not_sent(why).into());
+        }
+    }
+
     /// Sends what was typed while a pane reconnected, if it came back to `asked`, the
     /// session it had, still running `running`, what it ran when last heard from; typing
     /// meant for one program never goes to another. Says why when it is not sent.
@@ -157,13 +171,7 @@ impl App {
         match state.take_held(mismatch) {
             Ok(held) if held.is_empty() => {}
             Ok(held) => state.send(&held),
-            Err(why) => {
-                let notice = format!(
-                    "What was typed while reconnecting was not sent: {}.",
-                    why.why()
-                );
-                self.notice = Some(notice.into());
-            }
+            Err(why) => self.notice = Some(not_sent(why).into()),
         }
     }
 
@@ -398,6 +406,13 @@ impl App {
             None => Task::none(),
         }
     }
+}
+
+fn not_sent(why: Dropped) -> String {
+    format!(
+        "What was typed while reconnecting was not sent: {}.",
+        why.why()
+    )
 }
 
 fn linger_notice(host: &HostAlias) -> String {

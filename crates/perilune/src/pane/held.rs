@@ -23,6 +23,8 @@ pub enum Dropped {
     NewSession,
     /// The session runs something other than it did when the link went.
     Changed,
+    /// Another window or terminal took up the session meanwhile.
+    Taken,
 }
 
 impl Dropped {
@@ -36,6 +38,7 @@ impl Dropped {
             Self::Stale => "it was typed over a minute ago".to_owned(),
             Self::NewSession => "the pane came back to a new session".to_owned(),
             Self::Changed => "the session runs something else now".to_owned(),
+            Self::Taken => "another window or terminal took up the session".to_owned(),
         }
     }
 }

@@ -8,8 +8,10 @@ use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use perilune_client::wake::Wakes;
-use perilune_client::{ClientError, RemoteError, SshSettings};
-use perilune_proto::{HostAlias, ProxyRequest, SessionId};
+use perilune_client::{
+    ClientError, Connection, RemoteError, SessionReceiver, SessionSender, SshSettings,
+};
+use perilune_proto::{AttachRequest, HostAlias, OwnerToken, ProxyHello, ProxyRequest, SessionId};
 
 use super::Origin;
 use super::reader::{Attached, Reader};
@@ -51,6 +53,8 @@ pub enum Next {
     Retry,
     /// Retrying stops, saying why.
     Stop(String),
+    /// Another client took up the session since, so only Reattach takes it back.
+    Elsewhere,
 }
 
 /// What follows a failed try at reaching `host` again. `unresolved_since` is when its name
@@ -62,6 +66,7 @@ pub fn after_failure(
     now: Instant,
 ) -> Next {
     match err {
+        ClientError::Taken => Next::Elsewhere,
         ClientError::Remote(RemoteError::NoSession { .. }) => {
             Next::Stop(format!("the session ended on {host} while disconnected"))
         }
@@ -126,6 +131,12 @@ pub(super) struct Way {
     ssh: SshSettings,
     request: ProxyRequest,
     timeouts: u32,
+    /// The pane's mark as its session's owner, so coming back takes the session over only
+    /// from the pane's own lost link. None once its host proves older than owners.
+    owner: Option<OwnerToken>,
+    /// Whether the next attach takes the session from whoever has it, as the first one
+    /// and Reattach do.
+    take: bool,
 }
 
 impl Way {
@@ -133,13 +144,20 @@ impl Way {
         let Origin::Remote(remote) = origin else {
             return None;
         };
-        Some(Self {
+        Some(Self::new(remote))
+    }
+
+    pub(super) fn new(remote: &RemoteOrigin) -> Self {
+        Self {
             host: remote.host.clone(),
             shared: remote.ssh.clone(),
             ssh: remote.ssh.clone(),
             request: remote.request.clone(),
             timeouts: 0,
-        })
+            // Without a mark the pane attaches as panes did before marks.
+            owner: OwnerToken::random().ok(),
+            take: true,
+        }
     }
 
     /// Once a session shows, coming back means attaching it, or learning it has ended.
@@ -147,12 +165,31 @@ impl Way {
         self.request = ProxyRequest::Attach { id, or_spawn: None };
     }
 
-    fn origin(&self) -> RemoteOrigin {
-        RemoteOrigin {
-            host: self.host.clone(),
-            ssh: self.ssh.clone(),
-            request: self.request.clone(),
+    /// Starts ssh and the proxy at the far end, asking it for the pane's session.
+    pub(super) fn reach(&self) -> Result<(Connection, ProxyHello), ClientError> {
+        Connection::remote(&self.ssh, &self.host, self.request.clone())
+    }
+
+    /// Attaches the session as the pane's owner, if its host knows owners.
+    pub(super) fn attach(
+        &self,
+        connection: Connection,
+        request: AttachRequest,
+    ) -> Result<(SessionSender, SessionReceiver), ClientError> {
+        match self.owner {
+            Some(owner) => connection.attach_as(request, owner, self.take),
+            None => connection.attach(request),
         }
+    }
+
+    /// The session's host ended the connection rather than answer an owner, as hosts from
+    /// before owners do. A session keeps its host, so from now on it is attached plainly.
+    pub(super) fn without_owners(&mut self) {
+        self.owner = None;
+    }
+
+    pub(super) fn attached(&mut self) {
+        self.take = false;
     }
 
     /// After a full master connection or handshakes that keep timing out, this pane goes
@@ -186,6 +223,46 @@ impl Way {
     }
 }
 
+/// How a remote pane lost its session.
+pub(super) enum Lost {
+    /// Its link dropped, saying why.
+    Link(String),
+    /// Another client attached the session, so only Reattach takes it back.
+    Elsewhere,
+}
+
+/// The tries since the pane last had its session, or since Reconnect or Reattach.
+#[derive(Default)]
+struct Tries {
+    failed: u32,
+    /// When the host's name began failing to resolve, in this unbroken run of such tries.
+    unresolved: Option<Instant>,
+    /// Why the last one failed.
+    reason: String,
+}
+
+impl Tries {
+    /// What follows `err`, a failed try along `way`, counting it if it is retried.
+    fn judge(&mut self, way: &mut Way, err: &ClientError, now: Instant) -> Next {
+        self.unresolved = match err {
+            ClientError::Remote(remote) if remote.name_unresolved() => {
+                self.unresolved.or(Some(now))
+            }
+            _ => None,
+        };
+        let next = if way.learn(err) {
+            Next::Retry
+        } else {
+            after_failure(err, &way.host, self.unresolved, now)
+        };
+        if next == Next::Retry {
+            self.failed += 1;
+            self.reason = err.to_string();
+        }
+        next
+    }
+}
+
 impl Reader {
     /// The first try at a remote pane failed. A master connection that refused it is
     /// passed over once at once; then a pane coming back to a session it had keeps trying,
@@ -194,7 +271,7 @@ impl Reader {
         let mut err = err;
         if matches!(&err, ClientError::Remote(remote) if remote.shared_connection_refused()) {
             way.learn(&err);
-            match self.connect_remote(way.origin(), false) {
+            match self.connect_remote(way, false) {
                 Ok(attached) => return Some(attached),
                 // Without the master the host wanted what only the master had, so what the
                 // master said is the news.
@@ -217,7 +294,7 @@ impl Reader {
         );
         let now = Instant::now();
         if comes_back && after_failure(&err, &way.host, None, now) == Next::Retry {
-            return self.reconnect(way, err.to_string());
+            return self.reconnect(way, Lost::Link(err.to_string()));
         }
         events::send(AppEvent::Failed {
             pane: self.id,
@@ -226,36 +303,47 @@ impl Reader {
         None
     }
 
-    /// Tries `way` again and again, waiting longer each time, until the session is back,
-    /// retrying stops, which the pane is told, or the pane goes.
-    pub(super) fn reconnect(&self, way: &mut Way, reason: String) -> Option<Attached> {
+    /// Tries `way` again and again, waiting longer each time, until the session is back
+    /// or the pane goes. When retrying stops, or another client has the session, the
+    /// pane is told and waits for Reconnect or Reattach.
+    pub(super) fn reconnect(&self, way: &mut Way, lost: Lost) -> Option<Attached> {
         let wakes = perilune_client::wake::global();
         // Counted from here, so a wake or Retry Now during a try counts after it.
         let mut seen = Seen {
             wakes: wakes.count(),
             nudges: self.nudge.count(),
         };
-        let mut reason = reason;
-        let mut failed = 0;
-        let mut unresolved = None;
-        loop {
-            let next = Instant::now() + delay(failed, jitter());
-            self.say_reconnecting(failed, next, &reason);
-            match self.wait_to_retry(next, &wakes, &mut seen) {
-                Waited::Released => {
-                    self.went();
-                    return None;
-                }
-                // Every pane on a host wakes at once, so each waits its own short while,
-                // and sshd's limit on new connections turns none away.
-                Waited::Woke => {
-                    failed = 0;
-                    continue;
-                }
-                Waited::Due => {}
+        let mut tries = Tries::default();
+        let mut wait = match lost {
+            Lost::Link(reason) => {
+                tries.reason = reason;
+                true
             }
-            self.say_reconnecting(failed, Instant::now(), &reason);
-            let err = match self.connect_remote(way.origin(), false) {
+            Lost::Elsewhere => {
+                self.until_asked(way, Next::Elsewhere, &mut tries, &mut seen)?;
+                false
+            }
+        };
+        loop {
+            if wait {
+                let next = Instant::now() + delay(tries.failed, jitter());
+                self.say_reconnecting(&tries, next);
+                match self.wait_to_retry(next, &wakes, &mut seen) {
+                    Waited::Released => {
+                        self.went();
+                        return None;
+                    }
+                    // Every pane on a host wakes at once, so each waits its own short
+                    // while, and sshd's limit on new connections turns none away.
+                    Waited::Woke => {
+                        tries.failed = 0;
+                        continue;
+                    }
+                    Waited::Due => {}
+                }
+            }
+            self.say_reconnecting(&tries, Instant::now());
+            let err = match self.connect_remote(way, false) {
                 Ok(attached) => return Some(attached),
                 Err(err) => err,
             };
@@ -263,44 +351,51 @@ impl Reader {
                 self.went();
                 return None;
             }
-            let now = Instant::now();
-            unresolved = match &err {
-                ClientError::Remote(remote) if remote.name_unresolved() => unresolved.or(Some(now)),
-                _ => None,
-            };
-            let decision = if way.learn(&err) {
-                Next::Retry
-            } else {
-                after_failure(&err, &way.host, unresolved, now)
-            };
-            match decision {
-                Next::Retry => {
-                    failed += 1;
-                    reason = err.to_string();
+            wait = match tries.judge(way, &err, Instant::now()) {
+                Next::Retry => true,
+                stopped => {
+                    self.until_asked(way, stopped, &mut tries, &mut seen)?;
+                    false
                 }
-                Next::Stop(why) => {
-                    events::send(AppEvent::Disconnected {
-                        pane: self.id,
-                        reason: Some(why),
-                    });
-                    // Reconnect on the pane starts again, as when its host is back.
-                    if !self.wait_to_reconnect(&mut seen) {
-                        self.went();
-                        return None;
-                    }
-                    failed = 0;
-                    unresolved = None;
-                }
-            }
+            };
         }
     }
 
-    fn say_reconnecting(&self, failed: u32, next: Instant, reason: &str) {
+    /// Tells the pane retrying stopped, or that another client has its session, and waits
+    /// for Reconnect or Reattach; None when the pane goes first.
+    fn until_asked(
+        &self,
+        way: &mut Way,
+        stopped: Next,
+        tries: &mut Tries,
+        seen: &mut Seen,
+    ) -> Option<()> {
+        let event = match stopped {
+            Next::Retry => return Some(()),
+            Next::Stop(why) => AppEvent::Disconnected {
+                pane: self.id,
+                reason: Some(why),
+            },
+            Next::Elsewhere => {
+                way.take = true;
+                AppEvent::Taken { pane: self.id }
+            }
+        };
+        events::send(event);
+        if !self.wait_to_reconnect(seen) {
+            self.went();
+            return None;
+        }
+        *tries = Tries::default();
+        Some(())
+    }
+
+    fn say_reconnecting(&self, tries: &Tries, next: Instant) {
         events::send(AppEvent::Reconnecting {
             pane: self.id,
-            attempt: failed + 1,
+            attempt: tries.failed + 1,
             next,
-            reason: reason.to_owned(),
+            reason: tries.reason.clone(),
         });
     }
 
@@ -451,6 +546,64 @@ mod tests {
         assert_eq!(
             after_failure(&refused, &host, Some(since), later(6000)),
             Next::Retry
+        );
+    }
+
+    fn way() -> Way {
+        let host: HostAlias = "devbox".parse().unwrap();
+        Way::new(&RemoteOrigin {
+            ssh: SshSettings::new(&perilune_config::RemoteConfig::default(), &host),
+            host,
+            request: ProxyRequest::Attach {
+                id: SessionId::random(),
+                or_spawn: None,
+            },
+        })
+    }
+
+    #[test]
+    fn a_session_taken_up_elsewhere_waits_for_reattach() {
+        let host: HostAlias = "devbox".parse().unwrap();
+        let now = Instant::now();
+        assert_eq!(
+            after_failure(&ClientError::Taken, &host, None, now),
+            Next::Elsewhere
+        );
+        let mut tries = Tries::default();
+        assert_eq!(
+            tries.judge(&mut way(), &ClientError::Taken, now),
+            Next::Elsewhere
+        );
+        assert_eq!(tries.failed, 0, "not a failed try");
+    }
+
+    #[test]
+    fn only_the_first_attach_and_reattach_take_the_session_over() {
+        let mut way = way();
+        assert!(way.take && way.owner.is_some());
+        way.attached();
+        assert!(
+            !way.take,
+            "coming back takes over only from its own lost link"
+        );
+        way.without_owners();
+        assert!(
+            way.owner.is_none(),
+            "a host from before owners is attached plainly"
+        );
+    }
+
+    #[test]
+    fn a_silent_link_tries_next_without_the_master_connection() {
+        let mut way = way();
+        let host = way.host.clone();
+        let mut tries = Tries::default();
+        let silent = remote(RemoteError::Silent { host });
+        assert_eq!(tries.judge(&mut way, &silent, Instant::now()), Next::Retry);
+        assert_eq!(way.ssh, way.shared.alone());
+        assert_eq!(
+            (tries.failed, tries.reason.as_str()),
+            (1, silent.to_string().as_str())
         );
     }
 }

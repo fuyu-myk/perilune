@@ -16,7 +16,7 @@ use perilune_term::alacritty_terminal::term::TermMode;
 use perilune_term::alacritty_terminal::vte::ansi::Rgb;
 use perilune_term::{Marker, sanitize_title};
 
-use super::reconnect::{Nudge, Way};
+use super::reconnect::{Lost, Nudge, Way};
 use super::{Arrival, Origin, PaneId, PaneListener, PaneScreen};
 use crate::colors::RenderPalette;
 use crate::events::{self, AppEvent};
@@ -71,6 +71,8 @@ pub(super) struct Attached {
 
 enum Ending {
     Closed,
+    /// Another client attached the session.
+    Elsewhere,
     /// The connection dropped, with why, when that is known.
     Dropped(Option<ClientError>),
 }
@@ -79,7 +81,11 @@ impl Reader {
     pub(super) fn run(self, paths: &Paths, origin: Origin, replay_scrollback: bool) {
         let mut watched = WatchState::default();
         let mut way = Way::of(&origin);
-        let mut attached = match (self.connect(paths, origin, replay_scrollback), &mut way) {
+        let first = match &mut way {
+            Some(way) => self.connect_remote(way, replay_scrollback),
+            None => self.connect(paths, origin, replay_scrollback),
+        };
+        let mut attached = match (first, &mut way) {
             (Ok(attached), _) => attached,
             (Err(err), Some(way)) => match self.first_failure(way, err) {
                 Some(attached) => attached,
@@ -117,46 +123,51 @@ impl Reader {
                 arrival: attached.arrival,
                 link,
             });
-            let Ending::Dropped(cause) =
-                self.pump(&attached.sender, attached.receiver, &mut watched, link)
-            else {
-                return;
-            };
+            let ending = self.pump(&attached.sender, attached.receiver, &mut watched, link);
             // The dead link holds nothing the next one needs.
             drop(attached.sender);
             if self.released.load(Ordering::Acquire) {
                 return;
             }
-            let reason = cause.as_ref().map(ToString::to_string);
-            if let Some(way) = &mut way {
-                if let Some(cause) = &cause {
-                    way.learn(cause);
-                }
-                let reason = reason.unwrap_or_else(|| "the link dropped".to_owned());
-                match self.reconnect(way, reason) {
-                    Some(next) => {
-                        attached = next;
-                        continue;
+            let next = match (&mut way, ending) {
+                (_, Ending::Closed) | (None, Ending::Elsewhere) => return,
+                (Some(way), Ending::Elsewhere) => self.reconnect(way, Lost::Elsewhere),
+                (Some(way), Ending::Dropped(cause)) => {
+                    if let Some(cause) = &cause {
+                        way.learn(cause);
                     }
-                    None => return,
+                    let reason = cause
+                        .map_or_else(|| "the link dropped".to_owned(), |cause| cause.to_string());
+                    self.reconnect(way, Lost::Link(reason))
                 }
-            }
-            let worth_retrying =
-                !self.released.load(Ordering::Acquire) && since.elapsed() >= STABLE_CONNECTION;
-            match reattach
-                .filter(|_| worth_retrying)
-                .and_then(|id| self.connect(paths, Origin::Attach(id), false).ok())
-            {
+                (None, Ending::Dropped(cause)) => self.reattach(paths, reattach, since, cause),
+            };
+            match next {
                 Some(next) => attached = next,
-                None => {
-                    events::send(AppEvent::Disconnected {
-                        pane: self.id,
-                        reason,
-                    });
-                    return;
-                }
+                None => return,
             }
         }
+    }
+
+    /// A session on this machine whose connection dropped after lasting a while is
+    /// attached once more; otherwise the pane is told it was lost.
+    fn reattach(
+        &self,
+        paths: &Paths,
+        id: Option<SessionId>,
+        since: Instant,
+        cause: Option<ClientError>,
+    ) -> Option<Attached> {
+        let next = id
+            .filter(|_| since.elapsed() >= STABLE_CONNECTION)
+            .and_then(|id| self.connect(paths, Origin::Attach(id), false).ok());
+        if next.is_none() {
+            events::send(AppEvent::Disconnected {
+                pane: self.id,
+                reason: cause.map(|cause| cause.to_string()),
+            });
+        }
+        next
     }
 
     fn connect(
@@ -168,7 +179,9 @@ impl Reader {
         let connection = match origin {
             Origin::New(spawn) => Connection::open(paths, spawn_host(paths, &spawn)?)?,
             Origin::Attach(id) => Connection::open(paths, id)?,
-            Origin::Remote(remote) => return self.connect_remote(*remote, replay_scrollback),
+            Origin::Remote(remote) => {
+                return self.connect_remote(&mut Way::new(&remote), replay_scrollback);
+            }
         };
         let info = connection.info().clone();
         // Asked before attaching, so every command the output reports meets the key.
@@ -238,7 +251,7 @@ impl Reader {
                         pane: self.id,
                         link,
                     });
-                    return Ending::Closed;
+                    return Ending::Elsewhere;
                 }
                 Ok(Some(_)) => {}
                 Ok(None) => return Ending::Dropped(None),

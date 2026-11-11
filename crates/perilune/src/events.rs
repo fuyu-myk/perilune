@@ -73,6 +73,10 @@ pub enum AppEvent {
         pane: PaneId,
         link: u64,
     },
+    /// A remote pane came back to find its session taken up elsewhere since.
+    Taken {
+        pane: PaneId,
+    },
     Disconnected {
         pane: PaneId,
         /// Why the connection dropped, when that is known.
@@ -129,6 +133,7 @@ impl fmt::Debug for AppEvent {
             Self::LastOutput { pane, .. } => write!(f, "LastOutput({pane})"),
             Self::Exited { pane, status, .. } => write!(f, "Exited({pane}, {status:?})"),
             Self::AttachedElsewhere { pane, .. } => write!(f, "AttachedElsewhere({pane})"),
+            Self::Taken { pane } => write!(f, "Taken({pane})"),
             Self::Reconnecting { pane, attempt, .. } => {
                 write!(f, "Reconnecting({pane}, {attempt})")
             }

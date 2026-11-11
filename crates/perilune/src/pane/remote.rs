@@ -2,11 +2,12 @@
 
 use std::sync::atomic::Ordering;
 
-use perilune_client::{ClientError, Connection, SshSettings};
+use perilune_client::{ClientError, SshSettings};
 use perilune_proto::{AttachRequest, ClientMessage, HostAlias, ProxyRequest};
 
 use super::Pane;
 use super::reader::{Attached, Reader};
+use super::reconnect::Way;
 
 /// What a remote's proxy said about its machine when a pane connected.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,14 +33,26 @@ pub struct RemoteOrigin {
 }
 
 impl Reader {
-    /// Everything after the proxy's answer, the mark key included, goes over the one link.
+    /// Attaches the pane's session along `way`, as its owner when its host knows owners.
     pub(super) fn connect_remote(
         &self,
-        origin: RemoteOrigin,
+        way: &mut Way,
         replay_scrollback: bool,
     ) -> Result<Attached, ClientError> {
-        let (mut connection, hello) =
-            Connection::remote(&origin.ssh, &origin.host, origin.request)?;
+        let attached = match self.try_remote(way, replay_scrollback) {
+            Err(ClientError::PredatesOwners) => {
+                way.without_owners();
+                self.try_remote(way, replay_scrollback)
+            }
+            tried => tried,
+        }?;
+        way.attached();
+        Ok(attached)
+    }
+
+    /// Everything after the proxy's answer, the mark key included, goes over the one link.
+    fn try_remote(&self, way: &Way, replay_scrollback: bool) -> Result<Attached, ClientError> {
+        let (mut connection, hello) = way.reach()?;
         let info = connection.info().clone();
         // The remote session's own key, which its proxy asked for apart from the link, and
         // trusted for this pane alone: its commands can be copied, though Run Again stays
@@ -55,11 +68,12 @@ impl Reader {
             return Err(ClientError::Closed);
         }
         // The remote's variables stand in for this machine's, which stay here.
-        let (sender, receiver) = connection.attach(AttachRequest {
+        let request = AttachRequest {
             size: self.current_size(),
             env: hello.env,
             replay_scrollback,
-        })?;
+        };
+        let (sender, receiver) = way.attach(connection, request)?;
         Ok(Attached {
             info,
             sender,
