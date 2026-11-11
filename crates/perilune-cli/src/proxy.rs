@@ -20,7 +20,7 @@ use perilune_config::Paths;
 use perilune_proto::{
     ClientMessage, FrameError, MarkKey, PROTOCOL_VERSION, PROXY_EXIT_NO_OWNERS, PROXY_MAGIC,
     PROXY_VERSION, ProxyHello, ProxyReply, ProxyRequest, RemoteSpawn, SessionId, SessionName,
-    decode_client, read_frame, read_payload, write_frame,
+    Viewers, decode_client, read_frame, read_payload, write_frame,
 };
 
 /// Longest directory or command the app may ask a new session for.
@@ -115,6 +115,17 @@ fn end_unless(
     }
 }
 
+/// Whether a session is watched, as its host answered who watches: `None` from a host
+/// older than viewers, which has none. Any other failure leaves it unknown, so the
+/// session is left running.
+fn watched(answer: perilune_client::Result<Viewers>) -> perilune_client::Result<Option<bool>> {
+    match answer {
+        Ok(viewers) => Ok(Some(viewers.count() > 0)),
+        Err(ClientError::CannotWatch) => Ok(None),
+        Err(err) => Err(err),
+    }
+}
+
 /// The host did not answer within the time a query waits.
 fn timed_out(err: &ClientError) -> bool {
     let (ClientError::Io(err) | ClientError::Frame(FrameError::Io(err))) = err else {
@@ -146,13 +157,12 @@ impl Unseen {
             if self.attached.load(Ordering::Acquire) || connection.info().attached {
                 return Ok(None);
             }
-            match connection.viewers() {
-                Ok(viewers) if viewers.count() > 0 => Ok(None),
-                Ok(_) => Ok(Some(connection)),
-                Err(err) if timed_out(&err) => Err(err),
-                // A host older than viewers has none, and ends the connection on the
-                // question, so the session is ended through another.
-                Err(_) => Connection::open(&self.paths, self.id).map(Some),
+            match watched(connection.viewers())? {
+                Some(true) => Ok(None),
+                Some(false) => Ok(Some(connection)),
+                // A host older than viewers ends the connection on the question, so the
+                // session is ended through another.
+                None => Connection::open(&self.paths, self.id).map(Some),
             }
         });
     }
@@ -427,6 +437,21 @@ fn is_gone(err: &io::Error) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_a_host_older_than_viewers_is_taken_as_unwatched() {
+        let none = perilune_proto::Viewers {
+            list: Vec::new(),
+            control: None,
+        };
+        assert!(matches!(super::watched(Ok(none)), Ok(Some(false))));
+        assert!(matches!(
+            super::watched(Err(ClientError::CannotWatch)),
+            Ok(None)
+        ));
+        assert!(super::watched(Err(ClientError::Closed)).is_err());
+        assert!(super::watched(Err(ClientError::UnexpectedReply)).is_err());
+    }
+
     #[test]
     fn only_a_host_too_busy_to_answer_is_tried_again() {
         let io = |kind| io::Error::from(kind);
