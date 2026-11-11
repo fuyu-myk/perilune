@@ -1,7 +1,7 @@
 //! What shows over a window and beside its panes, built from fixtures and read back
 //! through AccessKit's consumer.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use iced::{Point, Rectangle, Size};
 use perilune_a11y::accesskit::{Action, NodeId, Role};
@@ -254,16 +254,39 @@ fn every_node_added_hangs_from_the_window() {
     }
 }
 
+/// A live session's card and a finished run of the same session, or two runs alike, are
+/// rows of their own, which a screen reader's tree insists on; each row keeps its id as
+/// rows after it come and go.
 #[test]
-fn an_agent_card_keeps_its_id_as_it_moves_between_sections() {
-    use super::super::extras::agent_key;
-    let session: perilune_proto::SessionId = "abcdefgh".parse().expect("a session id");
-    assert_eq!(
-        agent_key("working: claude · build, active", Some(session)),
-        agent_key("needs you: claude · build, idle 2m", Some(session))
-    );
-    assert_ne!(
-        agent_key("elsewhere: codex · in Zed", None),
-        agent_key("elsewhere: codex · in Cursor", None)
-    );
+fn agent_cards_alike_are_rows_of_their_own_and_keep_their_ids() {
+    use super::super::extras::agent_rows;
+    let entries = |words: &[(&str, u64)]| {
+        words
+            .iter()
+            .map(|(words, identity)| ((*words).to_owned(), (), *identity))
+            .collect::<Vec<_>>()
+    };
+    let keys = |rows: Vec<(String, (), u64)>| rows.into_iter().map(|row| row.2).collect::<Vec<_>>();
+    let three = keys(agent_rows(entries(&[
+        ("working: claude · build, active", 7),
+        ("finished: claude · build, 1m ago", 8),
+        ("finished: claude · build, 1m ago", 8),
+    ])));
+    let distinct: HashSet<u64> = three.iter().copied().collect();
+    assert_eq!(distinct.len(), 3, "{three:?}");
+    let two = keys(agent_rows(entries(&[
+        ("working: claude · build, active", 7),
+        ("finished: claude · build, 2m ago", 8),
+    ])));
+    assert_eq!(two, three[..2], "ids hold however the words change");
+    let mut scene = gather(&split_window());
+    scene.extras.agents = Some(Agents {
+        rows: three
+            .iter()
+            .map(|key| ("finished: claude · build".to_owned(), false, *key))
+            .collect(),
+        bounds: spot(),
+    });
+    let tree = consumer(&scene, &HashMap::new());
+    assert_eq!(child_ids(&node(&tree, ids::AGENTS)).len(), 3);
 }

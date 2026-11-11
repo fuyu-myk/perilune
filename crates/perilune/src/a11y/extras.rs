@@ -98,8 +98,8 @@ pub struct FileRow {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Agents {
-    /// What each card says, whether a click shows its session, and an id from its session
-    /// or else its words, so a request finds it after cards move between sections.
+    /// What each card says, whether a click shows its session, and an id from what it
+    /// stands for, so a request finds it after cards move between sections.
     pub rows: Vec<(String, bool, u64)>,
     pub bounds: Rectangle,
 }
@@ -202,12 +202,9 @@ pub fn gather(app: &App, window: window::Id, scene: &Scene) -> Extras {
     let body = scene.panel.bounds;
     let files = state.files.as_ref().map(|panel| files(panel, body));
     let agents = state.agents_sidebar.then(|| Agents {
-        rows: crate::agents_sidebar::entries(app, window)
+        rows: agent_rows(crate::agents_sidebar::entries(app, window))
             .into_iter()
-            .map(|(words, session)| {
-                let key = agent_key(&words, session);
-                (words, session.is_some(), key)
-            })
+            .map(|(words, session, key)| (words, session.is_some(), key))
             .collect(),
         bounds: Rectangle::new(
             Point::new(size.width - crate::agents_sidebar::WIDTH, body.y),
@@ -374,27 +371,37 @@ pub fn card_action(app: &App, pane: PaneId) -> Option<ReconnectAction> {
     crate::remote_view::says(shown, host.as_str()).map(|(_, _, action)| action)
 }
 
-/// Each palette option's id, from its name and what it says besides; options alike are
-/// told apart by how many came before them.
+/// Each palette option's id, from its name and what it says besides.
 pub fn option_keys(palette: &crate::palette::PaletteState) -> Vec<u64> {
-    let mut seen: Vec<(&str, &str)> = Vec::new();
-    palette
-        .options()
-        .map(|item| {
-            let alike = seen
-                .iter()
-                .filter(|(label, detail)| *label == item.label && *detail == item.detail)
-                .count();
-            seen.push((&item.label, &item.detail));
-            ids::hash_of(&(&item.label, &item.detail, alike))
-        })
+    numbered(
+        palette
+            .options()
+            .map(|item| (item.label.as_str(), item.detail.as_str())),
+    )
+}
+
+/// Agent cards as `entries` gives them, each with its id in place of what it stands for.
+pub fn agent_rows<S>(entries: Vec<(String, S, u64)>) -> Vec<(String, S, u64)> {
+    let keys = numbered(entries.iter().map(|(_, _, identity)| *identity));
+    entries
+        .into_iter()
+        .zip(keys)
+        .map(|((words, session, _), key)| (words, session, key))
         .collect()
 }
 
-/// An agent card's id: its session, or else what it says.
-pub fn agent_key(words: &str, session: Option<perilune_proto::SessionId>) -> u64 {
-    match session {
-        Some(session) => ids::hash_of(&session.to_string()),
-        None => ids::hash_of(words),
-    }
+/// An id for each of `items` from the item and how many alike came before it, so items
+/// alike are told apart and no two siblings share an id, which a screen reader's tree
+/// would refuse.
+fn numbered<T: std::hash::Hash + PartialEq>(items: impl IntoIterator<Item = T>) -> Vec<u64> {
+    let mut seen: Vec<T> = Vec::new();
+    items
+        .into_iter()
+        .map(|item| {
+            let alike = seen.iter().filter(|before| **before == item).count();
+            let key = ids::hash_of(&(&item, alike));
+            seen.push(item);
+            key
+        })
+        .collect()
 }

@@ -150,11 +150,11 @@ fn perform_over(
             let path = files_path(app, window, hash)?;
             app.on_files(window, FilesMessage::Context(path))
         }
-        // Cards are found by their session, as they move between sections.
+        // Cards are found by what they stand for, as they move between sections.
         (Target::AgentRow(key), Action::Click) => {
-            let session = crate::agents_sidebar::entries(app, window)
+            let session = super::extras::agent_rows(crate::agents_sidebar::entries(app, window))
                 .into_iter()
-                .find(|(words, session)| super::extras::agent_key(words, *session) == key)?
+                .find(|(_, _, row)| *row == key)?
                 .1?;
             app.open_session_in(window, session)
         }

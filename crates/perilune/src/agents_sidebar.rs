@@ -3,6 +3,7 @@
 
 use iced::widget::{Column, Space, button, column, container, row, text};
 use iced::{Background, Border, Color, Element, Fill, Font, Length, window};
+use perilune_a11y::ids::hash_of;
 use perilune_proto::{AgentRun, AgentState};
 use perilune_safety::text::strip;
 
@@ -64,11 +65,17 @@ struct Card {
     detail: Option<String>,
     place: String,
     open: Option<Message>,
+    /// What the card stands for, the same as it moves between sections and its words
+    /// change: a live session, one finished run, or an agent in another app.
+    identity: u64,
 }
 
-/// Each agent card as a screen reader reads it: its section and what it says, and the
-/// session a click on it shows, when there is one.
-pub fn entries(app: &App, window: window::Id) -> Vec<(String, Option<perilune_proto::SessionId>)> {
+/// Each agent card as a screen reader reads it: its section and what it says, the
+/// session a click on it shows, when there is one, and what it stands for.
+pub fn entries(
+    app: &App,
+    window: window::Id,
+) -> Vec<(String, Option<perilune_proto::SessionId>, u64)> {
     let Some(shown) = &app.agents.shown else {
         return Vec::new();
     };
@@ -92,7 +99,11 @@ pub fn entries(app: &App, window: window::Id) -> Vec<(String, Option<perilune_pr
                     Some(Message::OpenAgent(_, session)) => Some(session),
                     _ => None,
                 };
-                (format!("{}: {words}", section.to_lowercase()), session)
+                (
+                    format!("{}: {words}", section.to_lowercase()),
+                    session,
+                    card.identity,
+                )
             })
         })
         .collect()
@@ -204,6 +215,7 @@ fn sections(window: window::Id, shown: &Shown, colors: &Colors) -> Vec<(&'static
                 .map(strip),
             place: folder(agent.status.cwd.as_deref()),
             open: Some(Message::OpenAgent(window, agent.session.id)),
+            identity: hash_of(&("session", agent.session.id)),
         }
     };
     let finished = |run: &AgentRun| {
@@ -223,6 +235,13 @@ fn sections(window: window::Id, shown: &Shown, colors: &Colors) -> Vec<(&'static
             detail: run.task.as_deref().map(strip),
             place: folder(run.cwd.as_deref()),
             open: live.map(|id| Message::OpenAgent(window, id)),
+            identity: hash_of(&(
+                "run",
+                &run.session,
+                &run.program,
+                run.started_unix,
+                run.ended_unix,
+            )),
         }
     };
     let elsewhere = |agent: &perilune_client::ExternalAgent| {
@@ -242,6 +261,7 @@ fn sections(window: window::Id, shown: &Shown, colors: &Colors) -> Vec<(&'static
             detail: None,
             place: folder(agent.cwd.as_deref().and_then(|cwd| cwd.to_str())),
             open: None,
+            identity: hash_of(&("elsewhere", agent.pid, agent.started_unix)),
         }
     };
     let board = &shown.board;
@@ -298,10 +318,9 @@ fn card_view<'a>(card: Card, colors: &Colors) -> Element<'a, Message> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_finished_agent_whose_exit_code_never_came_is_neither_good_nor_bad() {
+    fn colors() -> Colors {
         let grey = |level: f32| Color::from_rgb(level, level, level);
-        let colors = Colors {
+        Colors {
             font: Font::DEFAULT,
             text: grey(0.0),
             muted: grey(0.1),
@@ -312,9 +331,83 @@ mod tests {
             waiting: grey(0.6),
             good: grey(0.7),
             bad: grey(0.8),
-        };
+        }
+    }
+
+    #[test]
+    fn a_finished_agent_whose_exit_code_never_came_is_neither_good_nor_bad() {
+        let colors = colors();
         assert_eq!(colors.ended(Some(0)), colors.good);
         assert_eq!(colors.ended(Some(2)), colors.bad);
         assert_eq!(colors.ended(None), colors.muted);
+    }
+
+    /// A session working now, two of its runs that finished, and two agents alike in
+    /// another app: each card stands for something of its own.
+    #[test]
+    fn each_card_stands_for_something_of_its_own() {
+        let id: perilune_proto::SessionId = "abcdefgh".parse().expect("a session id");
+        let working = perilune_client::SessionAgent {
+            session: perilune_proto::SessionInfo {
+                id,
+                name: None,
+                host_pid: 1,
+                shell_pid: 2,
+                cwd: None,
+                title: None,
+                created_unix: 0,
+                attached: true,
+                foreground: None,
+            },
+            status: perilune_proto::AgentStatus {
+                program: "claude".to_owned(),
+                state: AgentState::Working,
+                task: None,
+                message: None,
+                cwd: None,
+                started_unix: 50,
+                since_unix: 50,
+                pid: None,
+            },
+        };
+        let run = |started_unix, ended_unix| AgentRun {
+            program: "claude".to_owned(),
+            session: id.to_string(),
+            session_name: None,
+            task: None,
+            cwd: None,
+            branch: None,
+            started_unix,
+            ended_unix,
+            exit_code: Some(0),
+            last_lines: Vec::new(),
+            conversation: None,
+        };
+        let elsewhere = |pid| perilune_client::ExternalAgent {
+            program: "codex".to_owned(),
+            pid,
+            cwd: None,
+            started_unix: 10,
+            app: Some("Zed".to_owned()),
+            activity: None,
+        };
+        let shown = Shown {
+            board: perilune_client::Board {
+                working: vec![working],
+                finished: vec![run(10, 20), run(30, 40)],
+                elsewhere: vec![elsewhere(7), elsewhere(8)],
+                ..perilune_client::Board::default()
+            },
+            branches: std::collections::HashMap::new(),
+            live: std::collections::HashSet::from([id]),
+            at_unix: 100,
+        };
+        let identities: Vec<u64> = sections(window::Id::unique(), &shown, &colors())
+            .into_iter()
+            .flat_map(|(_, cards)| cards.into_iter().map(|card| card.identity))
+            .collect();
+        let distinct: std::collections::HashSet<u64> = identities.iter().copied().collect();
+        assert_eq!(identities.len(), 5);
+        assert_eq!(distinct.len(), 5, "{identities:?}");
     }
 }
