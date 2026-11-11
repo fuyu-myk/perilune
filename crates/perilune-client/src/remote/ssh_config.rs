@@ -4,8 +4,10 @@
 //! `Host` patterns with `*`, `?` or `!` name no single host, so they are left out, as are
 //! `Match` blocks other than `Match all`, whose conditions only ssh can weigh. `Include` is
 //! followed as ssh does: `~` expands, relative paths are under `~/.ssh`, and only the last
-//! component may hold a glob, to a depth of 16. Each file is read once at most, and only so
-//! many, so no config, however it includes itself, costs more than a moment.
+//! component may hold a glob, to a depth of 16. Each file is read once at most, each
+//! `Include` followed once, and only so many files and folder entries looked at, so no
+//! config, however it includes itself, costs more than a moment. Only ordinary files are
+//! opened, never a device or pipe put in a config's place.
 
 use std::collections::HashSet;
 use std::fs::{File, OpenOptions};
@@ -21,12 +23,16 @@ const MAX_DEPTH: usize = 16;
 const MAX_FILE: u64 = 1024 * 1024;
 const MAX_FILES: usize = 64;
 const MAX_HOSTS: usize = 1000;
+/// Folder entries looked at for every glob together.
+const MAX_SCANNED: usize = 4096;
 
 /// The hosts `~/.ssh/config` names, in the order it names them, each once.
 pub fn ssh_hosts(home: &Path) -> Vec<HostAlias> {
     let mut reader = Reader {
         home,
         read: HashSet::new(),
+        followed: HashSet::new(),
+        scanned: 0,
         known: HashSet::new(),
         hosts: Vec::new(),
     };
@@ -38,13 +44,22 @@ struct Reader<'a> {
     home: &'a Path,
     /// Every file read, each only once, which also ends any cycle.
     read: HashSet<PathBuf>,
+    /// Every `Include` followed, each only once, however often it is written.
+    followed: HashSet<PathBuf>,
+    /// Folder entries looked at for globs so far.
+    scanned: usize,
     known: HashSet<HostAlias>,
     hosts: Vec<HostAlias>,
 }
 
 impl Reader<'_> {
+    /// Whether no more is to be read.
+    fn full(&self) -> bool {
+        self.read.len() >= MAX_FILES || self.hosts.len() >= MAX_HOSTS || self.scanned >= MAX_SCANNED
+    }
+
     fn read(&mut self, path: &Path, depth: usize) {
-        if depth > MAX_DEPTH || self.read.len() >= MAX_FILES || self.hosts.len() >= MAX_HOSTS {
+        if depth > MAX_DEPTH || self.full() {
             return;
         }
         let Ok(real) = path.canonicalize() else {
@@ -78,6 +93,9 @@ impl Reader<'_> {
                 }
                 "include" if !in_match => {
                     for word in words {
+                        if self.full() {
+                            return;
+                        }
                         for file in self.included(&word) {
                             self.read(&file, depth + 1);
                         }
@@ -99,13 +117,17 @@ impl Reader<'_> {
         }
     }
 
-    /// The files an `Include` names, in sorted order as ssh reads them.
-    fn included(&self, word: &str) -> Vec<PathBuf> {
+    /// The files an `Include` names, in sorted order as ssh reads them; none for one
+    /// already followed.
+    fn included(&mut self, word: &str) -> Vec<PathBuf> {
         let path = match word.strip_prefix("~/") {
             Some(rest) => self.home.join(rest),
             None if Path::new(word).is_absolute() => PathBuf::from(word),
             None => self.home.join(".ssh").join(word),
         };
+        if !self.followed.insert(path.clone()) {
+            return Vec::new();
+        }
         let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
             return Vec::new();
         };
@@ -116,25 +138,35 @@ impl Reader<'_> {
         let Ok(entries) = std::fs::read_dir(dir) else {
             return Vec::new();
         };
-        let mut found: Vec<PathBuf> = entries
-            .filter_map(Result::ok)
-            .filter(|entry| glob(&name, &entry.file_name().to_string_lossy()))
-            .map(|entry| entry.path())
-            .take(MAX_FILES)
-            .collect();
+        let mut found = Vec::new();
+        for entry in entries.take(MAX_SCANNED.saturating_sub(self.scanned)) {
+            self.scanned += 1;
+            if let Ok(entry) = entry
+                && glob(&name, &entry.file_name().to_string_lossy())
+            {
+                found.push(entry.path());
+                if found.len() >= MAX_FILES {
+                    break;
+                }
+            }
+        }
         found.sort();
         found
     }
 }
 
-/// A file's text, if it is an ordinary file no larger than any config. It is opened without
-/// waiting, so a pipe put in its place cannot hold the reader, and a byte that is not UTF-8
-/// costs only that byte.
+/// A file's text, if it is an ordinary file no larger than any config. Anything else is
+/// never opened, as opening a device can act on it. It is opened without waiting all the
+/// same, should a pipe take the file's place meanwhile, and a byte that is not UTF-8 costs
+/// only that byte.
 fn contents(path: &Path) -> Option<String> {
-    let nonblocking = i32::try_from(rustix::fs::OFlags::NONBLOCK.bits()).ok()?;
+    if !std::fs::metadata(path).ok()?.is_file() {
+        return None;
+    }
+    let flags = rustix::fs::OFlags::NONBLOCK | rustix::fs::OFlags::NOCTTY;
     let file: File = OpenOptions::new()
         .read(true)
-        .custom_flags(nonblocking)
+        .custom_flags(i32::try_from(flags.bits()).ok()?)
         .open(path)
         .ok()?;
     if !file.metadata().ok()?.is_file() {
@@ -361,6 +393,48 @@ mod tests {
             .unwrap();
         assert!(made.success());
         assert_eq!(home.hosts(), ["before", "after"]);
+    }
+
+    #[test]
+    fn an_include_written_over_and_over_is_followed_once() {
+        let home = Home::new();
+        home.write(".ssh/config", &"Include big/*.conf\n".repeat(5000));
+        for file in 0..50 {
+            home.write(
+                &format!(".ssh/big/{file:02}.conf"),
+                &format!("Host h{file}\n"),
+            );
+        }
+        let started = std::time::Instant::now();
+        assert_eq!(home.hosts().len(), 50);
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+    }
+
+    #[test]
+    fn globs_look_at_only_so_many_folder_entries_in_all() {
+        let home = Home::new();
+        for file in 0..20 {
+            home.write(&format!(".ssh/many/{file:02}"), "Host x\n");
+        }
+        let mut reader = Reader {
+            home: home.path(),
+            read: HashSet::new(),
+            followed: HashSet::new(),
+            scanned: MAX_SCANNED - 5,
+            known: HashSet::new(),
+            hosts: Vec::new(),
+        };
+        assert_eq!(reader.included("many/*").len(), 5);
+        assert!(reader.full());
+        assert!(reader.included("many/*").is_empty(), "followed already");
+    }
+
+    #[test]
+    fn only_ordinary_files_are_opened() {
+        assert_eq!(contents(Path::new("/dev/null")), None);
+        let home = Home::new();
+        home.write(".ssh/config", "Include /dev/*\nHost after\n");
+        assert_eq!(home.hosts(), ["after"]);
     }
 
     #[test]

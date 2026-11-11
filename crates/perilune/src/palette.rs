@@ -1,5 +1,7 @@
 //! The fuzzy command palette: actions, tabs, sessions, recent directories and hosts.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use iced::widget::{Column, button, column, container, opaque, row, text, text_input};
 use iced::{Element, Fill, Task, window};
 use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
@@ -66,18 +68,27 @@ pub fn focus_input() -> Task<Message> {
     iced::widget::operation::focus(INPUT_ID)
 }
 
+/// Whether `~/.ssh/config` is being read, so opening the palette again meanwhile starts
+/// no second read; the one under way answers the window that asked.
+static READING_HOSTS: AtomicBool = AtomicBool::new(false);
+
 /// Reads the hosts `~/.ssh/config` names on a thread of its own, for the palette in
 /// `window`; a slow disk never holds the window.
 pub fn load_hosts(window: window::Id) -> Task<Message> {
+    if READING_HOSTS.swap(true, Ordering::AcqRel) {
+        return Task::none();
+    }
     Task::perform(
         async {
-            tokio::task::spawn_blocking(|| {
+            let read = tokio::task::spawn_blocking(|| {
                 std::env::var_os("HOME")
                     .map(|home| perilune_client::ssh_hosts(std::path::Path::new(&home)))
                     .unwrap_or_default()
             })
-            .await
-            .unwrap_or_default()
+            .await;
+            READING_HOSTS.store(false, Ordering::Release);
+            read.inspect_err(|err| eprintln!("perilune: reading ~/.ssh/config failed: {err}"))
+                .unwrap_or_default()
         },
         move |hosts| {
             Message::Overlay(
