@@ -148,6 +148,10 @@ pub(super) struct Way {
     /// Whether the next attach takes the session from whoever has it: the first, when a
     /// program in the host's own session asked for it by id, and the one after Reattach.
     take: bool,
+    /// Whether the first attach takes the session when nobody has it attached: one
+    /// opened by name, or restored, with a token its host has not seen, as no lost link
+    /// of this pane's can be told from another client that left.
+    take_if_free: bool,
 }
 
 impl Way {
@@ -163,6 +167,15 @@ impl Way {
             // named session attached elsewhere waits for Reattach, and a new session has
             // nobody else to take it from.
             take: matches!(remote.request, ProxyRequest::Attach { or_spawn: None, .. }),
+            take_if_free: !remote.known_owner
+                && matches!(
+                    remote.request,
+                    ProxyRequest::Open { .. }
+                        | ProxyRequest::Attach {
+                            or_spawn: Some(_),
+                            ..
+                        }
+                ),
         }
     }
 
@@ -182,7 +195,7 @@ impl Way {
         connection: Connection,
         request: AttachRequest,
     ) -> Result<(SessionSender, SessionReceiver), ClientError> {
-        let take = self.take_now();
+        let take = self.take_for(connection.info().attached);
         match self.owner {
             Some(owner) => connection.attach_as(request, owner, take),
             None => connection.attach(request),
@@ -193,6 +206,12 @@ impl Way {
     /// comes of it, so only Reattach asks again.
     fn take_now(&mut self) -> bool {
         std::mem::take(&mut self.take)
+    }
+
+    /// Whether this attach takes the session over, which is attached elsewhere or not.
+    fn take_for(&mut self, attached: bool) -> bool {
+        let free = std::mem::take(&mut self.take_if_free) && !attached;
+        self.take_now() || free
     }
 
     /// The session's host ended the connection rather than answer an owner, as hosts from
@@ -591,12 +610,17 @@ mod tests {
     }
 
     fn way(request: ProxyRequest) -> Way {
+        way_known(request, true)
+    }
+
+    fn way_known(request: ProxyRequest, known_owner: bool) -> Way {
         let host: HostAlias = "devbox".parse().unwrap();
         Way::new(&RemoteOrigin {
             ssh: SshSettings::new(&perilune_config::RemoteConfig::default(), &host),
             host,
             request,
             owner: perilune_proto::OwnerToken::random().ok(),
+            known_owner,
         })
     }
 
@@ -670,6 +694,42 @@ mod tests {
             back.owner.is_none(),
             "a host from before owners is attached plainly"
         );
+    }
+
+    #[test]
+    fn a_new_token_takes_a_session_only_while_nobody_has_it() {
+        let mut opened = way_known(open_api(), false);
+        assert!(
+            opened.take_for(false),
+            "the layout's session, left detached"
+        );
+        assert!(!opened.take_for(false), "only on the first try");
+        assert!(
+            !way_known(open_api(), false).take_for(true),
+            "attached elsewhere"
+        );
+        assert!(
+            way_known(restored(), false).take_for(false),
+            "restored from before tokens"
+        );
+        assert!(
+            !way_known(restored(), true).take_for(false),
+            "restored with its token, it comes back from its own link alone"
+        );
+    }
+
+    fn open_api() -> ProxyRequest {
+        ProxyRequest::Open {
+            name: "api".parse().unwrap(),
+            spawn: perilune_proto::RemoteSpawn {
+                cwd: None,
+                name: None,
+                typed_command: None,
+                size: perilune_proto::WinSize::cells(80, 24),
+                scrollback: 100,
+                colors: None,
+            },
+        }
     }
 
     #[test]

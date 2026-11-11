@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use iced::widget::pane_grid::{self, Axis, Configuration, Node};
 use perilune_config::SavedGroup;
-use perilune_proto::{HostAlias, OwnerToken, SessionId};
+use perilune_proto::{HostAlias, OwnerToken, SessionId, SessionName};
 
 pub use perilune_config::{SavedLayout, SavedNode, SavedWindow};
 
@@ -14,13 +14,15 @@ use crate::workspace::{Tab, WindowState};
 
 /// What a saved pane needs to come back: its session, or failing that its directory,
 /// both on its host when it has one.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct PaneSeed {
     pub session: Option<SessionId>,
     pub cwd: Option<String>,
     pub host: Option<HostAlias>,
     /// The token a remote pane attaches its session with.
     pub owner: Option<OwnerToken>,
+    /// A remote pane's session name there.
+    pub name: Option<SessionName>,
 }
 
 /// Rebuilds a tab, asking `start` for a pane per leaf.
@@ -38,11 +40,13 @@ fn into_configuration(
             cwd,
             host,
             owner,
+            name,
         } => Configuration::Pane(start(PaneSeed {
             session,
             cwd,
             host,
             owner,
+            name,
         })),
         SavedNode::Split {
             vertical,
@@ -151,17 +155,14 @@ fn capture_node(
                 cwd,
                 host,
                 owner,
-            } = grid.get(*handle).map(|id| seed(*id)).unwrap_or(PaneSeed {
-                session: None,
-                cwd: None,
-                host: None,
-                owner: None,
-            });
+                name,
+            } = grid.get(*handle).map(|id| seed(*id)).unwrap_or_default();
             SavedNode::Pane {
                 session,
                 cwd,
                 host,
                 owner,
+                name,
             }
         }
         Node::Split {
@@ -201,6 +202,7 @@ mod tests {
             cwd: Some(format!("/dir/{id}")),
             host: (id == 2).then(|| devbox.clone()),
             owner: None,
+            name: None,
         });
         let layout = SavedLayout {
             version: SavedLayout::VERSION,
@@ -242,6 +244,7 @@ mod tests {
                 cwd: None,
                 host: None,
                 owner: None,
+                name: None,
             }],
             active: 0,
             ..SavedWindow::default()
@@ -277,6 +280,7 @@ mod tests {
             cwd: None,
             host: None,
             owner: None,
+            name: None,
         }
     }
 
@@ -361,6 +365,7 @@ mod tests {
                     cwd: None,
                     host: None,
                     owner: None,
+                    name: None,
                 };
                 2
             ],

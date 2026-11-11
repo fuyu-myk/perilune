@@ -360,6 +360,7 @@ fn a_saved_window_becomes_a_layout_with_names_and_home_relative_folders() {
     let pane = |session: Option<SessionId>, cwd: Option<&str>| SavedNode::Pane {
         host: None,
         owner: None,
+        name: None,
         session,
         cwd: cwd.map(str::to_owned),
     };
@@ -478,6 +479,7 @@ fn a_remote_pane_is_saved_on_its_host_in_its_folder_there() {
             cwd: Some("/home/me/code".into()),
             host: Some("devbox".parse().unwrap()),
             owner: None,
+            name: None,
         }],
         active: 0,
         ..SavedWindow::default()

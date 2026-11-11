@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 
 use perilune_client::{SessionSender, SpawnOptions};
 use perilune_config::Paths;
-use perilune_proto::{HostAlias, ProxyRequest, SessionId, SessionInfo, WinSize};
+use perilune_proto::{HostAlias, ProxyRequest, SessionId, SessionInfo, SessionName, WinSize};
 use perilune_safety::text::strip;
 use perilune_term::alacritty_terminal::event::{Event as TermEvent, EventListener};
 use perilune_term::alacritty_terminal::grid::Dimensions;
@@ -415,6 +415,15 @@ impl Pane {
     /// The host a remote pane's session runs on.
     pub fn host(&self) -> Option<&HostAlias> {
         self.machine.as_ref().map(|machine| &machine.host)
+    }
+
+    /// A remote pane's session name there, as its host told it or a layout asked for it.
+    pub fn remote_name(&self) -> Option<SessionName> {
+        let machine = self.machine.as_ref()?;
+        self.info
+            .as_ref()
+            .and_then(|info| info.name.clone())
+            .or_else(|| machine.asked.clone())
     }
 
     /// Whether the pane's session runs on another machine, over ssh.

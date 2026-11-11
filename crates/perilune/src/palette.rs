@@ -1,7 +1,5 @@
 //! The fuzzy command palette: actions, tabs, sessions, recent directories and hosts.
 
-use std::sync::{Mutex, MutexGuard, PoisonError};
-
 use iced::widget::{Column, button, column, container, opaque, row, text, text_input};
 use iced::{Element, Fill, Task, window};
 use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
@@ -66,69 +64,6 @@ pub enum PaletteMessage {
 
 pub fn focus_input() -> Task<Message> {
     iced::widget::operation::focus(INPUT_ID)
-}
-
-/// The windows waiting on a read of `~/.ssh/config` while one is under way, so opening
-/// the palette again meanwhile starts no second read, and every window gets the answer.
-static WAITING: Mutex<Option<Vec<window::Id>>> = Mutex::new(None);
-
-fn waiting() -> MutexGuard<'static, Option<Vec<window::Id>>> {
-    WAITING.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// A read under way. However its task ends, the next palette may start another.
-struct Reading {
-    done: bool,
-}
-
-impl Reading {
-    /// The windows to answer, which ends the read.
-    fn finish(mut self) -> Vec<window::Id> {
-        self.done = true;
-        waiting().take().unwrap_or_default()
-    }
-}
-
-impl Drop for Reading {
-    fn drop(&mut self) {
-        if !self.done {
-            waiting().take();
-        }
-    }
-}
-
-/// Reads the hosts `~/.ssh/config` names on a thread of its own, for the palette in
-/// `window`; a slow disk never holds the window.
-pub fn load_hosts(window: window::Id) -> Task<Message> {
-    {
-        let mut waiting = waiting();
-        if let Some(windows) = waiting.as_mut() {
-            if !windows.contains(&window) {
-                windows.push(window);
-            }
-            return Task::none();
-        }
-        *waiting = Some(vec![window]);
-    }
-    let reading = Reading { done: false };
-    Task::future(async move {
-        let read = tokio::task::spawn_blocking(|| {
-            std::env::var_os("HOME")
-                .map(|home| perilune_client::ssh_hosts(std::path::Path::new(&home)))
-                .unwrap_or_default()
-        })
-        .await;
-        let hosts = read
-            .inspect_err(|err| eprintln!("perilune: reading ~/.ssh/config failed: {err}"))
-            .unwrap_or_default();
-        (reading.finish(), hosts)
-    })
-    .then(|(windows, hosts)| {
-        Task::batch(windows.into_iter().map(|window| {
-            let hosts = PaletteMessage::Hosts(hosts.clone());
-            Task::done(Message::Overlay(window, OverlayMessage::Palette(hosts)))
-        }))
-    })
 }
 
 impl PaletteState {
@@ -338,6 +273,38 @@ fn shorten_home(path: &str) -> String {
 }
 
 impl App {
+    /// Asks for the hosts `~/.ssh/config` names for the palette in `window`. One read, off
+    /// the UI thread so a slow disk never holds a window, answers every palette that asks
+    /// while it runs.
+    pub fn load_hosts(&mut self, window: window::Id) -> Task<Message> {
+        if !self.remote.want_hosts(window) {
+            return Task::none();
+        }
+        Task::perform(
+            async {
+                tokio::task::spawn_blocking(|| {
+                    std::env::var_os("HOME")
+                        .map(|home| perilune_client::ssh_hosts(std::path::Path::new(&home)))
+                        .unwrap_or_default()
+                })
+                .await
+                .inspect_err(|err| eprintln!("perilune: reading ~/.ssh/config failed: {err}"))
+                .unwrap_or_default()
+            },
+            Message::HostsLoaded,
+        )
+    }
+
+    pub fn on_hosts_loaded(&mut self, hosts: Vec<HostAlias>) -> Task<Message> {
+        let windows = self.remote.hosts_read();
+        Task::batch(
+            windows
+                .into_iter()
+                .map(|window| self.on_palette(window, PaletteMessage::Hosts(hosts.clone())))
+                .collect::<Vec<_>>(),
+        )
+    }
+
     pub fn on_palette(&mut self, window: window::Id, message: PaletteMessage) -> Task<Message> {
         let Some(Overlay::Palette(state)) = self.overlays.get_mut(&window) else {
             return Task::none();
@@ -481,17 +448,6 @@ pub fn view<'a>(app: &'a App, window: window::Id, state: &'a PaletteState) -> El
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_read_answers_every_window_that_waited_and_never_blocks_the_next() {
-        let (first, second) = (window::Id::unique(), window::Id::unique());
-        *waiting() = Some(vec![first, second]);
-        assert_eq!(Reading { done: false }.finish(), [first, second]);
-        assert!(waiting().is_none());
-        *waiting() = Some(vec![first]);
-        drop(Reading { done: false });
-        assert!(waiting().is_none(), "a read cut short lets the next start");
-    }
 
     #[test]
     fn a_new_typed_host_is_listed_after_those_from_ssh_config() {

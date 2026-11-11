@@ -72,7 +72,13 @@ impl App {
                 };
                 // A split from a remote pane opens on its host, in its folder.
                 let pane = match self.focused_remote(window) {
-                    Some((host, cwd)) => self.remote_pane(window, host, None, cwd, None),
+                    Some((host, cwd)) => {
+                        let seed = crate::layout::PaneSeed {
+                            cwd,
+                            ..Default::default()
+                        };
+                        self.remote_pane(window, host, seed)
+                    }
                     None => {
                         let start_in = self.config.session.start_in;
                         let cwd = start_dir(start_in, || self.focused_cwd(window));
@@ -185,7 +191,7 @@ impl App {
                 let state = PaletteState::open(self, window, mode);
                 self.overlays.insert(window, Overlay::Palette(state));
                 if mode == PaletteMode::Hosts {
-                    let hosts = crate::palette::load_hosts(window);
+                    let hosts = self.load_hosts(window);
                     return Task::batch([crate::palette::focus_input(), hosts]);
                 }
                 return crate::palette::focus_input();

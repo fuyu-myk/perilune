@@ -6,7 +6,7 @@ use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
-use perilune_proto::{HostAlias, OwnerToken, SessionId};
+use perilune_proto::{HostAlias, OwnerToken, SessionId, SessionName};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -101,6 +101,9 @@ pub enum SavedNode {
         /// the session back only from its own lost link.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         owner: Option<OwnerToken>,
+        /// A remote pane's session name there, so one that ended starts again under it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<SessionName>,
     },
     Split {
         vertical: bool,
@@ -180,6 +183,7 @@ mod tests {
             cwd: Some("/tmp".into()),
             host: None,
             owner: None,
+            name: None,
         }
     }
 
@@ -245,6 +249,7 @@ mod tests {
             cwd: Some("/home/me/project".into()),
             host: Some("me@devbox".parse().unwrap()),
             owner: Some(OwnerToken::random().unwrap()),
+            name: Some("api".parse().unwrap()),
         };
         let json = serde_json::to_string(&remote).unwrap();
         assert!(json.contains(r#""host":"me@devbox""#), "{json}");
@@ -277,6 +282,7 @@ mod tests {
                         cwd: None,
                         host: Some("devbox".parse().unwrap()),
                         owner: None,
+                        name: None,
                     },
                 ],
                 ..SavedWindow::default()

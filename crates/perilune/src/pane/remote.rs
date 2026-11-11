@@ -56,6 +56,9 @@ pub struct RemoteOrigin {
     pub ssh: SshSettings,
     pub request: ProxyRequest,
     pub owner: Option<OwnerToken>,
+    /// Whether the session's host has seen `owner` before, as for a pane restored with
+    /// the token it saved.
+    pub known_owner: bool,
 }
 
 impl Reader {
@@ -180,6 +183,7 @@ mod tests {
             host,
             request,
             owner: None,
+            known_owner: false,
         };
         let theme = Theme::builtin(perilune_config::BUILTIN_THEMES[0]).unwrap();
         let options = StartOptions {

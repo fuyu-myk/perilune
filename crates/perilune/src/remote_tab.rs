@@ -14,6 +14,7 @@ use perilune_proto::{
 };
 
 use crate::app::{App, Message};
+use crate::layout::PaneSeed;
 use crate::pane::{Arrival, Dropped, Origin, Pane, PaneId, PaneState, RemoteOrigin};
 use crate::workspace::{WindowState, input_targets};
 
@@ -42,6 +43,8 @@ pub struct RemoteState {
     opened: HashMap<HostAlias, Vec<Instant>>,
     /// When `peri layout` last opened layouts, to keep them to a few a minute.
     layouts_opened: Vec<Instant>,
+    /// The palettes waiting on a read of `~/.ssh/config`, while one is under way.
+    hosts_waiting: Option<Vec<window::Id>>,
     /// Remote panes asked for their last output: the window that asked last, when, and how
     /// many questions are still unanswered. A link answers in order, so only the answer
     /// that leaves none unanswered is to the latest question. A host drops answers its
@@ -91,6 +94,28 @@ impl RemoteState {
     pub fn forget(&mut self, pane: PaneId) {
         self.awaiting_output.remove(&pane);
         self.pending.remove(&pane);
+    }
+
+    /// Notes that `window` wants the hosts; true when a read is to start, as none is
+    /// under way.
+    pub fn want_hosts(&mut self, window: window::Id) -> bool {
+        match &mut self.hosts_waiting {
+            Some(waiting) => {
+                if !waiting.contains(&window) {
+                    waiting.push(window);
+                }
+                false
+            }
+            None => {
+                self.hosts_waiting = Some(vec![window]);
+                true
+            }
+        }
+    }
+
+    /// The palettes the hosts read answers, which ends it.
+    pub fn hosts_read(&mut self) -> Vec<window::Id> {
+        self.hosts_waiting.take().unwrap_or_default()
     }
 
     /// Whether `peri layout` may open another layout now, counting it if so.
@@ -305,6 +330,7 @@ impl App {
             host: host.clone(),
             request,
             owner: new_owner(),
+            known_owner: false,
         };
         let pane = self.start_pane(Origin::Remote(Box::new(origin)), Some(window));
         let pending = Pending { window, from, host };
@@ -378,7 +404,7 @@ impl App {
 
     /// A tab with a new session on `host`, in its own shell and home folder.
     pub fn open_remote_tab(&mut self, window: window::Id, host: HostAlias) {
-        let pane = self.remote_pane(window, host, None, None, None);
+        let pane = self.remote_pane(window, host, PaneSeed::default());
         if let Some(state) = self.windows.get_mut(&window) {
             state.add_tab(pane);
         }
@@ -387,22 +413,13 @@ impl App {
 
     /// A pane on `host` showing `session` while it still runs there, or else a new session
     /// in `cwd`, a folder on that host.
-    pub fn remote_pane(
-        &mut self,
-        window: window::Id,
-        host: HostAlias,
-        session: Option<SessionId>,
-        cwd: Option<String>,
-        owner: Option<OwnerToken>,
-    ) -> PaneId {
+    /// A pane on `host`: a new session there, or the one `seed` names, with its token and
+    /// its name should it have ended.
+    pub fn remote_pane(&mut self, window: window::Id, host: HostAlias, seed: PaneSeed) -> PaneId {
         let size = self
             .estimated_grid(window)
             .unwrap_or(WinSize::cells(80, 24));
-        let origin = remote_origin(&self.config, &self.theme.palette, host, size, session, cwd);
-        let origin = RemoteOrigin {
-            owner: owner.or_else(new_owner),
-            ..origin
-        };
+        let origin = remote_origin(&self.config, &self.theme.palette, host, size, seed);
         self.start_pane(Origin::Remote(Box::new(origin)), Some(window))
     }
 
@@ -424,6 +441,7 @@ impl App {
             host: start.host,
             request,
             owner: new_owner(),
+            known_owner: false,
         };
         self.start_pane(Origin::Remote(Box::new(origin)), Some(window))
     }
@@ -489,11 +507,13 @@ fn remote_origin(
     palette: &Palette,
     host: HostAlias,
     size: WinSize,
-    session: Option<SessionId>,
-    cwd: Option<String>,
+    seed: PaneSeed,
 ) -> RemoteOrigin {
-    let spawn = remote_spawn(config, palette, size, cwd);
-    let request = match session {
+    let spawn = RemoteSpawn {
+        name: seed.name,
+        ..remote_spawn(config, palette, size, seed.cwd)
+    };
+    let request = match seed.session {
         Some(id) => ProxyRequest::Attach {
             id,
             or_spawn: Some(spawn),
@@ -504,7 +524,8 @@ fn remote_origin(
         ssh: SshSettings::new(&config.remote, &host),
         host,
         request,
-        owner: None,
+        known_owner: seed.owner.is_some(),
+        owner: seed.owner.or_else(new_owner),
     }
 }
 
@@ -554,8 +575,13 @@ mod tests {
         let theme = Theme::builtin(perilune_config::BUILTIN_THEMES[0]).unwrap();
         let host: HostAlias = "me@devbox".parse().unwrap();
         let size = WinSize::cells(90, 30);
-        let cwd = cwd.map(str::to_owned);
-        let origin = remote_origin(&config, &theme.palette, host, size, session, cwd);
+        let seed = PaneSeed {
+            session,
+            cwd: cwd.map(str::to_owned),
+            name: session.map(|_| "api".parse().unwrap()),
+            ..PaneSeed::default()
+        };
+        let origin = remote_origin(&config, &theme.palette, host, size, seed);
         (origin, theme)
     }
 
@@ -593,6 +619,13 @@ mod tests {
         };
         assert_eq!(asked, id);
         assert_eq!(spawn.cwd.as_deref(), Some("/home/me/code"));
+        assert_eq!(
+            spawn.name.as_ref().map(|name| name.as_str()),
+            Some("api"),
+            "one that ended starts again under its name"
+        );
+        assert!(!back.known_owner, "saved before tokens, it has a new one");
+        assert!(back.owner.is_some());
 
         let (split, _) = origin(None, Some("/srv/app"));
         let ProxyRequest::Spawn(spawn) = split.request else {
@@ -636,6 +669,17 @@ mod tests {
             state.may_open(&other, now),
             "another host's are not held back"
         );
+    }
+
+    #[test]
+    fn one_hosts_read_answers_every_palette_that_asked_meanwhile() {
+        let mut state = RemoteState::default();
+        let (first, second) = (window::Id::unique(), window::Id::unique());
+        assert!(state.want_hosts(first));
+        assert!(!state.want_hosts(second), "one read at a time");
+        assert!(!state.want_hosts(first));
+        assert_eq!(state.hosts_read(), [first, second]);
+        assert!(state.want_hosts(second), "the next palette starts another");
     }
 
     #[test]

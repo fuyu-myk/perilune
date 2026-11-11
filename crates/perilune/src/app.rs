@@ -66,6 +66,8 @@ pub enum Message {
     DismissNotice,
     AgentsTick,
     AgentsLoaded(Option<Arc<crate::agents::Shown>>),
+    /// The hosts `~/.ssh/config` names, for the palettes that asked.
+    HostsLoaded(Vec<perilune_proto::HostAlias>),
     AgentStatuses(crate::agents::Statuses),
     OpenAgent(window::Id, SessionId),
     CloseFloating(window::Id),
@@ -496,6 +498,7 @@ impl App {
             }
             Message::AgentsTick => self.on_agents_tick(),
             Message::AgentStatuses(statuses) => self.on_agent_statuses(statuses),
+            Message::HostsLoaded(hosts) => self.on_hosts_loaded(hosts),
             Message::AgentsLoaded(shown) => {
                 self.on_agents_loaded(shown);
                 Task::none()

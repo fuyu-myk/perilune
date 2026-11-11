@@ -512,6 +512,71 @@ fn two_layouts_opening_one_name_at_once_start_one_session() {
 }
 
 #[test]
+fn a_named_session_another_pane_found_outlives_the_link_that_started_it() {
+    let Some(remote) = Remote::new() else {
+        return;
+    };
+    let open = || ProxyRequest::Open {
+        name: "api".parse().unwrap(),
+        spawn: spawn(),
+    };
+    let (started, _) = remote.connect("devbox", open()).unwrap();
+    let (mut found, id) = remote.attach("devbox", open());
+    assert_eq!(started.info().id, id);
+    // The app that started it goes before attaching it.
+    drop(started);
+    std::thread::sleep(Duration::from_millis(500));
+    wait_for_prompt(&mut found);
+    found.type_line("printf '%s-%s\\n' still here");
+    found.wait_for("still-here");
+}
+
+#[test]
+fn a_new_pane_opens_a_named_session_left_detached_but_never_one_in_use() {
+    let Some(remote) = Remote::new() else {
+        return;
+    };
+    let open = || ProxyRequest::Open {
+        name: "api".parse().unwrap(),
+        spawn: spawn(),
+    };
+    let request = || AttachRequest {
+        size: size(),
+        env: Vec::new(),
+        replay_scrollback: false,
+    };
+    // A pane opens it, then its tab closes, leaving its token the last.
+    let (connection, _) = remote.connect("devbox", open()).unwrap();
+    let id = connection.info().id;
+    let first = OwnerToken::random().unwrap();
+    let (sender, receiver) = connection.attach_as(request(), first, false).unwrap();
+    VirtualTerminal::over(&remote.paths(), id, sender, receiver).detach();
+    let deadline = Instant::now() + WAIT;
+    while Connection::open(&remote.paths(), id)
+        .unwrap()
+        .info()
+        .attached
+    {
+        assert!(Instant::now() < deadline, "the host never saw the pane go");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    // A new pane's first try takes it while nobody has it, as the app does.
+    let (connection, _) = remote.connect("devbox", open()).unwrap();
+    let free = !connection.info().attached;
+    let second = OwnerToken::random().unwrap();
+    let (_kept, _receiver) = connection.attach_as(request(), second, free).unwrap();
+
+    let (connection, _) = remote.connect("devbox", open()).unwrap();
+    let free = !connection.info().attached;
+    let third = OwnerToken::random().unwrap();
+    assert!(matches!(
+        connection.attach_as(request(), third, free),
+        Err(ClientError::Taken)
+    ));
+}
+
+#[test]
 fn a_session_gone_from_the_host_starts_again_in_its_folder() {
     let Some(remote) = Remote::new() else {
         return;
