@@ -184,6 +184,10 @@ impl App {
                 };
                 let state = PaletteState::open(self, window, mode);
                 self.overlays.insert(window, Overlay::Palette(state));
+                if mode == PaletteMode::Hosts {
+                    let hosts = crate::palette::load_hosts(window);
+                    return Task::batch([crate::palette::focus_input(), hosts]);
+                }
                 return crate::palette::focus_input();
             }
             Settings => return self.open_settings(),

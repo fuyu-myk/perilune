@@ -2,7 +2,7 @@
 //! HOST. The request carries the session's mark key, so Perilune can tell it from output
 //! that only copies its form.
 
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
 use std::process::ExitCode;
 
 use anyhow::{Context, Result, bail};
@@ -19,6 +19,11 @@ pub fn run(paths: &Paths, host: &str) -> Result<ExitCode> {
     let has = |name: &str| std::env::var_os(name).is_some_and(|value| !value.is_empty());
     if let Some(why) = refusal(crate::announce::in_perilune(), has) {
         bail!(why);
+    }
+    // The request carries the session's key, which a file or pipe would keep where other
+    // output could later copy it.
+    if !io::stdout().is_terminal() {
+        bail!("peri ssh writes its request to the terminal, so its output cannot be redirected");
     }
     let id = current_session().context("this shell is not in a Perilune session")?;
     let key = Connection::open(paths, id)
@@ -39,7 +44,8 @@ fn refusal(in_perilune: bool, has: impl Fn(&str) -> bool) -> Option<&'static str
     if has("SSH_CONNECTION") || has("SSH_CLIENT") || has("SSH_TTY") {
         return Some(
             "this shell was reached over ssh, and peri ssh opens tabs only from a pane on \
-             the machine Perilune runs on",
+             the machine Perilune runs on; if it was not, run `unset SSH_CONNECTION \
+             SSH_CLIENT SSH_TTY` and try again",
         );
     }
     if !in_perilune || !has("PERILUNE_SESSION") {
@@ -79,8 +85,9 @@ mod tests {
             let why = refusal(true, set(names)).unwrap();
             assert!(why.contains("reached over ssh"), "{over_ssh}: {why}");
         }
-        assert!(refusal(false, set(&["PERILUNE_SESSION"])).is_some());
-        assert!(refusal(true, set(&[])).is_some());
+        let outside = "peri ssh asks Perilune for a tab, so run it in a Perilune pane";
+        assert_eq!(refusal(false, set(&["PERILUNE_SESSION"])), Some(outside));
+        assert_eq!(refusal(true, set(&[])), Some(outside));
     }
 
     #[test]

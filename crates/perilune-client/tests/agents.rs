@@ -46,12 +46,12 @@ fn an_agent_running_outside_perilune_is_listed_with_its_directory() {
     let listed = loop {
         let found = perilune_client::elsewhere(&config);
         if let Some(listed) = found
-            .into_iter()
+            .iter()
             .find(|agent| agent.pid == running.0.id() as i32)
         {
-            break listed;
+            break listed.clone();
         }
-        assert!(Instant::now() < deadline, "never listed");
+        assert!(Instant::now() < deadline, "never listed: {found:?}");
         std::thread::sleep(Duration::from_millis(100));
     };
     assert_eq!(listed.program, "fakeagent");

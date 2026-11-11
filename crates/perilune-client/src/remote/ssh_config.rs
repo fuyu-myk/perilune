@@ -2,11 +2,15 @@
 //! read, never any setting: ssh itself resolves everything else when it runs.
 //!
 //! `Host` patterns with `*`, `?` or `!` name no single host, so they are left out, as are
-//! `Match` blocks, whose conditions only ssh can weigh. `Include` is followed as ssh does:
-//! `~` expands, relative paths are under `~/.ssh`, and only the last component may hold a
-//! glob, to a depth of 16 and never into a file already being read.
+//! `Match` blocks other than `Match all`, whose conditions only ssh can weigh. `Include` is
+//! followed as ssh does: `~` expands, relative paths are under `~/.ssh`, and only the last
+//! component may hold a glob, to a depth of 16. Each file is read once at most, and only so
+//! many, so no config, however it includes itself, costs more than a moment.
 
 use std::collections::HashSet;
+use std::fs::{File, OpenOptions};
+use std::io::Read;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use perilune_proto::HostAlias;
@@ -15,12 +19,15 @@ use perilune_proto::HostAlias;
 const MAX_DEPTH: usize = 16;
 /// A config file larger than this is not ssh's.
 const MAX_FILE: u64 = 1024 * 1024;
+const MAX_FILES: usize = 64;
+const MAX_HOSTS: usize = 1000;
 
 /// The hosts `~/.ssh/config` names, in the order it names them, each once.
 pub fn ssh_hosts(home: &Path) -> Vec<HostAlias> {
     let mut reader = Reader {
         home,
-        reading: HashSet::new(),
+        read: HashSet::new(),
+        known: HashSet::new(),
         hosts: Vec::new(),
     };
     reader.read(&home.join(".ssh/config"), 0);
@@ -29,29 +36,26 @@ pub fn ssh_hosts(home: &Path) -> Vec<HostAlias> {
 
 struct Reader<'a> {
     home: &'a Path,
-    /// Files being read, so an include of one of them is a cycle.
-    reading: HashSet<PathBuf>,
+    /// Every file read, each only once, which also ends any cycle.
+    read: HashSet<PathBuf>,
+    known: HashSet<HostAlias>,
     hosts: Vec<HostAlias>,
 }
 
 impl Reader<'_> {
     fn read(&mut self, path: &Path, depth: usize) {
-        if depth > MAX_DEPTH {
+        if depth > MAX_DEPTH || self.read.len() >= MAX_FILES || self.hosts.len() >= MAX_HOSTS {
             return;
         }
         let Ok(real) = path.canonicalize() else {
             return;
         };
-        let small = real
-            .metadata()
-            .is_ok_and(|meta| meta.is_file() && meta.len() <= MAX_FILE);
-        if !small || !self.reading.insert(real.clone()) {
+        if !self.read.insert(real.clone()) {
             return;
         }
-        if let Ok(text) = std::fs::read_to_string(&real) {
+        if let Some(text) = contents(&real) {
             self.lines(&text, depth);
         }
-        self.reading.remove(&real);
     }
 
     fn lines(&mut self, text: &str, depth: usize) {
@@ -67,7 +71,11 @@ impl Reader<'_> {
                         self.add(&word);
                     }
                 }
-                "match" => in_match = true,
+                // `Match all` only ends the block before it.
+                "match" => {
+                    let all = matches!(words.as_slice(), [all] if all.eq_ignore_ascii_case("all"));
+                    in_match = !all;
+                }
                 "include" if !in_match => {
                     for word in words {
                         for file in self.included(&word) {
@@ -81,11 +89,11 @@ impl Reader<'_> {
     }
 
     fn add(&mut self, pattern: &str) {
-        if pattern.contains(['*', '?', '!']) {
+        if pattern.contains(['*', '?', '!']) || self.hosts.len() >= MAX_HOSTS {
             return;
         }
         if let Ok(host) = pattern.parse::<HostAlias>()
-            && !self.hosts.contains(&host)
+            && self.known.insert(host.clone())
         {
             self.hosts.push(host);
         }
@@ -112,14 +120,34 @@ impl Reader<'_> {
             .filter_map(Result::ok)
             .filter(|entry| glob(&name, &entry.file_name().to_string_lossy()))
             .map(|entry| entry.path())
+            .take(MAX_FILES)
             .collect();
         found.sort();
         found
     }
 }
 
-/// A line's keyword and its words, which follow whitespace or `=`, with double quotes
-/// grouping words that hold spaces. Blank lines and comments have none.
+/// A file's text, if it is an ordinary file no larger than any config. It is opened without
+/// waiting, so a pipe put in its place cannot hold the reader, and a byte that is not UTF-8
+/// costs only that byte.
+fn contents(path: &Path) -> Option<String> {
+    let nonblocking = i32::try_from(rustix::fs::OFlags::NONBLOCK.bits()).ok()?;
+    let file: File = OpenOptions::new()
+        .read(true)
+        .custom_flags(nonblocking)
+        .open(path)
+        .ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_FILE + 1).read_to_end(&mut bytes).ok()?;
+    let fits = u64::try_from(bytes.len()).is_ok_and(|len| len <= MAX_FILE);
+    fits.then(|| String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// A line's keyword and its words, which follow whitespace or `=`. Blank lines and
+/// comments have none.
 fn directive(line: &str) -> Option<(String, Vec<String>)> {
     let line = line.trim();
     if line.is_empty() || line.starts_with('#') {
@@ -134,24 +162,29 @@ fn directive(line: &str) -> Option<(String, Vec<String>)> {
     Some((keyword.to_owned(), words(rest)))
 }
 
+/// The words of a line, with double or single quotes grouping words that hold spaces, and
+/// an unquoted `#` starting a word ending the line, as in OpenSSH since 8.7.
 fn words(text: &str) -> Vec<String> {
     let mut words = Vec::new();
     let mut word = String::new();
-    let mut quoted = false;
+    let mut quote = None;
     let mut started = false;
     for c in text.chars() {
-        match c {
-            '"' => {
-                quoted = !quoted;
+        match (quote, c) {
+            (Some(open), c) if c == open => quote = None,
+            (Some(_), c) => word.push(c),
+            (None, '"' | '\'') => {
+                quote = Some(c);
                 started = true;
             }
-            c if c.is_whitespace() && !quoted => {
+            (None, '#') if !started => break,
+            (None, c) if c.is_whitespace() => {
                 if started {
                     words.push(std::mem::take(&mut word));
                     started = false;
                 }
             }
-            c => {
+            (None, c) => {
                 word.push(c);
                 started = true;
             }
@@ -258,6 +291,16 @@ mod tests {
     }
 
     #[test]
+    fn comments_single_quotes_match_all_and_stray_bytes_are_read_as_ssh_reads_them() {
+        let home = Home::new();
+        home.write("extra", "Host after-all\n");
+        let mut text = b"Host prod # the main box\nHost 'single'\n# caf\xe9\n".to_vec();
+        text.extend_from_slice(b"Match host x\nInclude ~/nowhere\nMatch all\nInclude ~/extra\n");
+        std::fs::write(home.path().join(".ssh/config"), text).unwrap();
+        assert_eq!(home.hosts(), ["prod", "single", "after-all"]);
+    }
+
+    #[test]
     fn includes_expand_home_resolve_under_ssh_and_glob_the_last_part() {
         let home = Home::new();
         home.write(
@@ -290,6 +333,34 @@ mod tests {
         let hosts = deep.hosts();
         assert_eq!(hosts.len(), MAX_DEPTH);
         assert_eq!(hosts.last().map(String::as_str), Some("h15"));
+    }
+
+    #[test]
+    fn a_config_including_itself_many_ways_is_read_once_per_file() {
+        let home = Home::new();
+        home.write(".ssh/config", "Include conf.d/*\n");
+        for file in 0..12 {
+            home.write(
+                &format!(".ssh/conf.d/{file:02}"),
+                &format!("Host h{file}\nInclude conf.d/*\n"),
+            );
+        }
+        let started = std::time::Instant::now();
+        assert_eq!(home.hosts().len(), 12);
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+    }
+
+    #[test]
+    fn a_pipe_in_a_file_s_place_is_passed_over() {
+        let home = Home::new();
+        home.write(".ssh/config", "Host before\nInclude pipe\nHost after\n");
+        let pipe = home.path().join(".ssh/pipe");
+        let made = std::process::Command::new("mkfifo")
+            .arg(&pipe)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        assert_eq!(home.hosts(), ["before", "after"]);
     }
 
     #[test]

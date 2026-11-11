@@ -55,6 +55,8 @@ pub struct PaletteState {
 #[derive(Debug, Clone)]
 pub enum PaletteMessage {
     Query(String),
+    /// The hosts `~/.ssh/config` names, read off the UI thread.
+    Hosts(Vec<HostAlias>),
     Move(i32),
     Pick(usize),
     Submit,
@@ -64,6 +66,28 @@ pub fn focus_input() -> Task<Message> {
     iced::widget::operation::focus(INPUT_ID)
 }
 
+/// Reads the hosts `~/.ssh/config` names on a thread of its own, for the palette in
+/// `window`; a slow disk never holds the window.
+pub fn load_hosts(window: window::Id) -> Task<Message> {
+    Task::perform(
+        async {
+            tokio::task::spawn_blocking(|| {
+                std::env::var_os("HOME")
+                    .map(|home| perilune_client::ssh_hosts(std::path::Path::new(&home)))
+                    .unwrap_or_default()
+            })
+            .await
+            .unwrap_or_default()
+        },
+        move |hosts| {
+            Message::Overlay(
+                window,
+                OverlayMessage::Palette(PaletteMessage::Hosts(hosts)),
+            )
+        },
+    )
+}
+
 impl PaletteState {
     pub fn open(app: &App, window: window::Id, mode: PaletteMode) -> Self {
         let items = match mode {
@@ -71,15 +95,9 @@ impl PaletteState {
             PaletteMode::Sessions => session_items(app, true),
             PaletteMode::Hosts => Vec::new(),
         };
-        let hosts = match mode {
-            PaletteMode::Hosts => std::env::var_os("HOME")
-                .map(|home| perilune_client::ssh_hosts(std::path::Path::new(&home)))
-                .unwrap_or_default(),
-            PaletteMode::Commands | PaletteMode::Sessions => Vec::new(),
-        };
         let mut state = Self {
             mode,
-            hosts,
+            hosts: Vec::new(),
             query: String::new(),
             visible: Vec::new(),
             items,
@@ -130,8 +148,8 @@ fn typed_host(query: &str) -> Result<PaletteItem, InvalidHost> {
     })
 }
 
-/// The host typed, when it is not one already listed, then the hosts `~/.ssh/config`
-/// names.
+/// The hosts `~/.ssh/config` names, then the host typed when it is not one of them, so
+/// Return on a partly typed name opens the listed host it begins.
 fn host_items(hosts: &[HostAlias], query: &str) -> Vec<PaletteItem> {
     let typed = typed_host(query)
         .ok()
@@ -141,7 +159,7 @@ fn host_items(hosts: &[HostAlias], query: &str) -> Vec<PaletteItem> {
         detail: "~/.ssh/config".into(),
         choice: Choice::Remote(host.clone()),
     });
-    typed.into_iter().chain(listed).collect()
+    listed.chain(typed).collect()
 }
 
 struct Haystack<'a>(usize, &'a String);
@@ -286,6 +304,10 @@ impl App {
                 state.query = query;
                 state.refilter();
             }
+            PaletteMessage::Hosts(hosts) => {
+                state.hosts = hosts;
+                state.refilter();
+            }
             PaletteMessage::Move(step) => {
                 let count = state.visible.len();
                 if count > 0 {
@@ -418,7 +440,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn hosts_from_ssh_config_are_listed_after_a_new_typed_one() {
+    fn a_new_typed_host_is_listed_after_those_from_ssh_config() {
         let hosts: Vec<HostAlias> = ["devbox", "build"].map(|host| host.parse().unwrap()).into();
         let labels = |query: &str| -> Vec<String> {
             host_items(&hosts, query)
@@ -430,9 +452,9 @@ mod tests {
         assert_eq!(
             labels("me@db"),
             [
-                "Open a tab on me@db",
                 "Open a tab on devbox",
-                "Open a tab on build"
+                "Open a tab on build",
+                "Open a tab on me@db"
             ]
         );
         assert_eq!(

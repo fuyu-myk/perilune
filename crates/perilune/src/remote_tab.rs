@@ -22,6 +22,9 @@ const MAX_REMOTE_PASTE: usize = 1024 * 1024;
 /// Remote panes programs may have opening at once, so output that asks again and again
 /// cannot start ssh after ssh.
 const MAX_PENDING: usize = 4;
+/// Panes one host's programs may open in `OPEN_WINDOW`.
+const MAX_OPENS: usize = 4;
+const OPEN_WINDOW: Duration = Duration::from_secs(60);
 /// How long a host has to answer Copy Last Output.
 const OUTPUT_PATIENCE: Duration = Duration::from_secs(10);
 
@@ -30,8 +33,10 @@ const OUTPUT_PATIENCE: Duration = Duration::from_secs(10);
 pub struct RemoteState {
     /// Hosts already warned that logging out there ends their sessions.
     warned_linger: HashSet<HostAlias>,
-    /// Remote panes a program opened, with the window each joins once its session shows.
-    pending: HashMap<PaneId, window::Id>,
+    /// Remote panes a program opened, waiting for their session to show.
+    pending: HashMap<PaneId, Pending>,
+    /// When each host's programs last opened panes, to keep them to a few a minute.
+    opened: HashMap<HostAlias, Vec<Instant>>,
     /// Remote panes asked for their last output: the window that asked last, when, and how
     /// many questions are still unanswered. A link answers in order, so only the answer
     /// that leaves none unanswered is to the latest question.
@@ -73,7 +78,26 @@ impl RemoteState {
     /// Forgets what a pane that went or lost its link was waiting for.
     pub fn forget(&mut self, pane: PaneId) {
         self.awaiting_output.remove(&pane);
+        self.pending.remove(&pane);
     }
+
+    /// Whether `host`'s programs may open another pane now, counting it if so.
+    fn may_open(&mut self, host: &HostAlias, now: Instant) -> bool {
+        let waiting = self.pending.len();
+        let recent = self.opened.entry(host.clone()).or_default();
+        recent.retain(|when| now.saturating_duration_since(*when) < OPEN_WINDOW);
+        if waiting >= MAX_PENDING || recent.len() >= MAX_OPENS {
+            return false;
+        }
+        recent.push(now);
+        true
+    }
+}
+
+/// A remote pane a program opened: the window it joins and the pane that asked.
+struct Pending {
+    window: window::Id,
+    from: PaneId,
 }
 
 impl App {
@@ -188,13 +212,16 @@ impl App {
     }
 
     /// A program in remote pane `from` asked to show `session`, which is on the same host.
-    /// A pane showing it comes forward; else one joins a tab once its session shows, and is
-    /// dropped without a word if it is not running there.
+    /// It counts only while `from` has the keyboard, so a host cannot move typing meant
+    /// for another pane to itself, and focus never leaves for another window. A pane
+    /// showing the session comes forward; else one joins a tab once its session shows, and
+    /// is dropped without a word if it is not running there. A host opens only a few a
+    /// minute.
     pub fn open_remote_session(&mut self, from: PaneId, session: SessionId) -> Task<Message> {
         let Some(host) = self.panes.get(&from).and_then(|pane| pane.host().cloned()) else {
             return Task::none();
         };
-        let Some(window) = self.window_of_pane(from) else {
+        let Some(window) = self.typed_at(from) else {
             return Task::none();
         };
         let shown = self
@@ -203,10 +230,10 @@ impl App {
             .find(|pane| pane.shows(Some(&host), session))
             .map(|pane| pane.id);
         if let Some(shown) = shown {
-            return self.bring_forward(shown);
+            self.bring_forward(shown);
+            return Task::none();
         }
-        let crowded = self.remote.pending.len() >= MAX_PENDING;
-        if crowded {
+        if !self.remote.may_open(&host, Instant::now()) {
             return Task::none();
         }
         let request = ProxyRequest::Attach {
@@ -219,22 +246,37 @@ impl App {
             request,
         };
         let pane = self.start_pane(Origin::Remote(Box::new(origin)), Some(window));
-        self.remote.pending.insert(pane, window);
+        self.remote.pending.insert(pane, Pending { window, from });
         Task::none()
     }
 
-    /// A pane a program opened has its session, so it joins a tab.
+    /// A pane a program opened has its session, so it joins a tab, in front only while the
+    /// pane that asked still has the keyboard.
     pub fn place_pending(&mut self, pane: PaneId) {
-        let Some(window) = self.remote.pending.remove(&pane) else {
+        let Some(pending) = self.remote.pending.remove(&pane) else {
             return;
         };
-        match self.windows.get_mut(&window) {
+        let in_front = self.typed_at(pending.from) == Some(pending.window);
+        match self.windows.get_mut(&pending.window) {
             Some(state) => {
-                state.add_tab(pane);
+                let before = state.active;
+                let at = state.insert_tab(crate::workspace::Tab::new(pane));
+                if !in_front {
+                    state.active = if at <= before { before + 1 } else { before };
+                }
                 self.save_layout();
             }
             None => self.drop_pending(pane),
         }
+    }
+
+    /// The window `pane` has the keyboard in, when it is the focused pane of a focused
+    /// window.
+    fn typed_at(&self, pane: PaneId) -> Option<window::Id> {
+        self.windows
+            .iter()
+            .find(|(_, state)| state.focused && state.focused_pane() == Some(pane))
+            .map(|(id, _)| *id)
     }
 
     /// Drops a pane a program opened whose session was not there, without a word. True
@@ -259,10 +301,11 @@ impl App {
         })
     }
 
-    /// The tab showing `pane` comes to the front, with `pane` focused.
-    fn bring_forward(&mut self, pane: PaneId) -> Task<Message> {
+    /// The tab showing `pane` comes to the front of its window, with `pane` focused; the
+    /// window itself is left where it is.
+    fn bring_forward(&mut self, pane: PaneId) {
         let Some((window, tab)) = crate::workspace::find_window(self.windows.iter(), pane) else {
-            return Task::none();
+            return;
         };
         if let Some(state) = self.windows.get_mut(&window) {
             state.select(tab);
@@ -272,7 +315,6 @@ impl App {
                 tab.focus = handle;
             }
         }
-        window::gain_focus(window)
     }
 
     /// A tab with a new session on `host`, in its own shell and home folder.
@@ -445,6 +487,21 @@ mod tests {
             panic!("a split starts a session");
         };
         assert_eq!(spawn.cwd.as_deref(), Some("/srv/app"));
+    }
+
+    #[test]
+    fn a_host_s_programs_open_only_a_few_panes_a_minute() {
+        let mut state = RemoteState::default();
+        let host: HostAlias = "devbox".parse().unwrap();
+        let other: HostAlias = "other".parse().unwrap();
+        let now = Instant::now();
+        let allowed = (0..10).filter(|_| state.may_open(&host, now)).count();
+        assert_eq!(allowed, MAX_OPENS);
+        assert!(state.may_open(&other, now), "each host has its own count");
+        assert!(
+            state.may_open(&host, now + OPEN_WINDOW),
+            "a minute on, it may again"
+        );
     }
 
     #[test]
