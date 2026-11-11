@@ -415,10 +415,13 @@ fn requests_become_what_a_click_would_do_on_the_node_meant() {
 
     let split = split_window();
     let handle = split.tabs[0].handle_of(1).expect("pane 1");
-    assert_eq!(
-        decide(&split, Action::Focus, ids::terminal(1)),
-        Some(Act::FocusPane(handle))
-    );
+    for node in [ids::terminal(1), ids::pane(1)] {
+        assert_eq!(
+            decide(&split, Action::Focus, node),
+            Some(Act::FocusPane(handle)),
+            "{node:?}"
+        );
+    }
     assert_eq!(decide(&split, Action::Focus, ids::terminal(9)), None);
     assert_eq!(decide(&split, Action::Click, ids::terminal(1)), None);
 }

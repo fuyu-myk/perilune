@@ -47,29 +47,26 @@ pub fn build(
         tab_list(bar, &mut met, &mut nodes);
     }
     children.push(ids::TAB_PANEL);
-    // Each pane's card follows its terminal.
-    let terminals = scene
+    // Each pane's card follows it.
+    let panes = scene
         .panel
         .panes
         .iter()
         .filter(|placed| met.insert(ids::terminal(placed.pane)))
-        .flat_map(|placed| {
-            let terminal = terminal(placed, texts, &mut nodes);
-            [Some(terminal), card_of(placed.pane)]
-        })
+        .flat_map(|placed| [Some(pane(placed, texts, &mut nodes)), card_of(placed.pane)])
         .flatten()
         .collect::<Vec<_>>();
     let mut panel = Node::new(Role::TabPanel);
     panel.set_label(scene.panel.label.as_str());
     panel.set_bounds(rect(scene.panel.bounds));
-    panel.set_children(terminals);
+    panel.set_children(panes);
     nodes.push((ids::TAB_PANEL, panel));
     if let Some(floating) = scene
         .floating
         .as_ref()
         .filter(|floating| met.insert(ids::terminal(floating.pane)))
     {
-        children.push(terminal(floating, texts, &mut nodes));
+        children.push(pane(floating, texts, &mut nodes));
         children.extend(card_of(floating.pane));
     }
     children.extend(added.children);
@@ -92,9 +89,9 @@ pub fn build(
     Built { nodes, focus }
 }
 
-/// A pane's terminal with its runs, held in a group named after the pane, returning the
+/// A pane: a group named after it, holding its terminal with its runs. Returns the
 /// group's id.
-fn terminal(
+fn pane(
     placed: &Placed,
     texts: &HashMap<PaneId, PaneText>,
     nodes: &mut Vec<(NodeId, Node)>,

@@ -87,7 +87,8 @@ fn the_plain_cases_are_said_as_they_come() {
 }
 
 /// A click says the pane's name, as its group takes focus, and the ending follows once
-/// that is said. The first key at the pane moves focus into its text.
+/// that is said. The first key at the pane moves focus into its text, which cuts the
+/// ending short just after it went out, so it is said once more once focus settles.
 #[test]
 fn a_group_takes_focus_and_a_key_moves_it_into_the_text() {
     let (mut window, one, two) = split();
@@ -117,6 +118,8 @@ fn a_group_takes_focus_and_a_key_moves_it_into_the_text() {
             (2500, vec![Told::Announce(ENDED.to_owned(), true)]),
             (2600, vec![Told::Destroyed(ids::announcement(1))]),
             (2800, vec![Told::Focus(ids::terminal(2))]),
+            (4300, vec![Told::Announce(ENDED.to_owned(), true)]),
+            (4400, vec![Told::Destroyed(ids::announcement(1))]),
         ]
     );
     let tree = window.tree.as_ref().expect("a tree");
@@ -143,7 +146,7 @@ fn a_quick_key_or_a_step_into_the_text_moves_focus_past_the_group() {
                     window.carets.typed(2, now);
                 }
             }
-            2000 if step => window.reading.entered = Some((2, now)),
+            2000 if step => window.reading.step(ids::terminal(2), now),
             _ => {}
         });
         let moves: Vec<(u64, Told)> = heard
@@ -170,7 +173,7 @@ fn a_step_into_one_panes_text_leaves_anothers_group_focused() {
     let (mut window, one, two) = split();
     let heard = run(&mut window, &[&one, &two], |window, tick, now| match tick {
         1000 => window.focus(2),
-        1500 => window.reading.entered = Some((1, now)),
+        1500 => window.reading.step(ids::terminal(1), now),
         _ => {}
     });
     assert!(
@@ -178,5 +181,38 @@ fn a_step_into_one_panes_text_leaves_anothers_group_focused() {
             .iter()
             .all(|(_, told)| !told.contains(&Told::Focus(ids::terminal(2)))),
         "{heard:?}"
+    );
+}
+
+/// Stepping back out to a pane's group moves focus out of its text, even after keys; a
+/// key or a step in afterwards moves it back.
+#[test]
+fn a_step_back_to_a_panes_group_moves_focus_out_of_its_text() {
+    let (mut window, one, two) = split();
+    let heard = run(&mut window, &[&one, &two], |window, tick, now| match tick {
+        1000 => window.focus(2),
+        1500 => window.carets.typed(2, now),
+        2000 => window.reading.step(ids::pane(2), now),
+        2500 => window.reading.step(ids::terminal(2), now),
+        3000 => window.reading.step(ids::pane(2), now),
+        3500 => window.carets.typed(2, now),
+        _ => {}
+    });
+    let moves: Vec<(u64, Told)> = heard
+        .into_iter()
+        .flat_map(|(tick, told)| told.into_iter().map(move |told| (tick, told)))
+        .filter(|(_, told)| matches!(told, Told::Focus(_)))
+        .collect();
+    let (group, text) = (ids::pane(2), ids::terminal(2));
+    assert_eq!(
+        moves,
+        [
+            (1000, Told::Focus(group)),
+            (1500, Told::Focus(text)),
+            (2000, Told::Focus(group)),
+            (2500, Told::Focus(text)),
+            (3000, Told::Focus(group)),
+            (3500, Told::Focus(text)),
+        ]
     );
 }

@@ -151,16 +151,17 @@ struct Reading {
     /// says and an announcement waits for.
     focus_sent: Option<NodeId>,
     focus_moved_at: Option<Instant>,
-    /// Where focus last landed of its own accord, a move the user made rather than one
-    /// to a pane's text area or an ending's status, and the last look before it did.
+    /// Where focus last landed of its own accord, a move the user made rather than a step
+    /// into a pane's text, and the last look before it did.
     landed: Option<NodeId>,
     landed_after: Option<Instant>,
     /// When the tree was last looked at.
     looked_at: Option<Instant>,
     /// When a key was last typed at the focused pane, and when a screen reader last
-    /// stepped into a pane's text.
+    /// stepped into a pane's text, or back out to its group.
     typed: Option<Instant>,
     entered: Option<(PaneId, Instant)>,
+    left: Option<(PaneId, Instant)>,
     /// New lines said as they come, where there are no marks.
     lines: speak::Lines,
     /// The notice and each pane card's news last said, so each is said once.
@@ -200,6 +201,18 @@ impl Reading {
             })
             .unwrap_or_default();
         self.endings = speak::Endings::default();
+    }
+
+    /// A screen reader asked for focus on `target`: a pane's text steps into it, and its
+    /// group back out of it.
+    fn step(&mut self, target: NodeId, now: Instant) {
+        if let Some(ids::Target::Terminal(pane)) = ids::target(target) {
+            if target == ids::terminal(pane) {
+                self.entered = Some((pane, now));
+            } else {
+                self.left = Some((pane, now));
+            }
+        }
     }
 
     /// Commands that ended, said with any endings still waiting.
@@ -293,13 +306,10 @@ pub fn on_event(app: &mut App, event: AccessEvent) -> Task<Message> {
         AccessEvent::Action(window, request) => {
             let now = Instant::now();
             app.a11y.wake(now);
-            // Focus asked for on a pane's text steps into it; on its group, back out.
             if request.action == perilune_a11y::accesskit::Action::Focus
-                && let Some(ids::Target::Terminal(pane)) = ids::target(request.target_node)
                 && let Some(reading) = app.a11y.reading.get_mut(&window)
             {
-                reading.entered =
-                    (request.target_node == ids::terminal(pane)).then_some((pane, now));
+                reading.step(request.target_node, now);
             }
             app.a11y.dirty = true;
             actions::perform(app, window, &request)

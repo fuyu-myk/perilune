@@ -8,6 +8,7 @@ use perilune_a11y::ids::{self, Target};
 
 use super::scene::Scene;
 use super::{ANNOUNCE_EVERY, FOCUS_SETTLES, Reading, speak, tree};
+use crate::pane::PaneId;
 
 /// Sends `scene`'s tree through `send`, taking away the announcement sent last time. A
 /// waiting announcement follows in an update of its own, so it is raised after the caret
@@ -36,6 +37,25 @@ pub(super) fn deliver(
     {
         // The move came after the last look, so anything since that look came after it.
         reading.landed_after = Some(reading.looked_at.unwrap_or(now));
+    }
+    reading.looked_at = Some(now);
+    // Steps count only for the pane focus is on. Focus goes into its text once a key or a
+    // step in comes after focus landed there, and after any step back out.
+    let here = |step: Option<(PaneId, Instant)>| {
+        step.filter(|(pane, _)| natural == ids::terminal(*pane))
+            .map(|(_, at)| at)
+    };
+    let since = [reading.landed_after, here(reading.left)]
+        .into_iter()
+        .flatten()
+        .max();
+    let into_text = [reading.typed, here(reading.entered)]
+        .into_iter()
+        .flatten()
+        .any(|at| since.is_none_or(|since| at > since));
+    let placed = place(natural, into_text);
+    // Any move a screen reader is told of cuts short what it was saying.
+    if reading.focus_sent.is_some_and(|sent| sent != placed) {
         let cut = reading
             .said
             .take()
@@ -44,18 +64,6 @@ pub(super) fn deliver(
             reading.pending = cut.map(|(_, said)| said);
         }
     }
-    reading.looked_at = Some(now);
-    // Stepping into a pane's text counts only for the pane focus is on.
-    let entered = reading
-        .entered
-        .filter(|(pane, _)| natural == ids::terminal(*pane))
-        .map(|(_, at)| at);
-    let into_text = [reading.typed, entered].into_iter().any(|at| {
-        reading
-            .landed_after
-            .map_or(at.is_some(), |landed| at.is_some_and(|at| at > landed))
-    });
-    let placed = place(natural, into_text);
     built.focus = placed;
     send_tree(reading, built, now, &mut send);
     let since = |at: Option<Instant>, wait: Duration| {
@@ -101,8 +109,8 @@ fn place(natural: NodeId, into_text: bool) -> NodeId {
 }
 
 /// Sends a tree, noting when the focus a screen reader is told of moves. Every move
-/// counts, the user's or a step into a pane's text: a screen reader speaks each, which
-/// would cut an announcement short.
+/// counts, the user's or a step into or out of a pane's text: a screen reader speaks
+/// each, which would cut an announcement short.
 fn send_tree(
     reading: &mut Reading,
     built: tree::Built,
