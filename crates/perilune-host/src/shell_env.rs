@@ -141,14 +141,16 @@ fn sibling_binary(name: &str) -> Option<PathBuf> {
 }
 
 /// `XDG_DATA_DIRS` as inherited, without the folder holding the fish plugin, which a
-/// session started from a fish session would otherwise hand every shell; `None` when
-/// nothing was inherited.
+/// session started from a fish session would otherwise hand every shell, nor relative
+/// entries, which fish would read from wherever a session starts; `None` when nothing
+/// was inherited.
 fn data_dirs_without(root: &Path) -> Option<OsString> {
     std::env::var_os("XDG_DATA_DIRS").and_then(|dirs| dirs_without(&dirs, root))
 }
 
 fn dirs_without(dirs: &OsStr, root: &Path) -> Option<OsString> {
-    std::env::join_paths(std::env::split_paths(dirs).filter(|dir| dir != root)).ok()
+    std::env::join_paths(std::env::split_paths(dirs).filter(|dir| dir.is_absolute() && dir != root))
+        .ok()
 }
 
 /// Puts the fish plugin on `XDG_DATA_DIRS` so fish loads it from `vendor_conf.d`
@@ -259,7 +261,9 @@ mod tests {
     #[test]
     fn the_fish_plugins_folder_is_never_passed_on() {
         let root = Path::new("/tmp/perilune-integration");
-        let inherited = std::env::join_paths([root, Path::new("/usr/share"), root]).unwrap();
+        let inherited =
+            std::env::join_paths([root, Path::new("/usr/share"), Path::new("share"), root])
+                .unwrap();
         assert_eq!(
             dirs_without(&inherited, root).as_deref(),
             Some(OsStr::new("/usr/share"))

@@ -625,3 +625,30 @@ fn a_fish_inside_another_shells_session_never_loads_the_plugin() {
     assert_eq!(records, [(line, Some(0))]);
     terminal.type_line("exit");
 }
+
+/// A session whose fish runs a script, not interactively, still takes the key out of the
+/// environment before the script runs, so nothing the script starts sees it.
+#[test]
+fn a_session_fish_running_a_script_hands_its_children_no_key() {
+    let (root, paths) = sandbox();
+    let Some(real) = support::fish() else {
+        return;
+    };
+    let bin = root.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let fish = bin.join("fish");
+    std::fs::write(
+        &fish,
+        format!(
+            "#!/bin/sh\nexec '{}' -c 'echo mark-key-(env | grep -c PERILUNE_MARK_KEY); sleep 5'\n",
+            real.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&fish, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let Some(id) = start_shell(&paths, root.path(), fish) else {
+        return;
+    };
+    let mut terminal = VirtualTerminal::attach(&paths, id);
+    terminal.wait_for("mark-key-0");
+}

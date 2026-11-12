@@ -1,10 +1,18 @@
 # Perilune shell integration for fish. Loaded from vendor_conf.d inside Perilune sessions.
 
-# Only the session's own shell loads this, which its host marks once, or a fish exec puts
-# in its place under the same pid; any other fish, one started inside included, goes on
-# as plain fish.
+# What the host hands the session's shell, its mark once and the key the plugin marks
+# commands with, goes from the environment at once, before anything below can return, so
+# nothing this fish starts sees either. The session's shell keeps its pid in their place.
 set -l __perilune_first (set -q PERILUNE_FISH_SHELL; and echo 1)
 set -e PERILUNE_FISH_SHELL
+if set -q PERILUNE_MARK_KEY
+    set -g __perilune_mark_key $PERILUNE_MARK_KEY
+    set -e PERILUNE_MARK_KEY
+end
+test -n "$__perilune_first"; and set -gx PERILUNE_SHELL_PID $fish_pid
+
+# Only the session's own shell loads this, or a fish exec puts in its place under the
+# same pid; any other fish, one started inside included, goes on as plain fish.
 status is-interactive; or return
 set -q PERILUNE_SESSION; or return
 set -q __perilune_loaded; and return
@@ -12,14 +20,7 @@ if test -z "$__perilune_first"
     test "$PERILUNE_SHELL_PID" = "$fish_pid"; or return
     set -g __perilune_again 1
 end
-set -gx PERILUNE_SHELL_PID $fish_pid
 set -g __perilune_loaded 1
-
-# The key the plugin marks commands with stays in this shell; nothing it starts sees it.
-if set -q PERILUNE_MARK_KEY
-    set -g __perilune_mark_key $PERILUNE_MARK_KEY
-    set -e PERILUNE_MARK_KEY
-end
 
 if set -q PERILUNE_BIN; and test -x "$PERILUNE_BIN"
     set -g __perilune_peri $PERILUNE_BIN
