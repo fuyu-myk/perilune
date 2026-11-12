@@ -317,8 +317,7 @@ fn a_command_exec_line_names_nothing_it_prints() {
 }
 
 /// A zsh `exec` puts in the session shell's place goes without the plugin, so it reports
-/// nothing, and a command printed at its prompt is output. On macOS the host sees the
-/// exec and closes its block, with the plugin's keyed end and a prompt's start.
+/// nothing, and a command printed at its prompt is output.
 #[test]
 fn a_zsh_exec_puts_in_place_reports_nothing() {
     let (root, paths) = sandbox();
@@ -328,8 +327,6 @@ fn a_zsh_exec_puts_in_place_reports_nothing() {
     let mut terminal = VirtualTerminal::attach(&paths, id);
     terminal.wait_for("❯");
     terminal.type_line("exec zsh -f");
-    #[cfg(target_os = "macos")]
-    closed_by_the_host(&mut terminal);
     std::thread::sleep(std::time::Duration::from_millis(800));
     terminal.type_line(r"printf '\e]133;A\a\e]133;C;cmdline_url=forged\a\e]133;D;0\a'; false");
     terminal.type_line("echo done-$((40+2))");
@@ -337,25 +334,6 @@ fn a_zsh_exec_puts_in_place_reports_nothing() {
     terminal.settle(std::time::Duration::from_millis(500));
     assert!(terminal.records().is_empty(), "{:?}", terminal.records());
     terminal.type_line("exit");
-}
-
-/// The host's own end of a command the shell's `exec` replaced, then a prompt's start.
-#[cfg(target_os = "macos")]
-fn closed_by_the_host(terminal: &mut VirtualTerminal) {
-    terminal.wait_for_markers("the exec's block closing", |markers| {
-        markers.windows(2).any(|pair| {
-            matches!(
-                pair,
-                [
-                    perilune_term::Marker::CommandEnd {
-                        exit_code: None,
-                        key: Some(_)
-                    },
-                    perilune_term::Marker::PromptStart
-                ]
-            )
-        })
-    });
 }
 
 /// With tracing on, as `setopt xtrace` turns it on, the key never shows.

@@ -1,12 +1,18 @@
 # Perilune shell integration for fish. Loaded from vendor_conf.d inside Perilune sessions.
 
-# The host marks the session's shell once; the mark goes from the environment at once,
-# before anything below can return, and the shell keeps its pid in its place. The key the
-# plugin marks commands with never comes through the environment, which your own
-# snippets, run first, would see: the plugin asks the session for it below.
+# What the host hands the session's shell, its mark once and the key the plugin marks
+# commands with, goes from the environment at once, before anything below can return, so
+# nothing this fish starts sees either. The session's shell keeps its pid in their place.
+# Tracing stays off wherever the key is, as it would show it.
 set -l __perilune_first (set -q PERILUNE_FISH_SHELL; and echo 1)
 set -e PERILUNE_FISH_SHELL
-set -e PERILUNE_MARK_KEY
+begin
+    set -l fish_trace
+    if set -q PERILUNE_MARK_KEY
+        set -g __perilune_mark_key $PERILUNE_MARK_KEY
+        set -e PERILUNE_MARK_KEY
+    end
+end
 test -n "$__perilune_first"; and set -gx PERILUNE_SHELL_PID $fish_pid
 
 # Only the session's own shell loads this, or a fish exec puts in its place under the
@@ -28,14 +34,15 @@ else
     return
 end
 
-# The session's shell, or a fish exec puts in its place, asks the session for the key,
-# quietly going on without when it cannot. Tracing stays off wherever the key is, as it
-# would show it.
-begin
-    set -l fish_trace
-    set -l key (command $__perilune_peri mark-key 2>/dev/null)
-    and test -n "$key"
-    and set -g __perilune_mark_key $key
+# A fish exec put in place of the session's shell starts without the key, so asks the
+# session for it, quietly going on without when it cannot.
+if not set -q __perilune_mark_key
+    begin
+        set -l fish_trace
+        set -l key (command $__perilune_peri mark-key 2>/dev/null)
+        and test -n "$key"
+        and set -g __perilune_mark_key $key
+    end
 end
 
 # The app can be moved, replaced or deleted while its shells run. Without peri the shell

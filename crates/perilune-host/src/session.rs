@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::process::Child;
 use std::sync::{Arc, Mutex, mpsc as std_mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -26,7 +26,6 @@ use crate::shell_env::shell_command;
 use crate::socket;
 
 mod agents;
-mod exec;
 mod lagging;
 mod owner;
 mod typed;
@@ -66,8 +65,6 @@ pub enum Event {
     TypeCommand,
     /// Time to look at viewers that fell behind.
     CatchUpViewers,
-    /// The shell ran `exec`.
-    ShellReplaced,
 }
 
 /// How long an ephemeral session waits for its first client.
@@ -89,8 +86,8 @@ pub async fn run(config: HostConfig) -> Result<()> {
     let spawned = perilune_pty::spawn(&command, pty_size(config.size))
         .with_context(|| format!("could not start {:?}", command.program))?;
     let (events, mut inbox) = mpsc::channel(256);
+    spawn_pty_reader(spawned.pty.reader()?, events.clone());
     let shell_pid = spawned.child.id();
-    spawn_pty_reader(spawned.pty.reader()?, shell_pid, events.clone());
     spawn_child_waiter(spawned.child, events.clone());
     let pty_input = spawn_pty_writer(spawned.pty.writer()?);
     tokio::spawn(accept_loop(listener, events.clone()));
@@ -133,17 +130,24 @@ fn pty_size(size: WinSize) -> PtySize {
     }
 }
 
-/// Reads the shell's output, and where the system can tell, each time the shell runs
-/// `exec`, after all it wrote before.
-fn spawn_pty_reader(reader: File, shell_pid: u32, events: mpsc::Sender<Event>) {
+fn spawn_pty_reader(mut reader: File, events: mpsc::Sender<Event>) {
     std::thread::spawn(move || {
-        perilune_pty::read_pty(reader, shell_pid, |read| {
-            let event = match read {
-                perilune_pty::Read::Output(bytes) => Event::Output(bytes.to_vec()),
-                perilune_pty::Read::Exec => Event::ShellReplaced,
-            };
-            events.blocking_send(event).is_ok()
-        });
+        let mut buffer = vec![0u8; 64 * 1024];
+        loop {
+            match reader.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if events
+                        .blocking_send(Event::Output(buffer[..n].to_vec()))
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+                Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
+                Err(_) => break,
+            }
+        }
     });
 }
 
@@ -332,7 +336,6 @@ impl Session {
             }
             Event::AgentTick => self.agents_tick(),
             Event::CatchUpViewers => self.catch_up_viewers(),
-            Event::ShellReplaced => self.on_shell_replaced().await,
             Event::TypeCommand => {
                 if let Some(keys) = self.typed.on_timeout() {
                     self.write_pty(keys);

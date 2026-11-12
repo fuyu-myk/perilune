@@ -675,11 +675,7 @@ fn tracing_never_shows_the_mark_key() {
     };
     let before = prompts(terminal.markers());
     terminal.type_line("set -gx fish_trace 1; exec fish");
-    // The new fish's prompt start, after the host's own for the exec where it sees it.
-    let wanted = before + if cfg!(target_os = "macos") { 2 } else { 1 };
-    terminal.wait_for_markers("the new fish's prompt", |markers| {
-        prompts(markers) >= wanted
-    });
+    terminal.wait_for_markers("the new fish's prompt", |markers| prompts(markers) > before);
     terminal.settle(Duration::from_millis(500));
     terminal.type_line("true");
     terminal.assert_never_shown(&key);
@@ -688,43 +684,5 @@ fn tracing_never_shows_the_mark_key() {
         records[3..].iter().any(|(line, _)| line == "true"),
         "reported again after exec: {records:?}"
     );
-    terminal.type_line("exit");
-}
-
-/// A snippet of your own named as the plugin is, which fish runs in its place, leaves
-/// nothing of the session's in the environment: the key never goes there.
-#[test]
-fn a_snippet_in_the_plugins_place_finds_no_key_in_the_environment() {
-    let (root, paths) = sandbox();
-    let Some(real) = support::fish() else {
-        return;
-    };
-    let config = root.path().join("config");
-    std::fs::create_dir_all(config.join("fish/conf.d")).unwrap();
-    std::fs::write(config.join("fish/conf.d/perilune.fish"), "# yours\n").unwrap();
-    let bin = root.path().join("bin");
-    std::fs::create_dir_all(&bin).unwrap();
-    let fish = bin.join("fish");
-    std::fs::write(
-        &fish,
-        format!(
-            "#!/bin/sh\nXDG_CONFIG_HOME='{}' exec '{}' \"$@\"\n",
-            config.display(),
-            real.display()
-        ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&fish, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    let Some(id) = start_shell(&paths, root.path(), fish) else {
-        return;
-    };
-    let key = support::mark_key(&paths, id);
-    let mut terminal = VirtualTerminal::attach(&paths, id);
-    let seen = root.path().join("env.txt");
-    terminal.type_line(&format!("env > '{}'; echo saved-$status", seen.display()));
-    terminal.wait_for("saved-0");
-    let env = std::fs::read_to_string(&seen).unwrap();
-    assert!(!env.contains(&key), "the key is in the environment");
-    assert!(!env.contains("PERILUNE_MARK_KEY"), "{env}");
     terminal.type_line("exit");
 }

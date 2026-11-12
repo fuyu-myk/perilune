@@ -720,32 +720,3 @@ fn a_keyed_end_alone_puts_unkeyed_marks_in_their_place() {
         marks.last_command()
     );
 }
-
-/// When the shell runs `exec`, its host sends the plugin's keyed end with no status and a
-/// prompt's start: the exec's block closes there, and what the new program prints is no
-/// part of it.
-#[test]
-fn an_exec_the_host_saw_closes_its_block_where_it_happened() {
-    let (mut shown, mut marks) = (screen(40, 12, 100), keyed());
-    let exec =
-        format!("{PROMPT}exec zsh\r\n\x1b]133;C;cmdline_url=exec%20zsh;perilune_key={KEY}\x07");
-    feed(&mut shown, &mut marks, &exec);
-    assert_eq!(blocks(&shown, &marks)[0].state, BlockState::Running);
-    feed(
-        &mut shown,
-        &mut marks,
-        &format!("\x1b]133;D;perilune_key={KEY}\x07\x1b]133;A\x07"),
-    );
-    feed(&mut shown, &mut marks, "% ls\r\nnotes\r\n% ");
-    let blocks = blocks(&shown, &marks);
-    assert_eq!(blocks.len(), 2, "{blocks:?}");
-    assert_eq!(blocks[0].state, BlockState::Finished);
-    assert_eq!(blocks[0].command.as_deref(), Some("exec zsh"));
-    assert!(blocks[0].end < blocks[1].prompt, "{blocks:?}");
-    assert_eq!(blocks[1].state, BlockState::Prompt, "no output of its own");
-    let ended = marks.last_ended().expect("exec zsh ended");
-    assert_eq!(
-        (ended.name.as_deref(), ended.exit),
-        (Some("exec zsh"), None)
-    );
-}

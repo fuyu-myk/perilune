@@ -430,47 +430,6 @@ fn exec_keeping_bash(real: &Path) {
     terminal.type_line("exit");
 }
 
-/// On macOS the host sees bash run `exec` and closes its block, with the plugin's keyed
-/// end and a prompt's start; the bash in its place has no plugin and reports nothing.
-#[cfg(target_os = "macos")]
-#[test]
-fn an_exec_of_bash_closes_its_block() {
-    for (bash, _) in support::bashes() {
-        exec_closes_its_block(&bash);
-    }
-}
-
-#[cfg(target_os = "macos")]
-fn exec_closes_its_block(real: &Path) {
-    let (root, paths) = sandbox();
-    let bash = sandboxed_bash(root.path(), real);
-    let Some(id) = start_shell(&paths, root.path(), bash) else {
-        return;
-    };
-    let mut terminal = VirtualTerminal::attach(&paths, id);
-    terminal.wait_for("❯");
-    terminal.type_line(&format!("exec '{}' --norc", real.display()));
-    terminal.wait_for_markers("the exec's block closing", |markers| {
-        markers.windows(2).any(|pair| {
-            matches!(
-                pair,
-                [
-                    Marker::CommandEnd {
-                        exit_code: None,
-                        key: Some(_)
-                    },
-                    Marker::PromptStart
-                ]
-            )
-        })
-    });
-    terminal.type_line("echo done-$((40+2))");
-    terminal.wait_for("done-42");
-    terminal.settle(Duration::from_millis(300));
-    assert!(terminal.records().is_empty(), "{:?}", terminal.records());
-    terminal.type_line("exit");
-}
-
 /// With tracing on, as `set -x` turns it on, the key never shows, in every bash; tracing
 /// stays on after.
 #[test]

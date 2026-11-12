@@ -74,9 +74,8 @@ pub fn shell_command(config: &HostConfig) -> Result<ShellCommand> {
     }
     let data_dirs = data_dirs_without(&config.paths.shell_integration_dir());
     if is_shell(program, "fish") {
-        // fish runs your own snippets before the plugin, so the key never goes in its
-        // environment: the plugin asks the session for it.
         command = with_fish_integration(command, &config.paths, data_dirs)?;
+        command = with_mark_key(command, config.mark_key.as_ref());
     } else {
         match data_dirs {
             Some(dirs) if dirs.is_empty() => command.env_remove.push("XDG_DATA_DIRS".into()),
