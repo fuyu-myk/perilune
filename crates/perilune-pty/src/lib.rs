@@ -10,7 +10,7 @@ mod exec;
 mod process;
 mod table;
 
-pub use exec::watch_exec;
+pub use exec::{Read, read_pty};
 
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
