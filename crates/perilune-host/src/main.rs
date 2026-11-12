@@ -7,6 +7,7 @@ mod agent;
 mod agent_files;
 mod connection;
 mod files;
+mod local_names;
 mod notify;
 mod session;
 mod shell_env;
@@ -23,6 +24,8 @@ use anyhow::{Context, Result};
 use clap::Parser;
 use perilune_config::Paths;
 use perilune_proto::{MarkKey, SessionId, SessionName, WinSize};
+
+use crate::local_names::LocalNames;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -76,6 +79,8 @@ pub struct HostConfig {
     /// What the shell plugin adds to the commands it reports; none if the OS had no
     /// randomness to give, and then no command is trusted.
     pub mark_key: Option<MarkKey>,
+    /// The machine's name as the shell will start under it.
+    pub local_names: LocalNames,
 }
 
 fn main() -> ExitCode {
@@ -123,6 +128,7 @@ fn start(args: Args) -> Result<()> {
         mark_key: MarkKey::random()
             .inspect_err(|err| eprintln!("perilune-host: no mark key for this session: {err}"))
             .ok(),
+        local_names: LocalNames::record(),
         paths,
     };
     tokio::runtime::Builder::new_current_thread()

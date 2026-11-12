@@ -21,6 +21,7 @@ use tokio::sync::mpsc;
 use crate::HostConfig;
 use crate::connection::{ClientHandle, ConnId, accept_loop};
 use crate::files::{RuntimeFiles, write_private};
+use crate::local_names::LocalNames;
 use crate::notify::Notifier;
 use crate::shell_env::shell_command;
 use crate::socket;
@@ -28,6 +29,8 @@ use crate::socket;
 mod agents;
 mod lagging;
 mod owner;
+#[cfg(test)]
+mod tests;
 mod typed;
 mod viewers;
 
@@ -235,6 +238,7 @@ struct Session {
     ephemeral: bool,
     typed: TypedCommand,
     mark_key: Option<MarkKey>,
+    local_names: LocalNames,
 }
 
 impl Session {
@@ -261,6 +265,7 @@ impl Session {
             agents,
             typed: TypedCommand::new(config.typed_command),
             mark_key: config.mark_key,
+            local_names: config.local_names,
             ephemeral: config.ephemeral,
             env_path: config.paths.env_path(config.id.as_str()),
             id: config.id,
@@ -373,6 +378,7 @@ impl Session {
             typed,
             mark_key,
             keyed_mode,
+            local_names,
             ..
         } = self;
         // Once the shell plugin has started or ended a command with the key, starts and ends
@@ -413,9 +419,8 @@ impl Session {
                         });
                     }
                 }
-                Some(Marker::WorkingDirectory { host, path })
-                    if perilune_pty::is_local_host(host) =>
-                {
+                // The shell may still go by the name the machine had when it started.
+                Some(Marker::WorkingDirectory { host, path }) if local_names.is_local(host) => {
                     *cwd = Some(path.clone());
                 }
                 Some(Marker::Notification { title, body }) => notes.push(match title {
