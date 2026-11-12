@@ -19,7 +19,8 @@ pub fn run(paths: &Paths) -> Result<ExitCode> {
     let key = Connection::open(paths, id)
         .and_then(|mut connection| connection.mark_key())
         .with_context(|| format!("asking session {id} for its mark key"))?;
-    // A host older than mark keys has none to give.
+    // A host older than mark keys ends the connection on the question, failing above; a
+    // session started without a key has none to give.
     let Some(key) = key else {
         return Ok(ExitCode::FAILURE);
     };

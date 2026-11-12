@@ -18,6 +18,10 @@ pub const TYPED_COMMAND_ENV: &str = "PERILUNE_TYPED_COMMAND";
 /// The session's mark key, which the shell plugin keeps and unsets at once.
 const MARK_KEY_ENV: &str = "PERILUNE_MARK_KEY";
 
+/// Marks the fish a session starts, which loads the plugin and erases it at once, so no
+/// other fish takes itself for the session's shell.
+const FISH_SHELL_ENV: &str = "PERILUNE_FISH_SHELL";
+
 /// Variables a fresh session must not inherit from whoever started its host.
 const STRIPPED: &[&str] = &[
     TYPED_COMMAND_ENV,
@@ -36,6 +40,7 @@ const STRIPPED: &[&str] = &[
     "PERILUNE_ENV_FILE",
     "PERILUNE_BIN",
     "PERILUNE_SHELL_PID",
+    FISH_SHELL_ENV,
     "PERILUNE_ZDOTDIR",
     "PERILUNE_ZSH_PLUGIN",
     "PERILUNE_BASH_PLUGIN",
@@ -67,14 +72,22 @@ pub fn shell_command(config: &HostConfig) -> Result<ShellCommand> {
         }
         command = command.env("PERILUNE_BIN", peri);
     }
+    let data_dirs = data_dirs_without(&config.paths.shell_integration_dir());
     if is_shell(program, "fish") {
-        command = with_fish_integration(command, &config.paths)?;
+        command = with_fish_integration(command, &config.paths, data_dirs)?;
         command = with_mark_key(command, config.mark_key.as_ref());
-    } else if is_shell(program, "zsh") {
-        command = with_zsh_integration(command, &config.paths)?;
-        command = with_mark_key(command, config.mark_key.as_ref());
-    } else if is_shell(program, "bash") {
-        command = with_bash_integration(command, &config.paths, config.mark_key.as_ref())?;
+    } else {
+        match data_dirs {
+            Some(dirs) if dirs.is_empty() => command.env_remove.push("XDG_DATA_DIRS".into()),
+            Some(dirs) => command = command.env("XDG_DATA_DIRS", dirs),
+            None => {}
+        }
+        if is_shell(program, "zsh") {
+            command = with_zsh_integration(command, &config.paths)?;
+            command = with_mark_key(command, config.mark_key.as_ref());
+        } else if is_shell(program, "bash") {
+            command = with_bash_integration(command, &config.paths, config.mark_key.as_ref())?;
+        }
     }
     Ok(command)
 }
@@ -127,21 +140,37 @@ fn sibling_binary(name: &str) -> Option<PathBuf> {
     candidate.is_file().then_some(candidate)
 }
 
+/// `XDG_DATA_DIRS` as inherited, without the folder holding the fish plugin, which a
+/// session started from a fish session would otherwise hand every shell; `None` when
+/// nothing was inherited.
+fn data_dirs_without(root: &Path) -> Option<OsString> {
+    std::env::var_os("XDG_DATA_DIRS").and_then(|dirs| dirs_without(&dirs, root))
+}
+
+fn dirs_without(dirs: &OsStr, root: &Path) -> Option<OsString> {
+    std::env::join_paths(std::env::split_paths(dirs).filter(|dir| dir != root)).ok()
+}
+
 /// Puts the fish plugin on `XDG_DATA_DIRS` so fish loads it from `vendor_conf.d`
-/// without touching the user's own config. It stays there, so a fish `exec` puts in the
-/// session shell's place loads the plugin too; a fish started inside it does not.
-fn with_fish_integration(command: ShellCommand, paths: &Paths) -> Result<ShellCommand> {
+/// without touching the user's own config, and marks the session's fish as the one to
+/// load it. It stays there, so a fish `exec` puts in the session shell's place loads the
+/// plugin too, by its pid; any other fish does not.
+fn with_fish_integration(
+    command: ShellCommand,
+    paths: &Paths,
+    inherited: Option<OsString>,
+) -> Result<ShellCommand> {
     let root = paths.shell_integration_dir();
     install(&root, integration::FISH_RELATIVE_PATH, integration::FISH)?;
-    let original = std::env::var_os("XDG_DATA_DIRS").unwrap_or_default();
+    let others = inherited.filter(|dirs| !dirs.is_empty());
     let mut dirs = root.into_os_string();
     dirs.push(":");
-    if original.is_empty() {
-        dirs.push(DEFAULT_XDG_DATA_DIRS);
-    } else {
-        dirs.push(&original);
-    }
-    Ok(command.env("XDG_DATA_DIRS", dirs))
+    dirs.push(
+        others
+            .as_deref()
+            .unwrap_or(OsStr::new(DEFAULT_XDG_DATA_DIRS)),
+    );
+    Ok(command.env("XDG_DATA_DIRS", dirs).env(FISH_SHELL_ENV, "1"))
 }
 
 /// Points `ZDOTDIR` at Perilune's `.zshenv`, which restores the user's own `ZDOTDIR`,
@@ -226,6 +255,22 @@ fn install(root: &Path, relative: &str, contents: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_fish_plugins_folder_is_never_passed_on() {
+        let root = Path::new("/tmp/perilune-integration");
+        let inherited = std::env::join_paths([root, Path::new("/usr/share"), root]).unwrap();
+        assert_eq!(
+            dirs_without(&inherited, root).as_deref(),
+            Some(OsStr::new("/usr/share"))
+        );
+        assert_eq!(
+            dirs_without(root.as_os_str(), root).as_deref(),
+            Some(OsStr::new(""))
+        );
+        assert!(is_stripped(OsStr::new(FISH_SHELL_ENV)));
+        assert!(is_stripped(OsStr::new("PERILUNE_SHELL_PID")));
+    }
 
     #[test]
     fn the_typed_command_stays_with_the_host() {

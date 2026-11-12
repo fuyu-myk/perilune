@@ -11,13 +11,6 @@ else
     __perilune_peri=$(type -P peri) || return
 fi
 
-# Loaded without the key, as a bash exec put in place of the session's shell would be if
-# it loaded this, it asks the session for it, quietly going on without when it cannot.
-if [[ -z "${__perilune_mark_key+set}" ]]; then
-    __perilune_mark_key=$("$__perilune_peri" mark-key 2>/dev/null) || unset __perilune_mark_key
-    [[ -n "${__perilune_mark_key-}" ]] || unset __perilune_mark_key
-fi
-
 # Bash 4.4 and newer run a key binding in place, which the preview on Enter, the
 # collapsing prompt and the pickers need. Older ones, such as macOS's /bin/bash, check
 # a command just after Enter instead. Bash 5 also numbers history in HISTCMD.

@@ -1,12 +1,16 @@
 # Perilune shell integration for fish. Loaded from vendor_conf.d inside Perilune sessions.
 
+# Only the session's own shell loads this, which its host marks once, or a fish exec puts
+# in its place under the same pid; any other fish, one started inside included, goes on
+# as plain fish.
+set -l __perilune_first (set -q PERILUNE_FISH_SHELL; and echo 1)
+set -e PERILUNE_FISH_SHELL
 status is-interactive; or return
 set -q PERILUNE_SESSION; or return
 set -q __perilune_loaded; and return
-# Only the session's own shell loads this, or a fish exec put in its place under the same
-# pid; a fish started inside it goes on as plain fish.
-if set -q PERILUNE_SHELL_PID; and test "$PERILUNE_SHELL_PID" != "$fish_pid"
-    return
+if test -z "$__perilune_first"
+    test "$PERILUNE_SHELL_PID" = "$fish_pid"; or return
+    set -g __perilune_again 1
 end
 set -gx PERILUNE_SHELL_PID $fish_pid
 set -g __perilune_loaded 1
@@ -68,14 +72,14 @@ function __perilune_appearance
     end
 end
 
-# The summary opens the session, ahead of any warnings. fish's own welcome is left out
-# unless you set a greeting of your own.
-if test "$__perilune_fetch" = 1
+# The summary opens the session, ahead of any warnings; a fish exec puts in its place
+# says neither again. fish's own welcome is left out unless you set a greeting of your own.
+if test "$__perilune_fetch" = 1; and not set -q __perilune_again
     command $__perilune_peri fetch --appearance (__perilune_appearance)
 end
 set -q fish_greeting; or set -g fish_greeting ''
 
-command $__perilune_peri doctor --brief
+set -q __perilune_again; or command $__perilune_peri doctor --brief
 
 # A PATH entry that is a file can never hold a command, yet it makes fish report every
 # unknown command as a PATH error and skip its typo suggestions.

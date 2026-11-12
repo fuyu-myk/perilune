@@ -6,7 +6,7 @@ mod support;
 use std::path::Path;
 use std::time::Duration;
 
-use support::{VirtualTerminal, sandbox, start_fish, start_shell_with};
+use support::{VirtualTerminal, sandbox, start_fish, start_shell, start_shell_with};
 
 #[test]
 fn the_plugin_draws_the_two_line_prompt_and_collapses_old_ones() {
@@ -562,7 +562,66 @@ fn the_mark_key_is_never_printed_to_a_terminal() {
     terminal.wait_for("❯");
     terminal.type_line("$PERILUNE_BIN mark-key; echo status-$status");
     terminal.wait_for("never to a terminal");
-    terminal.wait_for("status-1");
+    let screen = terminal.wait_for("status-1");
+    let key = perilune_client::Connection::open(&paths, id)
+        .and_then(|mut connection| connection.mark_key())
+        .expect("the host answers")
+        .expect("a key");
+    assert!(!screen.contains(key.as_str()), "{screen}");
     terminal.assert_mark_key_hidden();
+    terminal.type_line("exit");
+}
+
+/// A fish started inside the session's fish is not the session's shell: it goes on as
+/// plain fish, and only the command that started it is reported.
+#[test]
+fn a_fish_started_inside_reports_nothing_of_its_own() {
+    let (root, paths) = sandbox();
+    let Some(id) = start_fish(&paths, root.path()) else {
+        return;
+    };
+    let mut terminal = VirtualTerminal::attach(&paths, id);
+    terminal.wait_for("❯");
+    terminal.type_line("fish");
+    std::thread::sleep(Duration::from_millis(1500));
+    terminal.type_line("false");
+    terminal.type_line("true");
+    terminal.type_line("exit");
+    let records = records_once(&mut terminal, 1);
+    assert_eq!(records, [("fish".to_owned(), Some(0))]);
+    terminal.type_line("exit");
+}
+
+/// Nor is a fish started inside a zsh session with the plugin's folder on its
+/// `XDG_DATA_DIRS`: it never takes itself for a session's shell, nor asks for the key.
+#[test]
+fn a_fish_inside_another_shells_session_never_loads_the_plugin() {
+    let (root, paths) = sandbox();
+    let Some(fish) = support::fish() else {
+        return;
+    };
+    let Some(id) = start_shell(&paths, root.path(), std::path::PathBuf::from("/bin/zsh")) else {
+        return;
+    };
+    let mut terminal = VirtualTerminal::attach(&paths, id);
+    terminal.wait_for("❯");
+    // Where a fish session would have put the plugin.
+    let plugin = paths
+        .shell_integration_dir()
+        .join(perilune_config::integration::FISH_RELATIVE_PATH);
+    std::fs::create_dir_all(plugin.parent().expect("a folder")).unwrap();
+    std::fs::write(&plugin, perilune_config::integration::FISH).unwrap();
+    let line = format!(
+        "XDG_DATA_DIRS='{}:/usr/share' {}",
+        paths.shell_integration_dir().display(),
+        fish.display()
+    );
+    terminal.type_line(&line);
+    std::thread::sleep(Duration::from_millis(1500));
+    terminal.type_line("false");
+    terminal.type_line("true");
+    terminal.type_line("exit");
+    let records = records_once(&mut terminal, 1);
+    assert_eq!(records, [(line, Some(0))]);
     terminal.type_line("exit");
 }
