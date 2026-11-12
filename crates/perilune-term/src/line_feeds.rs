@@ -11,8 +11,8 @@ use alacritty_terminal::term::cell::Cell;
 use alacritty_terminal::vte::ansi::cursor_icon::CursorIcon;
 use alacritty_terminal::vte::ansi::{
     Attr, CharsetIndex, ClearMode, CursorShape, CursorStyle, Handler, Hyperlink, KeyboardModes,
-    KeyboardModesApplyBehavior, LineClearMode, Mode, ModifyOtherKeys, PrivateMode, Rgb,
-    ScpCharPath, ScpUpdateMode, StandardCharset, TabulationClearMode,
+    KeyboardModesApplyBehavior, LineClearMode, Mode, ModifyOtherKeys, NamedPrivateMode,
+    PrivateMode, Rgb, ScpCharPath, ScpUpdateMode, StandardCharset, TabulationClearMode,
 };
 
 /// Hears each line feed the terminal runs, and how the rows on screen move.
@@ -111,7 +111,34 @@ impl<L: EventListener> Watched<'_, L> {
     }
 }
 
-/// Passes on methods that touch neither the grid nor the cursor.
+/// Whether setting or resetting `mode` can take the cursor to another row or rewrite the
+/// screen: switching screens, origin mode, which homes the cursor, and column mode, which
+/// clears the screen. Programs toggle the others as they draw, as when hiding the cursor.
+fn moves_rows(mode: PrivateMode) -> bool {
+    use NamedPrivateMode::*;
+    match mode {
+        PrivateMode::Named(SwapScreenAndSetRestoreCursor | Origin | ColumnMode) => true,
+        PrivateMode::Named(
+            CursorKeys
+            | LineWrap
+            | BlinkingCursor
+            | ShowCursor
+            | ReportMouseClicks
+            | ReportCellMouseMotion
+            | ReportAllMouseMotion
+            | ReportFocusInOut
+            | Utf8Mouse
+            | SgrMouse
+            | AlternateScroll
+            | UrgencyHints
+            | BracketedPaste
+            | SyncUpdate,
+        )
+        | PrivateMode::Unknown(_) => false,
+    }
+}
+
+/// Passes on methods that touch neither the grid nor where the cursor is.
 macro_rules! delegate {
     ($($name:ident($($arg:ident: $ty:ty),*);)*) => {
         $(fn $name(&mut self, $($arg: $ty),*) {
@@ -265,6 +292,20 @@ impl<L: EventListener> Handler for Watched<'_, L> {
         }
     }
 
+    fn set_private_mode(&mut self, mode: PrivateMode) {
+        self.term.set_private_mode(mode);
+        if moves_rows(mode) {
+            self.extent = None;
+        }
+    }
+
+    fn unset_private_mode(&mut self, mode: PrivateMode) {
+        self.term.unset_private_mode(mode);
+        if moves_rows(mode) {
+            self.extent = None;
+        }
+    }
+
     fn reset_state(&mut self) {
         self.term.reset_state();
         let lines = i32::try_from(self.term.screen_lines()).unwrap_or(i32::MAX);
@@ -287,8 +328,7 @@ impl<L: EventListener> Handler for Watched<'_, L> {
         clear_line(mode: LineClearMode);
     }
 
-    // Private modes swap screens, home the cursor or clear the grid, and insert mode
-    // pushes text along the row ahead of the cursor.
+    // Insert mode pushes text along the row ahead of the cursor.
     anywhere! {
         goto(line: i32, col: usize);
         goto_line(line: i32);
@@ -298,8 +338,6 @@ impl<L: EventListener> Handler for Watched<'_, L> {
         move_down_and_cr(row: usize);
         move_up_and_cr(row: usize);
         restore_cursor_position();
-        set_private_mode(mode: PrivateMode);
-        unset_private_mode(mode: PrivateMode);
         decaln();
         set_mode(mode: Mode);
     }

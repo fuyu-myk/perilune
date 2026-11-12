@@ -368,9 +368,7 @@ impl Reader {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         marks.before_output(bytes);
         let source = &self.source;
-        let on_segment = |term: &mut Term<PaneListener>,
-                          segment: &[u8],
-                          marker: Option<&Marker>| {
+        let on_segment = |term: &Term<PaneListener>, segment: &[u8], marker: Option<&Marker>| {
             marks.observe(term, segment.len(), marker);
             source.set(source.get().after(term, marker));
             match marker {
@@ -432,7 +430,10 @@ impl Reader {
             None => screen.feed(bytes, on_segment),
         }
         drop(marks);
-        crate::copy_mode::apply::clamp(screen.term_mut());
+        // Reaching into the terminal costs a watcher what it knew of the cursor's row.
+        if crate::copy_mode::apply::is_on(screen.term()) {
+            crate::copy_mode::apply::clamp(screen.term_mut());
+        }
         let alternate = screen.term().mode().contains(TermMode::ALT_SCREEN);
         if self.tui.swap(alternate, Ordering::AcqRel) != alternate {
             events::send(AppEvent::Tui(self.id));

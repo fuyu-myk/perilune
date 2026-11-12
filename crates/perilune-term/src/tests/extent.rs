@@ -259,6 +259,14 @@ fn text_wrapping_onto_a_row_scrolled_in_is_followed() {
 }
 
 #[test]
+fn a_mode_that_moves_no_rows_keeps_the_extent() {
+    // A progress bar hiding the cursor while it draws.
+    let text = "a\r\nb\r\nc\r\n\x1b[?25lab\x1b[?25h\x1b[?2004h\r\n";
+    let extents = run((10, 3), 100, &[out(text)], usize::MAX);
+    assert_eq!(extents.seen.last(), Some(&Some(2)));
+}
+
+#[test]
 fn anything_a_watcher_did_not_follow_leaves_the_extent_unknown() {
     let mut screen = screen(10, 3);
     let mut extents = Extents::default();
@@ -345,6 +353,9 @@ const SEQUENCES: &[&str] = &[
     "\x1b[c",
     "\x1b[?2026h",
     "\x1b[?2026l",
+    "\x1b[?25l",
+    "\x1b[?2004h",
+    "\x1b[?1000h",
 ];
 
 /// A xorshift generator, so random runs are the same every time.

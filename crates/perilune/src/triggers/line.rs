@@ -132,17 +132,21 @@ fn read_into<T>(term: &Term<T>, start: Line, extent: Option<usize>, sink: &mut i
         // it would cost as much as text in a wide pane, and are trimmed anyway. Finding
         // that character means looking from the row's end, so the cursor's row is read
         // only as far as it was written, when that is known.
-        let end = if wrapped {
-            grid.columns()
-        } else if let Some(extent) = extent.filter(|_| at == cursor) {
-            extent.min(grid.columns())
-        } else {
-            row.line_length().0
+        let bound = extent.filter(|_| !wrapped && at == cursor);
+        let end = match bound {
+            Some(extent) => extent.min(grid.columns()),
+            None if wrapped => grid.columns(),
+            None => row.line_length().0,
         };
+        // Blanks read past the text are not charged, as finding where it ends never was.
+        let mut text_end = 0;
         read.cost += 1;
         for column in 0..end {
             let cell = &row[Column(column)];
             read.cost += 1;
+            if cell.c != ' ' || cell.zerowidth().is_some_and(|marks| !marks.is_empty()) {
+                text_end = column + 1;
+            }
             if cell
                 .flags
                 .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
@@ -159,6 +163,9 @@ fn read_into<T>(term: &Term<T>, start: Line, extent: Option<usize>, sink: &mut i
                 read.cost += 1;
                 sink.push(*mark, point);
             }
+        }
+        if bound.is_some() {
+            read.cost -= end - text_end;
         }
         read.last = at;
         // Whole rows are read, so the next piece of a longer line starts on a row.
@@ -231,10 +238,19 @@ pub(crate) mod tests {
     fn the_cursors_row_is_read_only_as_far_as_it_was_written() {
         let screen = screen(250, 3, b"ok 12\r\nnext");
         let mut text = String::new();
-        let read = read_text(screen.term(), Line(1), Some(5), &mut text);
-        assert_eq!((text.as_str(), read.cost), ("next", 1 + 5));
+        read_text(screen.term(), Line(1), Some(2), &mut text);
+        assert_eq!(text, "ne");
         let read = read_text(screen.term(), Line(0), Some(1), &mut text);
         assert_eq!((text.as_str(), read.cost), ("ok 12", 1 + 5), "another row");
+    }
+
+    #[test]
+    fn blanks_read_past_a_rows_text_cost_nothing() {
+        // Moved on without writing, as a program padding a line does.
+        let screen = screen(250, 3, b"next\x1b[200C");
+        let mut text = String::new();
+        let read = read_text(screen.term(), Line(0), Some(205), &mut text);
+        assert_eq!((text.as_str(), read.cost), ("next", 1 + 4));
     }
 
     /// Each line a line feed finishes, read as far as its row was written and in full.

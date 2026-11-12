@@ -126,11 +126,7 @@ impl<L: EventListener + Clone> Screen<L> {
 
     /// Feeds output in segments that each end at a marker (the last segment may
     /// have none), so callers see the grid exactly as it was when the shell emitted it.
-    pub fn feed(
-        &mut self,
-        bytes: &[u8],
-        on_segment: impl FnMut(&mut Term<L>, &[u8], Option<&Marker>),
-    ) {
+    pub fn feed(&mut self, bytes: &[u8], on_segment: impl FnMut(&Term<L>, &[u8], Option<&Marker>)) {
         self.feed_inner(bytes, on_segment, None);
     }
 
@@ -138,7 +134,7 @@ impl<L: EventListener + Clone> Screen<L> {
     pub fn feed_watching(
         &mut self,
         bytes: &[u8],
-        on_segment: impl FnMut(&mut Term<L>, &[u8], Option<&Marker>),
+        on_segment: impl FnMut(&Term<L>, &[u8], Option<&Marker>),
         feeds: &mut dyn LineFeeds<L>,
     ) {
         self.feed_inner(bytes, on_segment, Some(feeds));
@@ -147,7 +143,7 @@ impl<L: EventListener + Clone> Screen<L> {
     fn feed_inner<'f>(
         &mut self,
         bytes: &[u8],
-        mut on_segment: impl FnMut(&mut Term<L>, &[u8], Option<&Marker>),
+        mut on_segment: impl FnMut(&Term<L>, &[u8], Option<&Marker>),
         mut feeds: Option<&mut (dyn LineFeeds<L> + 'f)>,
     ) {
         self.changed();
@@ -297,20 +293,20 @@ impl<L: EventListener + Clone> Screen<L> {
     fn feed_text<'f>(
         &mut self,
         bytes: &[u8],
-        on_segment: &mut impl FnMut(&mut Term<L>, &[u8], Option<&Marker>),
+        on_segment: &mut impl FnMut(&Term<L>, &[u8], Option<&Marker>),
         mut feeds: Option<&mut (dyn LineFeeds<L> + 'f)>,
     ) {
         let mut start = 0;
         for (end, marker) in self.markers.scan(bytes) {
             self.advance_watching(&bytes[start..end], feeds.as_deref_mut());
             self.track_prompt(&bytes[start..end], Some(&marker));
-            on_segment(&mut self.term, &bytes[start..end], Some(&marker));
+            on_segment(&self.term, &bytes[start..end], Some(&marker));
             start = end;
         }
         if start < bytes.len() {
             self.advance_watching(&bytes[start..], feeds);
             self.track_prompt(&bytes[start..], None);
-            on_segment(&mut self.term, &bytes[start..], None);
+            on_segment(&self.term, &bytes[start..], None);
         }
     }
 
@@ -350,7 +346,7 @@ impl<L: EventListener + Clone> Screen<L> {
                     term: &mut self.term,
                     feeds,
                     region: self.parsed_region,
-                    extent: self.extent,
+                    extent: self.extent.take(),
                 };
                 self.parser.advance(&mut watched, bytes);
                 followed = Some(watched.region);
@@ -389,7 +385,7 @@ impl<L: EventListener + Clone> Screen<L> {
                     term: &mut self.term,
                     feeds,
                     region: self.parsed_region,
-                    extent: self.extent,
+                    extent: self.extent.take(),
                 };
                 self.parser.stop_sync(&mut watched);
                 (Some(watched.region), watched.extent)
