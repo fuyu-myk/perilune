@@ -205,6 +205,10 @@ impl Connection {
     /// tidied to compare with. Hosts older than this end the connection on the question,
     /// which reads as none, so ask it last on a connection of its own.
     pub fn local_names(&mut self) -> Result<Vec<String>> {
+        // A remote session's proxy asked with the mark key, so the link never does.
+        if let Link::Ssh(ssh) = &self.link {
+            return Ok(ssh.local_names().to_vec());
+        }
         match self.request(&ClientMessage::QueryLocalNames) {
             Ok(HostMessage::LocalNames(names)) => Ok(local_names::tidy(&names)),
             Ok(_) => Err(ClientError::UnexpectedReply),

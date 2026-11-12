@@ -189,6 +189,7 @@ impl Pane {
             Origin::Remote(remote) => Some(Machine {
                 host: remote.host.clone(),
                 hostname: None,
+                local_names: Vec::new(),
                 reported: None,
                 owner: remote.owner,
                 asked: match &remote.request {

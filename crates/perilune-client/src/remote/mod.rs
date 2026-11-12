@@ -13,7 +13,7 @@ mod ssh_config;
 
 use perilune_proto::{
     HostAlias, PROTOCOL_VERSION, PROXY_VERSION, ProxyHello, ProxyReply, ProxyRequest,
-    ProxyVersions, REFRESHABLE_ENV, decode, read_frame, read_payload, write_frame,
+    ProxyVersions, REFRESHABLE_ENV, decode, decode_proxy_reply, read_payload, write_frame,
 };
 
 pub use error::RemoteError;
@@ -54,11 +54,17 @@ impl Connection {
         };
         let reply = write_frame(&mut link, &request)
             .map_err(ClientError::from)
-            .and_then(|()| read_frame(&mut link)?.ok_or(ClientError::Closed))
+            .and_then(|()| read_payload(&mut link)?.ok_or(ClientError::Closed))
+            .and_then(|payload| Ok(decode_proxy_reply(&payload)?))
             .map_err(|err| link.explain(err))?;
         let ready = match reply {
-            ProxyReply::Ready { id, mark_key } if wanted.is_none_or(|wanted| wanted == id) => {
+            ProxyReply::Ready {
+                id,
+                mark_key,
+                local_names,
+            } if wanted.is_none_or(|wanted| wanted == id) => {
                 link.set_mark_key(mark_key);
+                link.set_local_names(crate::local_names::tidy(&local_names));
                 id
             }
             ProxyReply::Ready { .. } => return Err(ClientError::UnexpectedReply),

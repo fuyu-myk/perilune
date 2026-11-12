@@ -256,6 +256,7 @@ impl App {
             return;
         };
         machine.hostname = Some(arrival.hostname);
+        machine.local_names = arrival.local_names;
         let host = machine.host.clone();
         if arrival.linger_warning && self.remote.warned_linger.insert(host.clone()) {
             self.notice = Some(linger_notice(&host).into());

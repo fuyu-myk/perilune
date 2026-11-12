@@ -37,10 +37,11 @@ pub fn run(paths: &Paths) -> Result<ExitCode> {
         read_frame(&mut input)?.context("the app left before asking for a session")?;
     let (reply, found) = match answer(paths, request) {
         Ok(Some(found)) => {
-            let mark_key = mark_key(paths, found.id);
+            let (mark_key, local_names) = vouched(paths, found.id);
             let ready = ProxyReply::Ready {
                 id: found.id,
                 mark_key,
+                local_names,
             };
             (ready, Some(found))
         }
@@ -67,17 +68,30 @@ struct Found {
     started: bool,
 }
 
-/// Asked on a connection of its own, so a host older than mark keys, which ends the
-/// connection on the question, ends only that one.
-fn mark_key(paths: &Paths, id: SessionId) -> Option<MarkKey> {
-    match Connection::open(paths, id).and_then(|mut connection| connection.mark_key()) {
+/// The session's mark key, then the names its machine went by, asked on a connection of
+/// their own, so a host older than either, which ends the connection on the question,
+/// ends only that one.
+fn vouched(paths: &Paths, id: SessionId) -> (Option<MarkKey>, Vec<String>) {
+    let mut connection = match Connection::open(paths, id) {
+        Ok(connection) => connection,
+        Err(err) => {
+            eprintln!("peri proxy: could not ask session {id} its mark key: {err}");
+            return (None, Vec::new());
+        }
+    };
+    let mark_key = match connection.mark_key() {
         Ok(key) => key,
         Err(err) => {
             // Its commands still run; none can be copied.
             eprintln!("peri proxy: no mark key from session {id}: {err}");
-            None
+            return (None, Vec::new());
         }
-    }
+    };
+    let local_names = connection.local_names().unwrap_or_else(|err| {
+        eprintln!("peri proxy: session {id} named no machine: {err}");
+        Vec::new()
+    });
+    (mark_key, local_names)
 }
 
 /// How often, and how far apart, ending a session is tried before giving up: a host

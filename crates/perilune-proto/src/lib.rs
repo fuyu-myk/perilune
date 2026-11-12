@@ -21,7 +21,7 @@ pub use mark_key::{InvalidMarkKey, MarkKey};
 pub use owner::OwnerToken;
 pub use proxy::{
     PROXY_EXIT_NO_OWNERS, PROXY_MAGIC, PROXY_VERSION, ProxyHello, ProxyReply, ProxyRequest,
-    ProxyVersions, RemoteSpawn, SpawnColors,
+    ProxyVersions, RemoteSpawn, SpawnColors, decode_proxy_reply,
 };
 pub use viewers::{
     AttachRole, MAX_VIEWER_LABEL, MAX_VIEWERS, Viewer, ViewerId, Viewers, decode_client,

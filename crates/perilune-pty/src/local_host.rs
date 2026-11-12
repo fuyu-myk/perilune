@@ -15,15 +15,17 @@ pub fn nodename() -> String {
 /// `localhost` always do, and a name matches in full or by the part before its first
 /// dot, either way ignoring ASCII case.
 pub fn is_host_among<'a>(host: &str, names: impl IntoIterator<Item = &'a str>) -> bool {
-    host.is_empty()
-        || host == "localhost"
-        || names.into_iter().any(|name| {
-            name.eq_ignore_ascii_case(host)
-                || name
-                    .split('.')
-                    .next()
-                    .is_some_and(|short| short.eq_ignore_ascii_case(host))
-        })
+    host.is_empty() || host == "localhost" || names.into_iter().any(|name| is_named(host, name))
+}
+
+/// Whether `host` is `name` in full or by the part before its first dot, ignoring ASCII
+/// case.
+pub fn is_named(host: &str, name: &str) -> bool {
+    name.eq_ignore_ascii_case(host)
+        || name
+            .split('.')
+            .next()
+            .is_some_and(|short| short.eq_ignore_ascii_case(host))
 }
 
 /// Whether a host name from an OSC 7 report means this machine, by the name it has now.

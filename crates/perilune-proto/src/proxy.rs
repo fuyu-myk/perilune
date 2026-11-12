@@ -1,18 +1,20 @@
 //! What `peri proxy` and the app say before a remote link carries a session's frames.
 //!
 //! The proxy writes [`PROXY_MAGIC`] and a [`ProxyHello`] frame, reads one
-//! [`ProxyRequest`] frame and answers with a [`ProxyReply`]. After `Ready` it copies
-//! bytes unchanged between the link and the session's socket.
+//! [`ProxyRequest`] frame and answers with a [`ProxyReply`], read with
+//! [`decode_proxy_reply`]. After `Ready` it copies bytes unchanged between the link and
+//! the session's socket.
 
 use serde::{Deserialize, Serialize};
 
-use crate::{MarkKey, SessionId, SessionName, WinSize};
+use crate::{FrameError, MarkKey, SessionId, SessionName, WinSize};
 
 /// Starts the proxy's output. Text a shell's startup files print comes before it, and the
 /// leading NUL never appears in such text.
 pub const PROXY_MAGIC: [u8; 8] = *b"\0PERIPXY";
 
-/// The shape of the messages in this module. Both ends must agree exactly.
+/// The shape of the messages in this module. Both ends must agree, save for fields added
+/// at the end of `Ready`, which [`decode_proxy_reply`] reads either way.
 pub const PROXY_VERSION: u16 = 6;
 
 /// What the proxy exits with when the session's host hangs up on an `AttachAs` without
@@ -90,9 +92,37 @@ pub enum ProxyReply {
     Ready {
         id: SessionId,
         mark_key: Option<MarkKey>,
+        /// The names the session's machine went by, asked with its mark key. Added last,
+        /// so apps from before them read the rest and skip them.
+        local_names: Vec<String>,
     },
     NoSession,
     Error(String),
+}
+
+/// A `Ready` as proxies sent it before local names.
+#[derive(Deserialize)]
+enum ReadyBeforeNames {
+    Ready {
+        id: SessionId,
+        mark_key: Option<MarkKey>,
+    },
+}
+
+/// Reads a proxy's reply, taking a `Ready` from a proxy before local names as naming none.
+pub fn decode_proxy_reply(payload: &[u8]) -> Result<ProxyReply, FrameError> {
+    let err = match crate::decode::<ProxyReply>(payload) {
+        Ok(reply) => return Ok(reply),
+        Err(err) => err,
+    };
+    match postcard::take_from_bytes::<ReadyBeforeNames>(payload) {
+        Ok((ReadyBeforeNames::Ready { id, mark_key }, [])) => Ok(ProxyReply::Ready {
+            id,
+            mark_key,
+            local_names: Vec::new(),
+        }),
+        _ => Err(err),
+    }
 }
 
 #[cfg(test)]
@@ -137,7 +167,11 @@ mod tests {
         let mut wire = Vec::new();
         write_frame(&mut wire, &hello()).unwrap();
         write_frame(&mut wire, &request).unwrap();
-        let ready = ProxyReply::Ready { id, mark_key: None };
+        let ready = ProxyReply::Ready {
+            id,
+            mark_key: None,
+            local_names: vec!["devbox.lan".into()],
+        };
         write_frame(&mut wire, &ready).unwrap();
         let mut reader = wire.as_slice();
         assert_eq!(
@@ -176,6 +210,75 @@ mod tests {
         );
         wire.truncate(4);
         assert!(read_payload(&mut wire.as_slice()).is_err());
+    }
+
+    /// The replies as proxies before local names wrote them.
+    #[derive(Serialize, Deserialize, Debug, PartialEq)]
+    enum OlderReply {
+        Ready {
+            id: SessionId,
+            mark_key: Option<MarkKey>,
+        },
+        NoSession,
+        Error(String),
+    }
+
+    fn payload<T: Serialize>(message: &T) -> Vec<u8> {
+        encode(message).unwrap()[4..].to_vec()
+    }
+
+    #[test]
+    fn apps_before_local_names_read_a_ready_and_skip_them() {
+        let id: SessionId = "abcdefgh".parse().unwrap();
+        let mark_key = Some(MarkKey::random().unwrap());
+        let ready = ProxyReply::Ready {
+            id,
+            mark_key: mark_key.clone(),
+            local_names: vec!["devbox.lan".into(), "devbox-old.lan".into()],
+        };
+        let bytes = payload(&ready);
+        assert_eq!(decode_proxy_reply(&bytes).unwrap(), ready);
+        assert_eq!(
+            decode::<OlderReply>(&bytes).unwrap(),
+            OlderReply::Ready { id, mark_key }
+        );
+    }
+
+    #[test]
+    fn a_ready_from_a_proxy_before_local_names_names_none() {
+        let id: SessionId = "abcdefgh".parse().unwrap();
+        for mark_key in [None, Some(MarkKey::random().unwrap())] {
+            let older = OlderReply::Ready {
+                id,
+                mark_key: mark_key.clone(),
+            };
+            assert_eq!(
+                decode_proxy_reply(&payload(&older)).unwrap(),
+                ProxyReply::Ready {
+                    id,
+                    mark_key,
+                    local_names: Vec::new(),
+                }
+            );
+        }
+        let refused = OlderReply::Error("no".into());
+        assert_eq!(
+            decode_proxy_reply(&payload(&refused)).unwrap(),
+            ProxyReply::Error("no".into())
+        );
+        assert_eq!(
+            decode_proxy_reply(&payload(&OlderReply::NoSession)).unwrap(),
+            ProxyReply::NoSession
+        );
+    }
+
+    #[test]
+    fn a_cut_short_ready_is_still_malformed() {
+        let id: SessionId = "abcdefgh".parse().unwrap();
+        let bytes = payload(&OlderReply::Ready { id, mark_key: None });
+        assert!(decode_proxy_reply(&bytes[..bytes.len() - 1]).is_err());
+        assert!(decode_proxy_reply(&[]).is_err());
+        assert!(decode_proxy_reply(&[9]).is_err());
     }
 
     #[test]

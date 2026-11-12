@@ -723,6 +723,24 @@ fn the_proxy_asks_the_mark_key_so_the_link_never_does() {
 }
 
 #[test]
+fn the_proxy_asks_the_local_names_so_the_link_never_does() {
+    let Some(remote) = Remote::new() else {
+        return;
+    };
+    let (mut connection, _) = remote
+        .connect("devbox", ProxyRequest::Spawn(spawn()))
+        .unwrap();
+    let id = connection.info().id;
+    let over_link = connection.local_names().unwrap();
+    let mut here = Connection::open(&remote.paths(), id).unwrap();
+    here.mark_key().unwrap();
+    assert_eq!(over_link, here.local_names().unwrap());
+    assert_eq!(over_link, [perilune_pty::nodename()]);
+    // The link is still the session's, as no question reached its host.
+    assert_eq!(connection.query_info().unwrap().id, id);
+}
+
+#[test]
 fn a_stalled_proxy_is_declared_dead() {
     let Some(remote) = Remote::new() else {
         return;

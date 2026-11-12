@@ -15,6 +15,8 @@ use super::reconnect::Way;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Arrival {
     pub hostname: String,
+    /// The names the session's machine went by, which its shell may still report.
+    pub local_names: Vec<String>,
     /// Logging out of the host everywhere would end its sessions.
     pub linger_warning: bool,
 }
@@ -25,6 +27,8 @@ pub struct Arrival {
 pub struct Machine {
     pub host: HostAlias,
     pub hostname: Option<String>,
+    /// The names the session's host says its machine went by, the shell's among them.
+    pub local_names: Vec<String>,
     /// The machine the shell last said it is on, reporting its folder.
     pub reported: Option<String>,
     /// The token the pane attaches its session with, kept for the next launch.
@@ -35,17 +39,16 @@ pub struct Machine {
 
 impl Machine {
     /// Whether the shell last said it is on the session's own machine, by the name its
-    /// proxy gave, so Run Again types to that shell and not one it reached with ssh.
+    /// proxy gave or one its host says the machine went by, so Run Again types to that
+    /// shell and not one it reached with ssh.
     pub fn shell_at_home(&self) -> bool {
         let (Some(name), Some(reported)) = (&self.hostname, &self.reported) else {
             return false;
         };
         !reported.is_empty()
-            && (name.eq_ignore_ascii_case(reported)
-                || name
-                    .split('.')
-                    .next()
-                    .is_some_and(|short| short.eq_ignore_ascii_case(reported)))
+            && std::iter::once(name)
+                .chain(&self.local_names)
+                .any(|name| perilune_pty::is_named(reported, name))
     }
 }
 
@@ -85,6 +88,7 @@ impl Reader {
         // trusted for this pane alone: its commands can be copied, and run again while its
         // shell is on the host itself.
         let key = connection.mark_key()?;
+        let local_names = connection.local_names()?;
         self.marks
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -109,6 +113,7 @@ impl Reader {
             reattach: None,
             arrival: Some(Arrival {
                 hostname: hello.hostname,
+                local_names,
                 linger_warning: hello.linger_warning,
             }),
         })
@@ -257,6 +262,7 @@ mod tests {
         let machine = |hostname: Option<&str>, reported: Option<&str>| Machine {
             host: "devbox".parse().unwrap(),
             hostname: hostname.map(Into::into),
+            local_names: Vec::new(),
             reported: reported.map(Into::into),
             owner: None,
             asked: None,
@@ -271,6 +277,24 @@ mod tests {
         ] {
             let away = machine(hostname, reported);
             assert!(!away.shell_at_home(), "{hostname:?} {reported:?}");
+        }
+    }
+
+    #[test]
+    fn a_shell_going_by_a_name_its_machine_had_is_at_home() {
+        let machine = |reported: &str| Machine {
+            host: "devbox".parse().unwrap(),
+            hostname: Some("devbox-new.lan".into()),
+            local_names: vec!["devbox-old.lan".into(), "devbox-new.lan".into()],
+            reported: Some(reported.into()),
+            owner: None,
+            asked: None,
+        };
+        for home in ["devbox-old.lan", "DEVBOX-OLD", "devbox-new"] {
+            assert!(machine(home).shell_at_home(), "{home}");
+        }
+        for away in ["inner", "", "localhost", "devbox"] {
+            assert!(!machine(away).shell_at_home(), "{away}");
         }
     }
 

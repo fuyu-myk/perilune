@@ -201,6 +201,8 @@ pub(crate) struct SshLink {
     deadline: Option<mpsc::Sender<()>>,
     /// The session's mark key, which the proxy asked its host for.
     mark_key: Option<MarkKey>,
+    /// The names the session's machine went by, which the proxy asked with the key.
+    local_names: Vec<String>,
     /// Last, so it acts once the input above has closed.
     closer: Closer,
 }
@@ -261,6 +263,7 @@ impl SshLink {
             writer: Some(writer),
             deadline: Some(deadline),
             mark_key: None,
+            local_names: Vec::new(),
         })
     }
 
@@ -274,6 +277,14 @@ impl SshLink {
 
     pub(crate) fn set_mark_key(&mut self, key: Option<MarkKey>) {
         self.mark_key = key;
+    }
+
+    pub(crate) fn local_names(&self) -> &[String] {
+        &self.local_names
+    }
+
+    pub(crate) fn set_local_names(&mut self, names: Vec<String>) {
+        self.local_names = names;
     }
 
     /// Skips what the remote's startup files printed, up to the proxy's greeting.

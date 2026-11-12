@@ -22,7 +22,7 @@ use rustix::fs::{Mode, OFlags};
 use rustix::pty::OpenptFlags;
 use rustix::termios::{self, InputModes, OptionalActions, Winsize};
 
-pub use local_host::{is_host_among, is_local_host, nodename};
+pub use local_host::{is_host_among, is_local_host, is_named, nodename};
 pub use process::{process_args, process_name};
 pub use table::{ProcessEntry, own_processes, process_cwd, process_path};
 
