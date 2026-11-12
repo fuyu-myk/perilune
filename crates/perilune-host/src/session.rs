@@ -26,6 +26,7 @@ use crate::shell_env::shell_command;
 use crate::socket;
 
 mod agents;
+mod exec;
 mod lagging;
 mod owner;
 mod typed;
@@ -65,6 +66,8 @@ pub enum Event {
     TypeCommand,
     /// Time to look at viewers that fell behind.
     CatchUpViewers,
+    /// The shell ran `exec`.
+    ShellReplaced,
 }
 
 /// How long an ephemeral session waits for its first client.
@@ -89,6 +92,7 @@ pub async fn run(config: HostConfig) -> Result<()> {
     spawn_pty_reader(spawned.pty.reader()?, events.clone());
     let shell_pid = spawned.child.id();
     spawn_child_waiter(spawned.child, events.clone());
+    exec::watch(shell_pid, events.clone());
     let pty_input = spawn_pty_writer(spawned.pty.writer()?);
     tokio::spawn(accept_loop(listener, events.clone()));
     tokio::spawn(socket::keep(
@@ -336,6 +340,7 @@ impl Session {
             }
             Event::AgentTick => self.agents_tick(),
             Event::CatchUpViewers => self.catch_up_viewers(),
+            Event::ShellReplaced => self.on_shell_replaced().await,
             Event::TypeCommand => {
                 if let Some(keys) = self.typed.on_timeout() {
                     self.write_pty(keys);

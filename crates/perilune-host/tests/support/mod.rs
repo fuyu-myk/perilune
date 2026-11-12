@@ -190,8 +190,18 @@ impl VirtualTerminal {
     }
 
     pub fn text(&self) -> String {
+        self.lines_from(0)
+    }
+
+    /// The screen and all the scrollback above it.
+    pub fn all_text(&self) -> String {
+        let history = self.screen.term().grid().history_size() as i32;
+        self.lines_from(-history)
+    }
+
+    fn lines_from(&self, top: i32) -> String {
         let term = self.screen.term();
-        (0..term.screen_lines() as i32)
+        (top..term.screen_lines() as i32)
             .map(|line| {
                 let row = &term.grid()[Line(line)];
                 (0..term.columns())
@@ -316,6 +326,14 @@ impl VirtualTerminal {
     }
 
     /// Fails unless nothing the shell runs can see the session's mark key.
+    /// Fails should the screen or its scrollback ever have shown the session's key, `key`.
+    pub fn assert_never_shown(&mut self, key: &str) {
+        self.type_line("printf 'shown-%s\\n' 42");
+        self.wait_for("shown-42");
+        let shown = self.all_text();
+        assert!(!shown.contains(key), "{shown}");
+    }
+
     pub fn assert_mark_key_hidden(&mut self) {
         self.type_line("echo mark-key-$(env | grep -c PERILUNE_MARK_KEY)");
         self.wait_for("mark-key-0\n");

@@ -1,13 +1,16 @@
 //! PTY ownership for session hosts.
 //!
-//! This is the only Perilune crate that uses `unsafe`: spawning a shell needs a
-//! `pre_exec` hook that makes the PTY its controlling terminal, and macOS has no
-//! safe way to read a process name.
+//! It uses `unsafe` where it must: spawning a shell needs a `pre_exec` hook that makes the
+//! PTY its controlling terminal, macOS has no safe way to read a process name, and
+//! kqueue's calls are unsafe to make.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 
+mod exec;
 mod process;
 mod table;
+
+pub use exec::watch_exec;
 
 use std::ffi::{OsStr, OsString};
 use std::fs::File;

@@ -84,6 +84,12 @@ __perilune_render() {
     __perilune_use_prompt
 }
 
+# Prints a command's start or end with the key, never traced, as tracing would show it.
+__perilune_keyed() {
+    setopt localoptions noxtrace
+    print -n "\e]133;$1${__perilune_mark_key:+;perilune_key=$__perilune_mark_key}\e\\"
+}
+
 __perilune_precmd() {
     __perilune_status=$?
     # Before the first prompt, the status is how the startup files ended, not a command of
@@ -93,7 +99,7 @@ __perilune_precmd() {
         __perilune_status=0
     fi
     if (( __perilune_ran )); then
-        print -n "\e]133;D;${__perilune_status}${__perilune_mark_key:+;perilune_key=$__perilune_mark_key}\e\\"
+        __perilune_keyed "D;${__perilune_status}"
         __perilune_duration=$(( (EPOCHREALTIME - __perilune_started) * 1000 ))
         __perilune_duration=${__perilune_duration%.*}
         __perilune_ran=0
@@ -129,7 +135,7 @@ __perilune_preexec() {
     __perilune_started=$EPOCHREALTIME
     __perilune_ran=1
     __perilune_command="$1"
-    print -n "\e]133;C;cmdline_url=$(__perilune_urlencode "$1")${__perilune_mark_key:+;perilune_key=$__perilune_mark_key}\e\\"
+    __perilune_keyed "C;cmdline_url=$(__perilune_urlencode "$1")"
     if __perilune_wants_hook preexec; then
         ( print -rn -- "$1" | "$__perilune_peri" hook preexec --cwd "$PWD" &>/dev/null & )
     fi

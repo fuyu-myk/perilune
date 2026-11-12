@@ -22,6 +22,20 @@ __perilune_readline=0 __perilune_histcmd=0
 # The app can be moved, replaced or deleted while its shells run. Without peri the shell
 # goes on as plain bash. It says so before the next prompt, where nothing paints over
 # it, and again for each command you type that needs peri.
+# Prints a command's start or end with the key, never traced, as tracing would show it.
+# Bash before 4.4 cannot keep options to a function, so it puts tracing back itself.
+__perilune_keyed() {
+    if (( __perilune_version >= 404 )); then
+        { local -; set +x; } 2>/dev/null
+        printf '\e]133;%s%s\e\\' "$1" "${__perilune_mark_key:+;perilune_key=$__perilune_mark_key}"
+    else
+        local __perilune_xtrace=${-//[^x]/}
+        { set +x; } 2>/dev/null
+        printf '\e]133;%s%s\e\\' "$1" "${__perilune_mark_key:+;perilune_key=$__perilune_mark_key}"
+        [[ -z $__perilune_xtrace ]] || set -x
+    fi
+}
+
 __perilune_present() {
     [[ -x "$__perilune_peri" ]] && return 0
     [[ "${1-}" == --say ]] && __perilune_say_gone
@@ -138,8 +152,7 @@ __perilune_precmd() {
         __perilune_status=0
     fi
     if (( __perilune_ran )); then
-        printf '\e]133;D;%s%s\e\\' "$__perilune_status" \
-            "${__perilune_mark_key:+;perilune_key=$__perilune_mark_key}"
+        __perilune_keyed "D;$__perilune_status"
         __perilune_clock
         __perilune_duration=$(( __perilune_now - __perilune_started ))
         __perilune_ran=0
@@ -276,8 +289,7 @@ __perilune_preexec() {
     __perilune_ran=1
     __perilune_command=$command
     __perilune_urlencode "$command"
-    printf '\e]133;C;cmdline_url=%s%s\e\\' "$__perilune_encoded" \
-        "${__perilune_mark_key:+;perilune_key=$__perilune_mark_key}"
+    __perilune_keyed "C;cmdline_url=$__perilune_encoded"
     if __perilune_wants_hook preexec; then
         : "$(printf '%s' "$command" | "$__perilune_peri" hook preexec --cwd "$PWD" &>/dev/null &)"
     fi
