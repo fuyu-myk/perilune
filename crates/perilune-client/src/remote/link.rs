@@ -26,6 +26,10 @@ const MAX_SKIPPED: usize = 64 * 1024;
 const STDERR_KEPT: usize = 8 * 1024;
 /// How long ssh has to leave on its own once its input is closed.
 const GRACE: Duration = Duration::from_secs(2);
+/// How long ssh has once a link goes before its session is attached: as long as the proxy
+/// may spend ending the session nobody saw, which it tries again while the host is too
+/// busy to answer. Stopping ssh can stop the proxy with it.
+const UNSEEN_GRACE: Duration = Duration::from_secs(20);
 
 /// The last of what ssh wrote to stderr, where it explains failures.
 #[derive(Clone, Default)]
@@ -217,7 +221,7 @@ struct Closer {
 impl Drop for Closer {
     fn drop(&mut self) {
         if self.armed {
-            self.state.process.stop_after(GRACE);
+            self.state.process.stop_after(UNSEEN_GRACE);
         }
     }
 }
