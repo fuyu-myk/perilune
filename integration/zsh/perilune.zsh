@@ -14,6 +14,14 @@ else
     return
 fi
 
+# Loaded without the key, as a zsh exec put in place of the session's shell would be if
+# it loaded this, it asks the session for it, quietly going on without when it cannot.
+if (( ! ${+__perilune_mark_key} )); then
+    typeset -g __perilune_mark_key
+    __perilune_mark_key="$("$__perilune_peri" mark-key 2>/dev/null)" || unset __perilune_mark_key
+    [[ -n "${__perilune_mark_key-}" ]] || unset __perilune_mark_key
+fi
+
 # The app can be moved, replaced or deleted while its shells run. Without peri the shell
 # goes on as plain zsh. It says so before the next prompt, where nothing paints over
 # it, and again for each command you type that needs peri.

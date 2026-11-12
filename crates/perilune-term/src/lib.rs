@@ -17,7 +17,7 @@ pub use filter::ClipboardReadFilter;
 pub use graphics::placeholder;
 pub use graphics::{ImageData, ImageStore, StoredImage};
 pub use line_feeds::LineFeeds;
-pub use markers::{Marker, MarkerScanner, replaces_the_shell};
+pub use markers::{Marker, MarkerScanner};
 pub use snapshot::{ScrollRegion, SnapshotOptions, snapshot, viewport};
 pub use tab_tree::{TabTree, layout_sequence};
 

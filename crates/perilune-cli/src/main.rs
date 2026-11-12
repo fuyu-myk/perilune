@@ -15,6 +15,7 @@ mod import;
 mod layout_cmd;
 mod linger;
 mod log;
+mod mark_key;
 mod pick;
 mod plugin_cmd;
 mod project_env;
@@ -211,6 +212,10 @@ enum Command {
     /// Connect a remote tab to a session on this machine (run by the app over ssh).
     #[command(hide = true)]
     Proxy,
+    /// This session's mark key, for a shell plugin loaded without it (used by the shell
+    /// plugin). Never printed to a terminal.
+    #[command(hide = true)]
+    MarkKey,
 }
 
 fn main() -> ExitCode {
@@ -280,5 +285,6 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Check(args) => check::run(&paths, args),
         Command::Trash { paths } => check::trash(&paths),
         Command::Proxy => proxy::run(&paths),
+        Command::MarkKey => mark_key::run(&paths),
     }
 }

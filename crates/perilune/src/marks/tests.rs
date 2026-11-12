@@ -632,26 +632,25 @@ fn a_background_job_at_the_prompt_names_and_ends_nothing() {
     assert_eq!(make.exit, Some(0));
 }
 
+/// After `exec`, a shell without the key, as one without the plugin is, has its marks
+/// taken as output; one whose plugin fetched the key again has its commands counted.
 #[test]
-fn a_shell_replaced_by_exec_has_its_own_marks_counted_again() {
+fn after_exec_only_a_shell_holding_the_key_has_its_commands_counted() {
     let (mut shown, mut marks) = (screen(40, 12, 100), keyed());
     let exec =
         format!("{PROMPT}exec fish\r\n\x1b]133;C;cmdline_url=exec%20fish;perilune_key={KEY}\x07");
     feed(&mut shown, &mut marks, &exec);
-    assert!(
-        marks
-            .last_command()
-            .is_some_and(|last| last.trusted_and_running())
-    );
     feed(
         &mut shown,
         &mut marks,
         "\x1b]133;A\x07$ \x1b]133;B\x07false\r\n\x1b]133;C;cmdline_url=false\x07\x1b]133;D;1\x07",
     );
-    let last = marks.last_command().expect("false ran");
-    assert_eq!(last.name, None, "the new shell's commands are never named");
-    assert!(last.ended && last.exit == Some(1));
-    assert_eq!(marks.last_ended(), None, "exec fish never said it ended");
+    let last = marks.last_command().expect("exec fish ran");
+    assert_eq!(last.name.as_deref(), Some("exec fish"), "false was output");
+    assert_eq!(marks.last_ended(), None);
+    feed(&mut shown, &mut marks, &command("true", &[]));
+    let ended = marks.last_ended().expect("true ended");
+    assert_eq!((ended.name.as_deref(), ended.exit), (Some("true"), Some(0)));
 }
 
 #[test]
@@ -720,21 +719,4 @@ fn a_keyed_end_alone_puts_unkeyed_marks_in_their_place() {
         "{:?}",
         marks.last_command()
     );
-}
-
-/// A keyed end after `exec` gave way to a new shell ends nothing the exec started: that
-/// command stopped counting when the new shell prompted.
-#[test]
-fn a_keyed_end_after_exec_ends_nothing_the_exec_left() {
-    let (mut shown, mut marks) = (screen(40, 12, 100), keyed());
-    let exec =
-        format!("{PROMPT}exec fish\r\n\x1b]133;C;cmdline_url=exec%20fish;perilune_key={KEY}\x07");
-    feed(&mut shown, &mut marks, &exec);
-    feed(&mut shown, &mut marks, "\x1b]133;A\x07$ ");
-    feed(
-        &mut shown,
-        &mut marks,
-        &format!("\x1b]133;D;0;perilune_key={KEY}\x07"),
-    );
-    assert_eq!(marks.last_ended(), None, "exec fish never said it ended");
 }

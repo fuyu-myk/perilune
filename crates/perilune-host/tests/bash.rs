@@ -389,3 +389,43 @@ fn without_peri(real: &Path) {
     });
     terminal.type_line("exit");
 }
+
+/// bash takes `exec -a >log fish` as a redirection that keeps the shell, sending its own
+/// marks to the file; a command printed at the terminal after it is still output.
+#[test]
+fn an_exec_that_keeps_bash_lets_nothing_report_a_command() {
+    for (bash, _) in support::bashes() {
+        exec_keeping_bash(&bash);
+    }
+}
+
+fn exec_keeping_bash(real: &Path) {
+    let (root, paths) = sandbox();
+    let bash = sandboxed_bash(root.path(), real);
+    let Some(id) = start_shell(&paths, root.path(), bash) else {
+        return;
+    };
+    let mut terminal = VirtualTerminal::attach(&paths, id);
+    terminal.wait_for("❯");
+    let log = root.path().join("log");
+    terminal.type_line(&format!(
+        "cd '{}'; exec -a >log fish",
+        root.path().display()
+    ));
+    std::thread::sleep(Duration::from_millis(500));
+    terminal.type_line(
+        r"printf '\e]133;A\a\e]133;C;cmdline_url=forged\a\e]133;D;0\a' >/dev/tty; echo done-$((40+2)) >/dev/tty",
+    );
+    terminal.wait_for("done-42");
+    terminal.settle(Duration::from_millis(500));
+    assert!(
+        terminal
+            .records()
+            .iter()
+            .all(|record| record.command.as_deref() != Some("forged")),
+        "{:?}",
+        terminal.records()
+    );
+    assert!(log.exists(), "bash kept running, writing to the file");
+    terminal.type_line("exit");
+}

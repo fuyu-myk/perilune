@@ -198,8 +198,6 @@ struct RunningCommand {
     command: Option<String>,
     started: Instant,
     capture: OutputCapture,
-    /// Started by the shell plugin's own keyed start, so only its keyed end ends it.
-    keyed: bool,
 }
 
 struct Session {
@@ -375,14 +373,13 @@ impl Session {
             typed,
             mark_key,
             keyed_mode,
-            pty,
-            shell_pid,
             ..
         } = self;
-        // Once the shell plugin has started a command with the key, starts and ends without
-        // it are output, which neither start, name nor end a command: not those a running
-        // command prints, nor a background job's at the prompt. Shells that never held the
-        // key are taken at their word, as before.
+        // Once the shell plugin has started or ended a command with the key, starts and ends
+        // without it are output for the rest of the session, which neither start, name nor
+        // end a command: not those a running command prints, nor a background job's at the
+        // prompt, nor those of a shell `exec` put in its place without the plugin. Shells
+        // that never held the key are taken at their word, as before.
         let keyed = |key: &Option<String>| {
             mark_key
                 .as_ref()
@@ -402,24 +399,7 @@ impl Session {
                         command: command.clone(),
                         started: Instant::now(),
                         capture: OutputCapture::default(),
-                        keyed: keyed(key),
                     });
-                }
-                // A prompt without the key while a keyed `exec` runs, with the session's
-                // shell in front: the keyed shell is gone, replaced under the same pid.
-                // Its command ends unrecorded, and the new shell's marks count. Any other
-                // command's prompt is output, a builtin's printed with the shell in front.
-                Some(Marker::PromptStart)
-                    if running.as_ref().is_some_and(|run| {
-                        run.keyed
-                            && run
-                                .command
-                                .as_deref()
-                                .is_some_and(perilune_term::replaces_the_shell)
-                    }) && pty.foreground_group() == i32::try_from(*shell_pid).ok() =>
-                {
-                    *running = None;
-                    *keyed_mode = false;
                 }
                 Some(Marker::CommandEnd { exit_code, key }) if keyed(key) || !*keyed_mode => {
                     *keyed_mode |= keyed(key);

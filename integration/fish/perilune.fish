@@ -3,6 +3,12 @@
 status is-interactive; or return
 set -q PERILUNE_SESSION; or return
 set -q __perilune_loaded; and return
+# Only the session's own shell loads this, or a fish exec put in its place under the same
+# pid; a fish started inside it goes on as plain fish.
+if set -q PERILUNE_SHELL_PID; and test "$PERILUNE_SHELL_PID" != "$fish_pid"
+    return
+end
+set -gx PERILUNE_SHELL_PID $fish_pid
 set -g __perilune_loaded 1
 
 # The key the plugin marks commands with stays in this shell; nothing it starts sees it.
@@ -11,21 +17,20 @@ if set -q PERILUNE_MARK_KEY
     set -e PERILUNE_MARK_KEY
 end
 
-if set -q PERILUNE_XDG_DATA_DIRS
-    if test -n "$PERILUNE_XDG_DATA_DIRS"
-        set -gx XDG_DATA_DIRS $PERILUNE_XDG_DATA_DIRS
-    else
-        set -e XDG_DATA_DIRS
-    end
-    set -e PERILUNE_XDG_DATA_DIRS
-end
-
 if set -q PERILUNE_BIN; and test -x "$PERILUNE_BIN"
     set -g __perilune_peri $PERILUNE_BIN
 else if command -sq peri
     set -g __perilune_peri (command -s peri)
 else
     return
+end
+
+# A fish exec put in place of the session's shell starts without the key, so asks the
+# session for it, quietly going on without when it cannot.
+if not set -q __perilune_mark_key
+    set -l key (command $__perilune_peri mark-key 2>/dev/null)
+    and test -n "$key"
+    and set -g __perilune_mark_key $key
 end
 
 # The app can be moved, replaced or deleted while its shells run. Without peri the shell

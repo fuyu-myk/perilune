@@ -35,7 +35,7 @@ const STRIPPED: &[&str] = &[
     "PERILUNE_SOCKET",
     "PERILUNE_ENV_FILE",
     "PERILUNE_BIN",
-    "PERILUNE_XDG_DATA_DIRS",
+    "PERILUNE_SHELL_PID",
     "PERILUNE_ZDOTDIR",
     "PERILUNE_ZSH_PLUGIN",
     "PERILUNE_BASH_PLUGIN",
@@ -128,7 +128,8 @@ fn sibling_binary(name: &str) -> Option<PathBuf> {
 }
 
 /// Puts the fish plugin on `XDG_DATA_DIRS` so fish loads it from `vendor_conf.d`
-/// without touching the user's own config. The plugin restores the original value.
+/// without touching the user's own config. It stays there, so a fish `exec` puts in the
+/// session shell's place loads the plugin too; a fish started inside it does not.
 fn with_fish_integration(command: ShellCommand, paths: &Paths) -> Result<ShellCommand> {
     let root = paths.shell_integration_dir();
     install(&root, integration::FISH_RELATIVE_PATH, integration::FISH)?;
@@ -140,9 +141,7 @@ fn with_fish_integration(command: ShellCommand, paths: &Paths) -> Result<ShellCo
     } else {
         dirs.push(&original);
     }
-    Ok(command
-        .env("XDG_DATA_DIRS", dirs)
-        .env("PERILUNE_XDG_DATA_DIRS", original))
+    Ok(command.env("XDG_DATA_DIRS", dirs))
 }
 
 /// Points `ZDOTDIR` at Perilune's `.zshenv`, which restores the user's own `ZDOTDIR`,

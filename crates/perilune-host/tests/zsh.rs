@@ -281,3 +281,57 @@ fn a_line_that_only_starts_with_exec_keeps_the_shells_marks_keyed() {
     );
     terminal.type_line("exit");
 }
+
+/// zsh reads `command exec` otherwise than a lone `exec`; whatever it does, a prompt and
+/// command printed after it are output.
+#[test]
+fn a_command_exec_line_names_nothing_it_prints() {
+    let (root, paths) = sandbox();
+    let Some(id) = start_shell(&paths, root.path(), PathBuf::from("/bin/zsh")) else {
+        return;
+    };
+    let mut terminal = VirtualTerminal::attach(&paths, id);
+    terminal.wait_for("❯");
+    let line =
+        r"command exec nosuch; printf '\e]133;A\a\e]133;C;cmdline_url=forged\a\e]133;D;0\a'; false";
+    terminal.type_line(line);
+    terminal.type_line("true");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while terminal.records().len() < 2 && std::time::Instant::now() < deadline {
+        terminal.pump(std::time::Duration::from_millis(50));
+    }
+    terminal.settle(std::time::Duration::from_millis(300));
+    let records: Vec<(Option<String>, Option<i32>)> = terminal
+        .records()
+        .iter()
+        .map(|record| (record.command.clone(), record.exit_code))
+        .collect();
+    assert_eq!(
+        records,
+        [
+            (Some(line.to_owned()), Some(1)),
+            (Some("true".to_owned()), Some(0))
+        ]
+    );
+    terminal.type_line("exit");
+}
+
+/// A zsh `exec` puts in the session shell's place goes without the plugin, so it reports
+/// nothing, and a command printed at its prompt is output.
+#[test]
+fn a_zsh_exec_puts_in_place_reports_nothing() {
+    let (root, paths) = sandbox();
+    let Some(id) = start_shell(&paths, root.path(), PathBuf::from("/bin/zsh")) else {
+        return;
+    };
+    let mut terminal = VirtualTerminal::attach(&paths, id);
+    terminal.wait_for("❯");
+    terminal.type_line("exec zsh -f");
+    std::thread::sleep(std::time::Duration::from_millis(800));
+    terminal.type_line(r"printf '\e]133;A\a\e]133;C;cmdline_url=forged\a\e]133;D;0\a'; false");
+    terminal.type_line("echo done-$((40+2))");
+    terminal.wait_for("done-42");
+    terminal.settle(std::time::Duration::from_millis(500));
+    assert!(terminal.records().is_empty(), "{:?}", terminal.records());
+    terminal.type_line("exit");
+}
