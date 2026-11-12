@@ -277,9 +277,13 @@ pub fn closed(app: &mut App, window: window::Id) {
 }
 
 /// The reader learns of focus even before a screen reader asks, so it starts out right.
-pub fn window_focus(app: &App, window: window::Id, focused: bool) {
+/// A window coming to the front keeps trees up for a while, as a key would.
+pub fn window_focus(app: &mut App, window: window::Id, focused: bool) {
     if let Some(key) = app.a11y.keys.get(&window) {
         platform::focus(*key, focused);
+    }
+    if focused && app.a11y.on() {
+        app.a11y.wake(Instant::now());
     }
 }
 
@@ -423,8 +427,9 @@ pub fn note(app: &mut App, message: &Message) {
         app.a11y.check = true;
     }
     // Zoom, Hover Text and Voice Control's numbers follow the user without asking or
-    // acting, so keys and the pointer keep trees up too.
-    if typed || matches!(message, Message::Pointer(..)) {
+    // acting, and AccessKit answers their reads itself, so keys, the pointer and a field
+    // opening over a window keep trees up too.
+    if typed || matches!(message, Message::Pointer(..) | Message::Overlay(..)) {
         app.a11y.wake(Instant::now());
     }
     if let Message::Keyboard(
