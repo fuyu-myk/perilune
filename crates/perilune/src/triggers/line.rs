@@ -96,7 +96,7 @@ impl Sink for TextSink<'_> {
 /// trailing blanks, with the cell each character is drawn in.
 pub fn read<T>(term: &Term<T>, start: Line) -> LineText {
     let mut line = LineText::default();
-    let read = read_into(term, start, &mut line);
+    let read = read_into(term, start, None, &mut line);
     line.last = read.last;
     line.cost = read.cost;
     let kept = line.text.trim_end().len();
@@ -107,16 +107,19 @@ pub fn read<T>(term: &Term<T>, start: Line) -> LineText {
 }
 
 /// Reads as [`read`] does, into `text`, which is cleared first, without the cells.
-pub fn read_text<T>(term: &Term<T>, start: Line, text: &mut String) -> Read {
+/// `extent`, when known, is a column every character on the cursor's row lies before,
+/// and the row is read no further.
+pub fn read_text<T>(term: &Term<T>, start: Line, extent: Option<usize>, text: &mut String) -> Read {
     text.clear();
-    let read = read_into(term, start, &mut TextSink(text, 0));
+    let read = read_into(term, start, extent, &mut TextSink(text, 0));
     let kept = text.trim_end().len();
     text.truncate(kept);
     read
 }
 
-fn read_into<T>(term: &Term<T>, start: Line, sink: &mut impl Sink) -> Read {
+fn read_into<T>(term: &Term<T>, start: Line, extent: Option<usize>, sink: &mut impl Sink) -> Read {
     let grid = term.grid();
+    let cursor = grid.cursor.point.line;
     let mut read = Read {
         last: start,
         cost: 0,
@@ -126,9 +129,13 @@ fn read_into<T>(term: &Term<T>, start: Line, sink: &mut impl Sink) -> Read {
         let row = &grid[at];
         let wrapped = wraps(term, at);
         // A row the line ends on is read only up to its last character: the blanks after
-        // it would cost as much as text in a wide pane, and are trimmed anyway.
+        // it would cost as much as text in a wide pane, and are trimmed anyway. Finding
+        // that character means looking from the row's end, so the cursor's row is read
+        // only as far as it was written, when that is known.
         let end = if wrapped {
             grid.columns()
+        } else if let Some(extent) = extent.filter(|_| at == cursor) {
+            extent.min(grid.columns())
         } else {
             row.line_length().0
         };
@@ -166,7 +173,7 @@ fn read_into<T>(term: &Term<T>, start: Line, sink: &mut impl Sink) -> Read {
 #[cfg(test)]
 pub(crate) mod tests {
     use perilune_term::alacritty_terminal::term::Config;
-    use perilune_term::{Screen, TermSize};
+    use perilune_term::{LineFeeds, Screen, TermSize};
 
     use super::*;
     use crate::pane::PaneListener;
@@ -216,8 +223,72 @@ pub(crate) mod tests {
         let line = read(screen.term(), Line(0));
         assert_eq!((line.text.as_str(), line.cost), ("ok 12", 1 + 5));
         let mut text = String::from("left over");
-        let read = read_text(screen.term(), Line(0), &mut text);
+        let read = read_text(screen.term(), Line(0), None, &mut text);
         assert_eq!((text.as_str(), read.cost), ("ok 12", 1 + 5));
+    }
+
+    #[test]
+    fn the_cursors_row_is_read_only_as_far_as_it_was_written() {
+        let screen = screen(250, 3, b"ok 12\r\nnext");
+        let mut text = String::new();
+        let read = read_text(screen.term(), Line(1), Some(5), &mut text);
+        assert_eq!((text.as_str(), read.cost), ("next", 1 + 5));
+        let read = read_text(screen.term(), Line(0), Some(1), &mut text);
+        assert_eq!((text.as_str(), read.cost), ("ok 12", 1 + 5), "another row");
+    }
+
+    /// Each line a line feed finishes, read as far as its row was written and in full.
+    #[derive(Default)]
+    struct BothWays {
+        known: usize,
+        differ: Vec<(String, String)>,
+    }
+
+    impl<L> LineFeeds<L> for BothWays {
+        fn before(&mut self, term: &Term<L>, extent: Option<usize>) {
+            let start = start_of(term, term.grid().cursor.point.line);
+            let (mut bounded, mut full) = (String::new(), String::new());
+            read_text(term, start, extent, &mut bounded);
+            read_text(term, start, None, &mut full);
+            self.known += usize::from(extent.is_some());
+            if bounded != full {
+                self.differ.push((bounded, full));
+            }
+        }
+    }
+
+    #[test]
+    fn a_line_read_as_far_as_it_was_written_reads_the_same() {
+        let outputs: [&[u8]; 14] = [
+            b"plain\r\nlines\r\nthat\r\nscroll\r\naway\r\n",
+            b"\x1b[8mhidden\x1b[0m text\r\nafter\r\n",
+            "e\u{301}\u{302} marks\r\n\u{301}\r\n".as_bytes(),
+            "wide 中文 text running past the edge\r\n中中中中中中\r\n".as_bytes(),
+            b"abcdefgh\rxy\r\nab\rabcdefgh\r\n",
+            b"\r[#    ] 10%\r[###  ] 50%\r[#####]100%\r\ndone\r\n",
+            b"abcdefgh\r\x1b[3@\r\nabcdefgh\r\x1b[2P\r\nabcdefgh\r\x1b[2X\r\n",
+            b"abcdef\r\x1b[4hxy\x1b[4l\r\n",
+            b"old text\x1b[Anew\r\n\r\n\x1b[Hx\r\ny\r\n",
+            b"\x1b[2;3r\x1b[3Hin a region\r\nmore\r\n\x1b[r",
+            b"\x1b[30;40r\x1b[c\x1b[4Hx\r\ny\r\n\x1b[r",
+            b"\x1b[?1049halt\r\n\x1b[?1049lmain\r\n",
+            b"abcdefgh\x1b[3J\rx\r\n\x1b#8y\r\n",
+            b"text\x1b[2Jx\r\n\x1bcy\r\n",
+        ];
+        let mut known = 0;
+        for output in outputs {
+            let mut screen = screen(12, 4, &b"############\r\n".repeat(5));
+            let mut both = BothWays::default();
+            for bytes in [output, b"after\r\n".as_slice()] {
+                screen.feed_watching(bytes, |_, _, _| {}, &mut both);
+            }
+            screen.resize(TermSize::new(7, 4));
+            screen.feed_watching(output, |_, _, _| {}, &mut both);
+            let output = String::from_utf8_lossy(output);
+            assert!(both.differ.is_empty(), "{output:?}: {:?}", both.differ);
+            known += both.known;
+        }
+        assert!(known > 20, "read as far as written only {known} times");
     }
 
     #[test]

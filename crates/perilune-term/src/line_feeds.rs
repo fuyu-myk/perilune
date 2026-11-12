@@ -4,8 +4,10 @@
 
 use alacritty_terminal::Term;
 use alacritty_terminal::event::EventListener;
-use alacritty_terminal::grid::Dimensions;
+use alacritty_terminal::grid::{Dimensions, Row};
 use alacritty_terminal::index::Line;
+use alacritty_terminal::term::TermMode;
+use alacritty_terminal::term::cell::Cell;
 use alacritty_terminal::vte::ansi::cursor_icon::CursorIcon;
 use alacritty_terminal::vte::ansi::{
     Attr, CharsetIndex, ClearMode, CursorShape, CursorStyle, Handler, Hyperlink, KeyboardModes,
@@ -16,7 +18,9 @@ use alacritty_terminal::vte::ansi::{
 /// Hears each line feed the terminal runs, and how the rows on screen move.
 pub trait LineFeeds<L> {
     /// Just before a line feed, while the line it finishes is still under the cursor.
-    fn before(&mut self, term: &Term<L>);
+    /// `extent`, when known, is a column every character on the cursor's row lies before,
+    /// so the row need be read no further.
+    fn before(&mut self, term: &Term<L>, extent: Option<usize>);
     /// After a line feed, or text wrapping off the last row, moved every row on screen up
     /// one.
     fn scrolled(&mut self, _term: &Term<L>) {}
@@ -31,14 +35,45 @@ pub(crate) struct Watched<'a, L> {
     pub feeds: &'a mut dyn LineFeeds<L>,
     /// The scroll region's rows, the end excluded, followed as the parser sets it.
     pub region: (i32, i32),
+    /// A column every character on the cursor's row lies before, when known, but for
+    /// those written since the cursor last moved back. Characters push the cursor on as
+    /// they go in, so those lie no further than it, and moving back takes them in.
+    pub extent: Option<usize>,
+}
+
+/// The cursor's line and the row under it, which is only compared, to tell whether another
+/// row took its place.
+#[derive(Clone, Copy)]
+struct Spot {
+    line: Line,
+    row: *const Row<Cell>,
 }
 
 impl<L: EventListener> Watched<'_, L> {
-    /// Tells the feeds how rows moved as the cursor went on from `row` to a new line: not
-    /// at all when it moved down, or sat below the scroll region on the last row.
-    fn went_on_from(&mut self, row: Line) {
+    fn spot(&self) -> Spot {
+        let line = self.term.grid().cursor.point.line;
+        Spot {
+            line,
+            row: &self.term.grid()[line],
+        }
+    }
+
+    /// Tells the feeds how rows moved as the cursor went on from `from` to a new line: not
+    /// at all when it moved down, or sat below the scroll region on the last row. Learns
+    /// whether the row it went on to is blank.
+    fn went_on_from(&mut self, from: Spot) {
+        let now = self.spot();
+        // Scrolling rotates a cleared row in under the cursor, while moving down lands on
+        // one that may hold anything. Telling them apart by the row holds even where the
+        // region followed is wrong. A region below the top scrolls by swapping what rows
+        // hold, which looks like a move and only costs reading its rows in full.
+        if now.line == from.line && !std::ptr::eq(now.row, from.row) {
+            self.blank();
+        } else {
+            self.extent = None;
+        }
         let (top, end) = self.region;
-        if self.term.grid().cursor.point.line != row || row.0 + 1 != end {
+        if now.line != from.line || from.line.0 + 1 != end {
             return;
         }
         let lines = i32::try_from(self.term.screen_lines()).unwrap_or(i32::MAX);
@@ -48,8 +83,35 @@ impl<L: EventListener> Watched<'_, L> {
             self.feeds.rearranged(self.term);
         }
     }
+
+    /// How far the cursor's row is written: as far as the extent, or up to the cursor.
+    /// Its own cell holds a character only while it waits to wrap, or at the start of the
+    /// row, where a combining mark lands on it. Reading no further spares a cell that
+    /// nothing touched since the row was last used, which costs a trip to memory.
+    fn reach(&self) -> Option<usize> {
+        let cursor = &self.term.grid().cursor;
+        let column = cursor.point.column.0;
+        let on_it = cursor.input_needs_wrap || column == 0;
+        self.extent
+            .map(|extent| extent.max(column + usize::from(on_it)))
+    }
+
+    /// After the cursor's row was cleared. Insert mode would push what is written next
+    /// along the row, ahead of the cursor.
+    fn blank(&mut self) {
+        self.extent = (!self.term.mode().contains(TermMode::INSERT)).then_some(0);
+    }
+
+    /// After a move or an edit that leaves the row's text within the extent, unless it
+    /// took the cursor to another row, as origin mode can.
+    fn stayed_on(&mut self, line: Line) {
+        if self.term.grid().cursor.point.line != line {
+            self.extent = None;
+        }
+    }
 }
 
+/// Passes on methods that touch neither the grid nor the cursor.
 macro_rules! delegate {
     ($($name:ident($($arg:ident: $ty:ty),*);)*) => {
         $(fn $name(&mut self, $($arg: $ty),*) {
@@ -58,21 +120,45 @@ macro_rules! delegate {
     };
 }
 
+/// Passes on methods that move the cursor along its row, or blank cells on it or shift
+/// them left, which all keep the row's text within how far it reached.
+macro_rules! along_the_row {
+    ($($name:ident($($arg:ident: $ty:ty),*);)*) => {
+        $(fn $name(&mut self, $($arg: $ty),*) {
+            let line = self.term.grid().cursor.point.line;
+            self.extent = self.reach();
+            self.term.$name($($arg),*);
+            self.stayed_on(line);
+        })*
+    };
+}
+
+/// Passes on methods that may take the cursor to another row, or write past the extent on
+/// its own, after which what the row holds is unknown.
+macro_rules! anywhere {
+    ($($name:ident($($arg:ident: $ty:ty),*);)*) => {
+        $(fn $name(&mut self, $($arg: $ty),*) {
+            self.term.$name($($arg),*);
+            self.extent = None;
+        })*
+    };
+}
+
 // Every method is spelled out, since one left to the trait's default would do nothing.
 #[deny(clippy::missing_trait_methods)]
 impl<L: EventListener> Handler for Watched<'_, L> {
     fn linefeed(&mut self) {
-        let row = self.term.grid().cursor.point.line;
-        self.feeds.before(self.term);
+        let from = self.spot();
+        self.feeds.before(self.term, self.reach());
         self.term.linefeed();
-        self.went_on_from(row);
+        self.went_on_from(from);
     }
 
     fn newline(&mut self) {
-        let row = self.term.grid().cursor.point.line;
-        self.feeds.before(self.term);
+        let from = self.spot();
+        self.feeds.before(self.term, self.reach());
         self.term.newline();
-        self.went_on_from(row);
+        self.went_on_from(from);
     }
 
     fn input(&mut self, c: char) {
@@ -83,12 +169,34 @@ impl<L: EventListener> Handler for Watched<'_, L> {
             self.term.input(c);
             return;
         }
-        let point = cursor.point;
+        let column = cursor.point.column;
+        let from = self.spot();
         self.term.input(c);
         // Wrapping takes the cursor back to the start of a row; a mark that combines with
         // the last character, or wrapping turned off, leaves it where it was.
-        if self.term.grid().cursor.point.column < point.column {
-            self.went_on_from(point.line);
+        if self.term.grid().cursor.point.column < column {
+            self.went_on_from(from);
+            return;
+        }
+        // The last column may hold the character now, so the whole row counts. In a pane
+        // too narrow for the column to fall, the text may have wrapped all the same: onto
+        // another row, which may hold anything, or onto this one again, which then wraps.
+        let now = self.spot();
+        let stayed = now.line == from.line && std::ptr::eq(now.row, from.row);
+        let columns = self.term.columns();
+        self.extent = self.extent.filter(|_| stayed).map(|_| columns);
+    }
+
+    fn put_tab(&mut self, count: u16) {
+        // A tab waiting to wrap goes on to the next row; any other marks the blank cells
+        // it passes, and at the last column the one it stays on.
+        let wraps = self.term.grid().cursor.input_needs_wrap;
+        self.term.put_tab(count);
+        if wraps {
+            self.extent = None;
+        } else {
+            let column = self.term.grid().cursor.point.column.0;
+            self.extent = self.extent.map(|extent| extent.max(column + 1));
         }
     }
 
@@ -101,30 +209,37 @@ impl<L: EventListener> Handler for Watched<'_, L> {
             self.region = (row(top.saturating_sub(1)), row(bottom));
         }
         self.term.set_scrolling_region(top, Some(bottom));
+        // It sends the cursor home.
+        self.extent = None;
     }
     fn scroll_up(&mut self, count: usize) {
         self.term.scroll_up(count);
+        self.extent = None;
         self.feeds.rearranged(self.term);
     }
 
     fn scroll_down(&mut self, count: usize) {
         self.term.scroll_down(count);
+        self.extent = None;
         self.feeds.rearranged(self.term);
     }
 
     fn insert_blank_lines(&mut self, count: usize) {
         self.term.insert_blank_lines(count);
+        self.extent = None;
         self.feeds.rearranged(self.term);
     }
 
     fn delete_lines(&mut self, count: usize) {
         self.term.delete_lines(count);
+        self.extent = None;
         self.feeds.rearranged(self.term);
     }
 
     fn reverse_index(&mut self) {
         let row = self.term.grid().cursor.point.line;
         self.term.reverse_index();
+        self.extent = None;
         // It scrolls down only when the cursor cannot move up.
         if self.term.grid().cursor.point.line == row {
             self.feeds.rearranged(self.term);
@@ -134,7 +249,17 @@ impl<L: EventListener> Handler for Watched<'_, L> {
     fn clear_screen(&mut self, mode: ClearMode) {
         // Clearing below or above the cursor is how programs redraw part of the screen.
         let whole = matches!(mode, ClearMode::All | ClearMode::Saved);
+        // Clearing it all blanks every row on screen. Clearing part of it only blanks
+        // cells, and clearing the scrollback leaves the screen as it was.
+        let blank = matches!(mode, ClearMode::All);
+        let line = self.term.grid().cursor.point.line;
+        self.extent = self.reach();
         self.term.clear_screen(mode);
+        if blank {
+            self.blank();
+        } else {
+            self.stayed_on(line);
+        }
         if whole {
             self.feeds.rearranged(self.term);
         }
@@ -144,46 +269,56 @@ impl<L: EventListener> Handler for Watched<'_, L> {
         self.term.reset_state();
         let lines = i32::try_from(self.term.screen_lines()).unwrap_or(i32::MAX);
         self.region = (0, lines);
+        // Every row on screen is blank and the cursor home.
+        self.blank();
         self.feeds.rearranged(self.term);
+    }
+
+    along_the_row! {
+        goto_col(col: usize);
+        move_forward(col: usize);
+        move_backward(col: usize);
+        backspace();
+        carriage_return();
+        erase_chars(count: usize);
+        delete_chars(count: usize);
+        move_backward_tabs(count: u16);
+        move_forward_tabs(count: u16);
+        clear_line(mode: LineClearMode);
+    }
+
+    // Private modes swap screens, home the cursor or clear the grid, and insert mode
+    // pushes text along the row ahead of the cursor.
+    anywhere! {
+        goto(line: i32, col: usize);
+        goto_line(line: i32);
+        insert_blank(count: usize);
+        move_up(count: usize);
+        move_down(count: usize);
+        move_down_and_cr(row: usize);
+        move_up_and_cr(row: usize);
+        restore_cursor_position();
+        set_private_mode(mode: PrivateMode);
+        unset_private_mode(mode: PrivateMode);
+        decaln();
+        set_mode(mode: Mode);
     }
 
     delegate! {
         set_title(title: Option<String>);
         set_cursor_style(style: Option<CursorStyle>);
         set_cursor_shape(shape: CursorShape);
-        goto(line: i32, col: usize);
-        goto_line(line: i32);
-        goto_col(col: usize);
-        insert_blank(count: usize);
-        move_up(count: usize);
-        move_down(count: usize);
         identify_terminal(intermediate: Option<char>);
         device_status(arg: usize);
-        move_forward(col: usize);
-        move_backward(col: usize);
-        move_down_and_cr(row: usize);
-        move_up_and_cr(row: usize);
-        put_tab(count: u16);
-        backspace();
-        carriage_return();
         bell();
         substitute();
         set_horizontal_tabstop();
-        erase_chars(count: usize);
-        delete_chars(count: usize);
-        move_backward_tabs(count: u16);
-        move_forward_tabs(count: u16);
         save_cursor_position();
-        restore_cursor_position();
-        clear_line(mode: LineClearMode);
         clear_tabs(mode: TabulationClearMode);
         set_tabs(interval: u16);
         terminal_attribute(attr: Attr);
-        set_mode(mode: Mode);
         unset_mode(mode: Mode);
         report_mode(mode: Mode);
-        set_private_mode(mode: PrivateMode);
-        unset_private_mode(mode: PrivateMode);
         report_private_mode(mode: PrivateMode);
         set_keypad_application_mode();
         unset_keypad_application_mode();
@@ -194,7 +329,6 @@ impl<L: EventListener> Handler for Watched<'_, L> {
         reset_color(index: usize);
         clipboard_store(clipboard: u8, data: &[u8]);
         clipboard_load(clipboard: u8, terminator: &str);
-        decaln();
         push_title();
         pop_title();
         text_area_size_pixels();
@@ -234,7 +368,7 @@ mod tests {
     }
 
     impl<L> LineFeeds<L> for Seen {
-        fn before(&mut self, term: &Term<L>) {
+        fn before(&mut self, term: &Term<L>, _extent: Option<usize>) {
             let cursor = term.grid().cursor.point.line;
             let row = &term.grid()[cursor];
             let text: String = (0..term.columns()).map(|at| row[Column(at)].c).collect();

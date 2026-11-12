@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use perilune_bench::{Report, median};
 use perilune_term::alacritty_terminal::Term;
 use perilune_term::alacritty_terminal::event::VoidListener;
+use perilune_term::alacritty_terminal::grid::Dimensions;
 use perilune_term::alacritty_terminal::index::Column;
 use perilune_term::alacritty_terminal::term::Config;
 use perilune_term::alacritty_terminal::term::cell::LineLength;
@@ -76,7 +77,7 @@ fn full_screen_redraws() -> Vec<u8> {
 type Case = (&'static str, fn() -> Vec<u8>, bool);
 
 /// Reads each line's text as it is finished and hashes it, as a trigger watcher does
-/// before matching.
+/// before matching: only as far as the row was written, when that is known.
 #[derive(Default)]
 struct Watcher {
     lines: usize,
@@ -85,11 +86,14 @@ struct Watcher {
 }
 
 impl<L> LineFeeds<L> for Watcher {
-    fn before(&mut self, term: &Term<L>) {
+    fn before(&mut self, term: &Term<L>, extent: Option<usize>) {
         let row = &term.grid()[term.grid().cursor.point.line];
+        let end = extent.map_or_else(|| row.line_length().0, |end| end.min(term.columns()));
         self.text.clear();
         self.text
-            .extend((0..row.line_length().0).map(|column| row[Column(column)].c));
+            .extend((0..end).map(|column| row[Column(column)].c));
+        let kept = self.text.trim_end().len();
+        self.text.truncate(kept);
         let mut hasher = DefaultHasher::new();
         self.text.hash(&mut hasher);
         self.hashes ^= hasher.finish();

@@ -82,6 +82,9 @@ pub struct Screen<L: EventListener> {
     /// The scroll region's rows as far as the parser has got, for watchers;
     /// `scroll_region` is ahead of it while a synchronized update is held back.
     parsed_region: (i32, i32),
+    /// How far the cursor's row is written, as watchers follow it from one chunk to the
+    /// next. Unknown after anything a watcher did not follow.
+    extent: Option<usize>,
 }
 
 impl<L: EventListener + Clone> Screen<L> {
@@ -97,6 +100,8 @@ impl<L: EventListener + Clone> Screen<L> {
             scroll_region: None,
             generation: 0,
             parsed_region: region_rows(None, size.lines),
+            // A new terminal is blank.
+            extent: Some(0),
         }
     }
 
@@ -338,19 +343,23 @@ impl<L: EventListener + Clone> Screen<L> {
 
     fn advance_watching(&mut self, bytes: &[u8], feeds: Option<&mut (dyn LineFeeds<L> + '_)>) {
         let mut followed = None;
+        let mut extent = None;
         let fed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match feeds {
             Some(feeds) => {
                 let mut watched = line_feeds::Watched {
                     term: &mut self.term,
                     feeds,
                     region: self.parsed_region,
+                    extent: self.extent,
                 };
                 self.parser.advance(&mut watched, bytes);
                 followed = Some(watched.region);
+                extent = watched.extent;
             }
             None => self.parser.advance(&mut self.term, bytes),
         }));
         self.settle_region(followed);
+        self.extent = extent;
         if fed.is_err() {
             self.parsed_region = region_rows(None, self.term.screen_lines());
             self.parser = Processor::new();
@@ -374,22 +383,24 @@ impl<L: EventListener + Clone> Screen<L> {
             return;
         }
         self.changed();
-        let followed = match feeds {
+        let (followed, extent) = match feeds {
             Some(feeds) => {
                 let mut watched = line_feeds::Watched {
                     term: &mut self.term,
                     feeds,
                     region: self.parsed_region,
+                    extent: self.extent,
                 };
                 self.parser.stop_sync(&mut watched);
-                Some(watched.region)
+                (Some(watched.region), watched.extent)
             }
             None => {
                 self.parser.stop_sync(&mut self.term);
-                None
+                (None, None)
             }
         };
         self.settle_region(followed);
+        self.extent = extent;
     }
 
     /// Keeps the region a watcher followed, or after output no watcher saw, takes the one
@@ -434,6 +445,7 @@ impl<L: EventListener + Clone> Screen<L> {
     /// the new width and would otherwise leave the rewrapped copy behind.
     pub fn resize(&mut self, size: TermSize) {
         self.changed();
+        self.extent = None;
         if size.columns != self.term.columns()
             && let Some(top) = self.prompt_top()
         {
@@ -496,6 +508,7 @@ impl<L: EventListener + Clone> Screen<L> {
 
     pub fn term_mut(&mut self) -> &mut Term<L> {
         self.changed();
+        self.extent = None;
         &mut self.term
     }
 

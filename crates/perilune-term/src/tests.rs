@@ -4,6 +4,7 @@ use alacritty_terminal::term::cell::Flags;
 
 use super::*;
 
+mod extent;
 mod sixel;
 
 /// Collects what the screen would write back to the program.
@@ -583,7 +584,7 @@ fn an_image_ending_a_synchronized_update_still_shows_its_lines_to_a_watcher() {
     #[derive(Default)]
     struct Count(usize);
     impl<L> LineFeeds<L> for Count {
-        fn before(&mut self, _term: &Term<L>) {
+        fn before(&mut self, _term: &Term<L>, _extent: Option<usize>) {
             self.0 += 1;
         }
     }

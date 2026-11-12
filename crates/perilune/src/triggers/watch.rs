@@ -163,9 +163,10 @@ impl WatchState {
         usize::try_from(term.grid().cursor.point.line.0).ok()
     }
 
-    /// Reads the line under the cursor into `pieces`. A line the budget runs out on is not
-    /// read to its end, and none is read once the budget is spent.
-    fn finished<T>(&mut self, term: &Term<T>) -> Option<Finished> {
+    /// Reads the line under the cursor into `pieces`, its last row as far as `extent`
+    /// when known. A line the budget runs out on is not read to its end, and none is read
+    /// once the budget is spent.
+    fn finished<T>(&mut self, term: &Term<T>, extent: Option<usize>) -> Option<Finished> {
         let place = self.place(term).filter(|_| self.budget > 0)?;
         let cursor = term.grid().cursor.point.line;
         // No further back than the budget could read.
@@ -178,7 +179,7 @@ impl WatchState {
                 self.pieces.push(String::new());
             }
             let piece = &mut self.pieces[used];
-            let read = line::read_text(term, at, piece);
+            let read = line::read_text(term, at, extent, piece);
             piece.hash(&mut hasher);
             empty &= piece.is_empty();
             used += 1;
@@ -242,7 +243,7 @@ pub struct Watch<'a> {
 }
 
 impl<L> LineFeeds<L> for Watch<'_> {
-    fn before(&mut self, term: &Term<L>) {
+    fn before(&mut self, term: &Term<L>, extent: Option<usize>) {
         if full_screen(term) {
             return;
         }
@@ -251,7 +252,7 @@ impl<L> LineFeeds<L> for Watch<'_> {
             self.state.forget_row(term);
             return;
         }
-        let Some(found) = self.state.finished(term) else {
+        let Some(found) = self.state.finished(term, extent) else {
             return;
         };
         let rules = self.rules;
