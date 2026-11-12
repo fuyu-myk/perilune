@@ -12,7 +12,7 @@ use perilune_term::TermSize;
 use perilune_term::alacritty_terminal::grid::Dimensions;
 
 use super::Pane;
-use super::reader::{Attached, Reader, mark_key};
+use super::reader::{Attached, Reader};
 use crate::events::{self, AppEvent};
 use crate::viewers::fit::{Fit, FitKey, fit};
 
@@ -90,10 +90,7 @@ impl Reader {
     ) -> Result<Attached, ClientError> {
         let connection = Connection::open(paths, session)?;
         let info = connection.info().clone();
-        self.marks
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .trust(mark_key(paths, info.id));
+        self.trust(paths, info.id);
         let (sender, receiver) = connection.view(LABEL, self.token, replay_scrollback)?;
         Ok(Attached {
             reattach: Some(info.id),
@@ -202,7 +199,48 @@ mod tests {
             viewer,
             replies: Cell::default(),
             token: 7,
+            local_names: std::cell::RefCell::default(),
         }
+    }
+
+    #[test]
+    fn a_shell_going_by_its_machine_s_old_name_is_here() {
+        let reader = reader(false);
+        let elsewhere = |host: &str| reader.reported_elsewhere(host.to_owned());
+        assert_eq!(
+            elsewhere("cafe-12.example.net").as_deref(),
+            Some("cafe-12.example.net")
+        );
+        reader.local_names.replace(vec![
+            "cafe-12.example.net".into(),
+            "library-7.example.org".into(),
+        ]);
+        for here in [
+            "cafe-12.example.net",
+            "cafe-12",
+            "library-7",
+            "",
+            "localhost",
+        ] {
+            assert_eq!(elsewhere(here), None, "{here}");
+        }
+        assert_eq!(elsewhere(&perilune_pty::nodename()), None);
+        assert_eq!(elsewhere("devbox").as_deref(), Some("devbox"));
+    }
+
+    #[test]
+    fn a_remote_pane_s_shell_is_always_elsewhere() {
+        let mut reader = reader(false);
+        reader.remote = true;
+        reader.local_names.replace(vec!["devbox".into()]);
+        assert_eq!(
+            reader.reported_elsewhere("devbox".into()).as_deref(),
+            Some("devbox")
+        );
+        assert_eq!(
+            reader.reported_elsewhere(String::new()).as_deref(),
+            Some("")
+        );
     }
 
     #[test]

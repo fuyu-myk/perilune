@@ -298,6 +298,20 @@ fn renaming_is_visible_to_other_clients() {
 }
 
 #[test]
+fn a_session_names_its_machine_after_its_mark_key() {
+    let sandbox = Sandbox::new();
+    let id = sandbox.spawn(&["/bin/sh", "-c", "sleep 600"]);
+    let mut connection = Connection::open(&sandbox.paths, id).unwrap();
+    connection.mark_key().unwrap();
+    let names = connection.local_names().unwrap();
+    assert_eq!(names, [perilune_pty::nodename()]);
+    Connection::open(&sandbox.paths, id)
+        .unwrap()
+        .kill()
+        .unwrap();
+}
+
+#[test]
 fn clients_that_are_not_attached_can_type_into_a_session() {
     let sandbox = Sandbox::new();
     let id = sandbox.spawn(&["/bin/sh", "-c", "read line; echo \"got:$line\"; sleep 30"]);

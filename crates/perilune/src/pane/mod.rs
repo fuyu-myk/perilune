@@ -6,7 +6,7 @@ mod reconnect;
 mod remote;
 mod watch;
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 
@@ -228,6 +228,7 @@ impl Pane {
             viewer: watching.is_some(),
             replies: Cell::default(),
             token: watching.as_ref().map_or(0, |watching| watching.token),
+            local_names: RefCell::default(),
         };
         let paths = options.paths.clone();
         let replay = options.replay_scrollback;

@@ -1,6 +1,6 @@
 //! The thread that reads a pane's session and keeps its screen up to date.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
@@ -60,15 +60,35 @@ pub(super) struct Reader {
     pub(super) replies: Cell<bool>,
     /// What a viewer pane tells its session, so it is known again when it reconnects.
     pub(super) token: u64,
+    /// The names the session's host says its machine went by, which its shell may still
+    /// report it by after the network renamed it.
+    pub(super) local_names: RefCell<Vec<String>>,
 }
 
-/// The key the session's shell plugin marks its commands with, asked on a connection of
-/// its own: hosts older than keys end the connection on the question, and have none.
-pub(super) fn mark_key(paths: &Paths, id: SessionId) -> Option<MarkKey> {
-    Connection::open(paths, id)
-        .and_then(|mut connection| connection.mark_key())
-        .ok()
-        .flatten()
+/// What a session's host vouches for, asked on a connection of its own: the key its shell
+/// plugin marks commands with, then the names its machine went by. Hosts older than
+/// either end the connection on the question, and have none.
+#[derive(Default)]
+struct Vouched {
+    mark_key: Option<MarkKey>,
+    local_names: Vec<String>,
+}
+
+fn vouched(paths: &Paths, id: SessionId) -> Vouched {
+    let Ok(mut connection) = Connection::open(paths, id) else {
+        return Vouched::default();
+    };
+    let Ok(mark_key) = connection.mark_key() else {
+        return Vouched::default();
+    };
+    let local_names = connection.local_names().unwrap_or_else(|err| {
+        eprintln!("perilune: session {id} named no machine: {err}");
+        Vec::new()
+    });
+    Vouched {
+        mark_key,
+        local_names,
+    }
 }
 
 pub(super) struct Attached {
@@ -208,11 +228,7 @@ impl Reader {
     ) -> Result<Attached, ClientError> {
         let connection = Connection::open(paths, id)?;
         let info = connection.info().clone();
-        // Asked before attaching, so every command the output reports meets the key.
-        self.marks
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .trust(mark_key(paths, info.id));
+        self.trust(paths, info.id);
         let (sender, receiver) = connection.attach(AttachRequest {
             size: self.current_size(),
             env: refreshable_env(),
@@ -226,6 +242,17 @@ impl Reader {
             receiver,
             arrival: None,
         })
+    }
+
+    /// Asked before attaching, so every command and folder the output reports meets what
+    /// the session's host vouches for.
+    pub(super) fn trust(&self, paths: &Paths, id: SessionId) {
+        let vouched = vouched(paths, id);
+        self.marks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .trust(vouched.mark_key);
+        self.local_names.replace(vouched.local_names);
     }
 
     fn pump(
@@ -446,8 +473,7 @@ impl Reader {
             events::send(AppEvent::WorkingDirectory {
                 pane: self.id,
                 path,
-                // A remote pane's shell is checked against its own host's name instead.
-                remote: (self.remote || !perilune_pty::is_local_host(&host)).then_some(host),
+                remote: self.reported_elsewhere(host),
             });
         }
         if !hits.is_empty() {
@@ -459,6 +485,16 @@ impl Reader {
                 events::send(AppEvent::Triggered(self.id));
             }
         }
+    }
+
+    /// The machine an OSC 7 report names, unless it is this one: by its name now, or one
+    /// the session's host says it went by. A remote pane's shell is checked against its
+    /// own host's names instead.
+    pub(super) fn reported_elsewhere(&self, host: String) -> Option<String> {
+        let names = self.local_names.borrow();
+        let here = perilune_pty::is_local_host(&host)
+            || perilune_pty::is_host_among(&host, names.iter().map(String::as_str));
+        (self.remote || !here).then_some(host)
     }
 
     /// Whether an error refuses this pane: a viewer is refused before the owner's size,

@@ -8,6 +8,7 @@ mod discovery;
 pub mod gemini;
 mod harness;
 pub mod layout;
+mod local_names;
 mod remote;
 mod spawn;
 pub mod wake;
@@ -197,6 +198,18 @@ impl Connection {
         match self.request(&ClientMessage::QueryMarkKey)? {
             HostMessage::MarkKey(key) => Ok(key),
             _ => Err(ClientError::UnexpectedReply),
+        }
+    }
+
+    /// The names the session's machine went by, which its shell may still report it by,
+    /// tidied to compare with. Hosts older than this end the connection on the question,
+    /// which reads as none, so ask it last on a connection of its own.
+    pub fn local_names(&mut self) -> Result<Vec<String>> {
+        match self.request(&ClientMessage::QueryLocalNames) {
+            Ok(HostMessage::LocalNames(names)) => Ok(local_names::tidy(&names)),
+            Ok(_) => Err(ClientError::UnexpectedReply),
+            Err(ClientError::Closed) => Ok(Vec::new()),
+            Err(err) => Err(err),
         }
     }
 
@@ -532,5 +545,65 @@ mod tests {
     fn a_host_from_before_owners_is_told_by_how_it_hangs_up() {
         let old = attach_against(|_| None);
         assert!(matches!(old, Err(ClientError::PredatesOwners)));
+    }
+
+    /// A connection to a host that answers each question with the next of `answers`,
+    /// then hangs up on the one after, as a host does on a question it cannot read.
+    fn asking(answers: Vec<HostMessage>) -> (Connection, std::thread::JoinHandle<()>) {
+        let (ours, mut theirs) = UnixStream::pair().unwrap();
+        let host = std::thread::spawn(move || {
+            for answer in answers {
+                let _: ClientMessage = read_frame(&mut theirs).unwrap().unwrap();
+                write_frame(&mut theirs, &answer).unwrap();
+            }
+            let _: Option<ClientMessage> = read_frame(&mut theirs).unwrap();
+        });
+        let info = SessionInfo {
+            id: SessionId::random(),
+            name: None,
+            host_pid: 1,
+            shell_pid: 2,
+            cwd: None,
+            title: None,
+            created_unix: 0,
+            attached: false,
+            foreground: None,
+        };
+        let connection = Connection {
+            link: Link::Unix(ours),
+            info,
+        };
+        (connection, host)
+    }
+
+    #[test]
+    fn a_host_from_before_local_names_hangs_up_and_names_none() {
+        let (mut connection, host) = asking(vec![HostMessage::MarkKey(None)]);
+        assert_eq!(connection.mark_key().unwrap(), None);
+        assert_eq!(connection.local_names().unwrap(), Vec::<String>::new());
+        host.join().unwrap();
+    }
+
+    #[test]
+    fn a_host_s_local_names_are_tidied() {
+        let names = vec!["cafe-12.example.net".into(), "evil\x1b[2Jbox".into()];
+        let (mut connection, host) = asking(vec![HostMessage::LocalNames(names)]);
+        assert_eq!(
+            connection.local_names().unwrap(),
+            ["cafe-12.example.net", "evilbox"]
+        );
+        drop(connection);
+        host.join().unwrap();
+    }
+
+    #[test]
+    fn another_answer_to_local_names_is_unexpected() {
+        let (mut connection, host) = asking(vec![HostMessage::Typed]);
+        assert!(matches!(
+            connection.local_names(),
+            Err(ClientError::UnexpectedReply)
+        ));
+        drop(connection);
+        host.join().unwrap();
     }
 }

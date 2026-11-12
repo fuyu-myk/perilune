@@ -145,6 +145,7 @@ fn viewer_may(message: &ClientMessage, control: bool) -> bool {
         | ClientMessage::QueryLastOutput
         | ClientMessage::Peek
         | ClientMessage::QueryMarkKey
+        | ClientMessage::QueryLocalNames
         | ClientMessage::QueryViewers => true,
         ClientMessage::Input(_) | ClientMessage::Type { .. } => control,
         ClientMessage::Resize(_)
@@ -378,6 +379,7 @@ mod tests {
         assert!(!viewer_may(&input, false));
         assert!(viewer_may(&input, true));
         assert!(viewer_may(&ClientMessage::Peek, false));
+        assert!(viewer_may(&ClientMessage::QueryLocalNames, false));
         for owner_only in [
             ClientMessage::Resize(WinSize::cells(10, 10)),
             ClientMessage::Kill,

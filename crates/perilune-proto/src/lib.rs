@@ -145,6 +145,9 @@ pub enum ClientMessage {
     /// Hosts older than viewers end the connection, so send it only after hearing
     /// `Viewers` on the same connection.
     Reply(Vec<u8>),
+    /// The names the session's machine went by, answered with `LocalNames`. Hosts older
+    /// than this end the connection, so ask it last on a connection of its own.
+    QueryLocalNames,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -188,6 +191,9 @@ pub enum HostMessage {
     Control(bool),
     /// The owner stopped this viewer watching.
     Dismissed,
+    /// The machine's name when the session started, which its shell keeps, then the one
+    /// it has now if another.
+    LocalNames(Vec<String>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -332,6 +338,61 @@ mod tests {
         for (message, place) in host {
             assert_eq!(encode(&message).unwrap()[4], place, "{message:?}");
         }
+    }
+
+    #[test]
+    fn local_names_come_after_viewers() {
+        let query = ClientMessage::QueryLocalNames;
+        assert_eq!(encode(&query).unwrap()[4], 18);
+        let answer = HostMessage::LocalNames(vec!["cafe-12.example.net".into()]);
+        assert_eq!(encode(&answer).unwrap()[4], 20);
+        assert_eq!(decode_client(&encode(&query).unwrap()[4..]).unwrap(), query);
+        let wire = encode(&answer).unwrap();
+        assert_eq!(decode::<HostMessage>(&wire[4..]).unwrap(), answer);
+    }
+
+    #[test]
+    fn hosts_from_before_local_names_cannot_read_the_question() {
+        /// The messages as hosts before local names knew them, by their place.
+        #[derive(Deserialize, Debug)]
+        #[allow(dead_code)]
+        enum Older {
+            Hello {
+                magic: [u8; 4],
+                version: u16,
+            },
+            Attach(AttachRequest),
+            Input(Vec<u8>),
+            Resize(WinSize),
+            Detach,
+            Rename(Option<SessionName>),
+            Kill,
+            QueryInfo,
+            QueryLastOutput,
+            Peek,
+            Type {
+                group: Option<i32>,
+                bytes: Vec<u8>,
+            },
+            QueryMarkKey,
+            AttachAs {
+                owner: OwnerToken,
+                take: bool,
+                request: AttachRequest,
+            },
+            QueryViewers,
+            GrantControl(crate::ViewerId),
+            TakeControl,
+            DisconnectViewer(crate::ViewerId),
+            Reply(Vec<u8>),
+        }
+        let wire = encode(&ClientMessage::QueryLocalNames).unwrap();
+        assert!(decode::<Older>(&wire[4..]).is_err(), "so they hang up");
+        let wire = encode(&ClientMessage::QueryMarkKey).unwrap();
+        assert!(matches!(
+            decode::<Older>(&wire[4..]),
+            Ok(Older::QueryMarkKey)
+        ));
     }
 
     #[test]
