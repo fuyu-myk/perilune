@@ -1,8 +1,8 @@
 //! The names a session's machine went by, as its host tells them. A shell keeps the
 //! name it started under, which the network may have changed since.
 
-/// Most names kept from one answer.
-const MAX_LOCAL_NAMES: usize = 8;
+use perilune_pty::MAX_NAMES;
+
 /// Longest name kept, as long as a DNS name may be.
 const MAX_NAME_LEN: usize = 253;
 
@@ -13,7 +13,7 @@ pub(crate) fn tidy(names: &[String]) -> Vec<String> {
         .iter()
         .map(|name| perilune_safety::text::strip(name).trim().to_owned())
         .filter(|name| !name.is_empty() && name.len() <= MAX_NAME_LEN)
-        .take(MAX_LOCAL_NAMES)
+        .take(MAX_NAMES)
         .collect()
 }
 
@@ -40,7 +40,7 @@ mod tests {
         );
         let many: Vec<_> = (0..20).map(|n| format!("host-{n}")).collect();
         let kept = tidy(&many);
-        assert_eq!(kept.len(), MAX_LOCAL_NAMES);
+        assert_eq!(kept.len(), MAX_NAMES);
         assert_eq!(kept[0], "host-0");
     }
 }

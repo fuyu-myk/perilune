@@ -559,7 +559,8 @@ impl Session {
                 self.reply(conn, HostMessage::MarkKey(self.mark_key.clone()));
             }
             ClientMessage::QueryLocalNames => {
-                self.reply(conn, HostMessage::LocalNames(self.local_names.list()));
+                let names = self.local_names.list();
+                self.reply(conn, HostMessage::LocalNames(names));
             }
         }
     }

@@ -75,11 +75,21 @@ struct Vouched {
 }
 
 fn vouched(paths: &Paths, id: SessionId) -> Vouched {
-    let Ok(mut connection) = Connection::open(paths, id) else {
-        return Vouched::default();
+    let mut connection = match Connection::open(paths, id) {
+        Ok(connection) => connection,
+        Err(err) => {
+            eprintln!("perilune: could not ask session {id} its mark key: {err}");
+            return Vouched::default();
+        }
     };
-    let Ok(mark_key) = connection.mark_key() else {
-        return Vouched::default();
+    let mark_key = match connection.mark_key() {
+        Ok(key) => key,
+        // A host older than mark keys hangs up on the question.
+        Err(ClientError::Closed) => return Vouched::default(),
+        Err(err) => {
+            eprintln!("perilune: no mark key from session {id}: {err}");
+            return Vouched::default();
+        }
     };
     let local_names = connection.local_names().unwrap_or_else(|err| {
         eprintln!("perilune: session {id} named no machine: {err}");
@@ -488,13 +498,16 @@ impl Reader {
     }
 
     /// The machine an OSC 7 report names, unless it is this one: by its name now, or one
-    /// the session's host says it went by. A remote pane's shell is checked against its
-    /// own host's names instead.
+    /// the session's host says it went by. The name now is kept, for shells started under
+    /// it. A remote pane's shell is checked against its own host's names instead.
     pub(super) fn reported_elsewhere(&self, host: String) -> Option<String> {
-        let names = self.local_names.borrow();
-        let here = perilune_pty::is_local_host(&host)
-            || perilune_pty::is_host_among(&host, names.iter().map(String::as_str));
-        (self.remote || !here).then_some(host)
+        if self.remote {
+            return Some(host);
+        }
+        let mut names = self.local_names.borrow_mut();
+        perilune_pty::remember(&mut names, perilune_pty::nodename());
+        let here = perilune_pty::is_host_among(&host, names.iter().map(String::as_str));
+        (!here).then_some(host)
     }
 
     /// Whether an error refuses this pane: a viewer is refused before the owner's size,

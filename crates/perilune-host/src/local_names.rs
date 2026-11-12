@@ -1,11 +1,14 @@
 //! The names this machine went by for a session. A Mac without a fixed name takes one
-//! from the network it joins, and the session's shell keeps the one it started with.
+//! from the network it joins, and a shell keeps the one it started with: the session's
+//! own, or one started in it later.
 
-use perilune_pty::is_host_among;
+use perilune_pty::{is_host_among, remember};
 
-/// The machine's name when the session started, and how to read the one it has now.
+/// The names the machine went by since the session started, and how to read the one it
+/// has now.
 pub struct LocalNames {
-    start: String,
+    /// The name the session started under, then each other one seen since.
+    seen: Vec<String>,
     now: fn() -> String,
 }
 
@@ -17,23 +20,27 @@ impl LocalNames {
 
     /// As [`LocalNames::record`], reading the machine's name with `now`.
     pub fn record_with(now: fn() -> String) -> Self {
-        Self { start: now(), now }
-    }
-
-    /// Whether `host`, from an OSC 7 report, is this machine by either name.
-    pub fn is_local(&self, host: &str) -> bool {
-        let now = (self.now)();
-        is_host_among(host, [self.start.as_str(), now.as_str()])
-    }
-
-    /// The name the session started under, then the one the machine has now if another.
-    pub fn list(&self) -> Vec<String> {
-        let now = (self.now)();
-        if now.eq_ignore_ascii_case(&self.start) {
-            vec![self.start.clone()]
-        } else {
-            vec![self.start.clone(), now]
+        Self {
+            seen: vec![now()],
+            now,
         }
+    }
+
+    /// Whether `host`, from an OSC 7 report, is this machine by any name it went by. The
+    /// name it has now is kept, for shells started under it.
+    pub fn is_local(&mut self, host: &str) -> bool {
+        self.look();
+        is_host_among(host, self.seen.iter().map(String::as_str))
+    }
+
+    /// The name the session started under, then the others since, the one now among them.
+    pub fn list(&mut self) -> Vec<String> {
+        self.look();
+        self.seen.clone()
+    }
+
+    fn look(&mut self) {
+        remember(&mut self.seen, (self.now)());
     }
 }
 
@@ -51,14 +58,14 @@ mod tests {
 
     fn renamed() -> LocalNames {
         LocalNames {
-            start: cafe(),
+            seen: vec![cafe()],
             now: library,
         }
     }
 
     #[test]
     fn a_renamed_machine_is_local_by_its_old_and_new_names() {
-        let names = renamed();
+        let mut names = renamed();
         for host in [
             "cafe-12.example.net",
             "cafe-12",
@@ -85,8 +92,8 @@ mod tests {
 
     #[test]
     fn a_recorded_session_knows_this_machine() {
-        let names = LocalNames::record();
+        let mut names = LocalNames::record();
         assert!(names.is_local(&perilune_pty::nodename()));
-        assert_eq!(names.list(), [perilune_pty::nodename()]);
+        assert_eq!(names.list()[0], perilune_pty::nodename());
     }
 }

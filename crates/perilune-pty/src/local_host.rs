@@ -28,9 +28,20 @@ pub fn is_named(host: &str, name: &str) -> bool {
             .is_some_and(|short| short.eq_ignore_ascii_case(host))
 }
 
-/// Whether a host name from an OSC 7 report means this machine, by the name it has now.
-pub fn is_local_host(host: &str) -> bool {
-    is_host_among(host, [nodename().as_str()])
+/// Most names a session's machine is remembered by.
+pub const MAX_NAMES: usize = 8;
+
+/// Adds `name` to the names a machine went by unless it is among them. Past
+/// [`MAX_NAMES`], the oldest after the first goes, so the name a session started under
+/// stays.
+pub fn remember(names: &mut Vec<String>, name: String) {
+    if name.is_empty() || names.iter().any(|known| known.eq_ignore_ascii_case(&name)) {
+        return;
+    }
+    names.push(name);
+    if names.len() > MAX_NAMES {
+        names.remove(1);
+    }
 }
 
 #[cfg(test)]
@@ -44,8 +55,6 @@ mod tests {
     fn no_host_and_localhost_are_always_this_machine() {
         assert!(is_host_among("", []));
         assert!(is_host_among("localhost", []));
-        assert!(is_local_host(""));
-        assert!(is_local_host("localhost"));
     }
 
     #[test]
@@ -85,9 +94,27 @@ mod tests {
     }
 
     #[test]
-    fn this_machine_is_local_by_its_name_now_and_its_first_label() {
+    fn names_are_remembered_once_keeping_the_first_and_the_latest() {
+        let mut names = Vec::new();
+        remember(&mut names, START.into());
+        remember(&mut names, NOW.into());
+        remember(&mut names, NOW.to_ascii_uppercase());
+        remember(&mut names, String::new());
+        assert_eq!(names, [START, NOW]);
+        for n in 0..MAX_NAMES {
+            remember(&mut names, format!("net-{n}"));
+        }
+        assert_eq!(names.len(), MAX_NAMES);
+        assert_eq!(names[0], START, "the name the session started under");
+        assert_eq!(names[MAX_NAMES - 1], format!("net-{}", MAX_NAMES - 1));
+        assert!(!names.iter().any(|name| name == NOW), "the oldest after it");
+    }
+
+    #[test]
+    fn this_machine_is_known_by_its_name_now_and_its_first_label() {
         let name = nodename();
         assert!(!name.is_empty());
+        let is_local_host = |host: &str| is_host_among(host, [name.as_str()]);
         assert!(is_local_host(&name));
         assert!(is_local_host(&name.to_ascii_uppercase()));
         let short = name.split('.').next().unwrap_or_default();

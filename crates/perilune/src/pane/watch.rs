@@ -229,6 +229,19 @@ mod tests {
     }
 
     #[test]
+    fn the_name_this_machine_has_now_is_kept_for_shells_started_under_it() {
+        let reader = reader(false);
+        reader
+            .local_names
+            .replace(vec!["cafe-12.example.net".into()]);
+        assert!(reader.reported_elsewhere("devbox".into()).is_some());
+        assert_eq!(
+            *reader.local_names.borrow(),
+            ["cafe-12.example.net".to_owned(), perilune_pty::nodename()]
+        );
+    }
+
+    #[test]
     fn a_remote_pane_s_shell_is_always_elsewhere() {
         let mut reader = reader(false);
         reader.remote = true;
