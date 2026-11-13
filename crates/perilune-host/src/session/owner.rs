@@ -54,10 +54,14 @@ impl Session {
         if self.attached.is_some_and(|previous| previous != conn) {
             self.take_back_control();
         }
-        if let Some(previous) = self.attached.filter(|&previous| previous != conn)
-            && let Some(handle) = self.clients.remove(&previous)
-        {
-            handle.outbox.try_send(HostMessage::AttachedElsewhere).ok();
+        if let Some(previous) = self.attached.filter(|&previous| previous != conn) {
+            // What an unfinished synchronized update holds was sent to the owner going.
+            self.screen.flush_sync();
+            self.handle_term_events();
+            self.answer_for_lost_owner();
+            if let Some(handle) = self.clients.remove(&previous) {
+                handle.outbox.try_send(HostMessage::AttachedElsewhere).ok();
+            }
         }
         // Owner first, so a viewer turning owner starts no countdown as it leaves.
         self.attached = Some(conn);

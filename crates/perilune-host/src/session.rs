@@ -29,6 +29,7 @@ use crate::socket;
 mod agents;
 mod lagging;
 mod owner;
+mod queries;
 #[cfg(test)]
 mod tests;
 mod typed;
@@ -36,6 +37,7 @@ mod viewers;
 
 use agents::AgentWatch;
 use owner::Owner;
+use queries::Unanswered;
 use typed::TypedCommand;
 use viewers::Audience;
 
@@ -224,6 +226,7 @@ struct Session {
     owner: Owner,
     /// Whether the owner attached with a role, and so can read news of viewers.
     owner_hears: bool,
+    unanswered: Unanswered,
     audience: Audience,
     cwd: Option<String>,
     title: Option<String>,
@@ -285,6 +288,7 @@ impl Session {
             attached: None,
             owner: Owner::default(),
             owner_hears: false,
+            unanswered: Unanswered::default(),
             audience: Audience::default(),
             cwd: Some(config.cwd.display().to_string()),
             title: None,
@@ -453,10 +457,9 @@ impl Session {
     }
 
     /// Programs query the terminal. The owner answers, as a `Reply` while a viewer types;
-    /// with no owner the host answers from its model. Viewers never answer, so each query
-    /// gets one reply.
+    /// with no owner, or one gone without answering, the host answers from its model.
+    /// Viewers never answer, so each query gets one reply.
     fn handle_term_events(&mut self) {
-        let detached = self.attached.is_none();
         for event in self.listener.drain() {
             match event {
                 TermEvent::Title(title) => {
@@ -468,18 +471,18 @@ impl Session {
                     self.agents_after_title();
                 }
                 TermEvent::Bell => self.agents_after_bell(),
-                TermEvent::PtyWrite(text) if detached => self.write_pty(text.into_bytes()),
-                TermEvent::ColorRequest(index, format) if detached => {
+                TermEvent::PtyWrite(text) => self.answer_query(text.into_bytes()),
+                TermEvent::ColorRequest(index, format) => {
                     let [r, g, b] = if index == 11 {
                         self.colors.1
                     } else {
                         self.colors.0
                     };
-                    self.write_pty(format(Rgb { r, g, b }).into_bytes());
+                    self.answer_query(format(Rgb { r, g, b }).into_bytes());
                 }
-                TermEvent::TextAreaSizeRequest(format) if detached => {
+                TermEvent::TextAreaSizeRequest(format) => {
                     let reply = format(self.window_size());
-                    self.write_pty(reply.into_bytes());
+                    self.answer_query(reply.into_bytes());
                 }
                 _ => {}
             }
@@ -492,6 +495,9 @@ impl Session {
         }
         let viewer = self.audience.is_viewer(conn);
         let is_attached = self.attached == Some(conn);
+        if is_attached {
+            self.owner_sent(&message);
+        }
         // The owner's keys wait while a viewer types in its place.
         let types = (is_attached && !self.audience.lent()) || viewer;
         match message {
@@ -713,6 +719,7 @@ impl Session {
     /// Starts the optional countdown that ends sessions nobody comes back to. An
     /// ephemeral session ends as soon as the client it had leaves.
     fn became_detached(&mut self) {
+        self.answer_for_lost_owner();
         self.take_back_control();
         self.owner_hears = false;
         let had_client = self.attached.take().is_some();
