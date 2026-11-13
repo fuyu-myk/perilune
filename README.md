@@ -446,6 +446,8 @@ cargo run -p perilune-render --example render_png -- grid.png
 
 The fish integration tests drive a real fish through a session and need `cargo build -p perilune-cli` first so `peri` sits next to the host binary.
 
+The remote tab tests in `crates/perilune-host/tests/real_ssh.rs` run the system ssh against a real sshd, which ssh starts for each connection, so no port is opened. On Linux they use `/usr/sbin/sshd`. Apple's sshd starts sessions only for root, so on macOS they are skipped unless `PERILUNE_TEST_SSHD` names another sshd, such as the one a build of [OpenSSH's source](https://www.openssh.com/portable.html) leaves after `./configure && make`.
+
 The code that reads untrusted bytes (program output, pastes and socket frames) has fuzz targets in `fuzz/`: `markers`, `graphics`, `frame` and `safety`. They need nightly Rust and [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz). CI runs each for a minute on every push, and for half an hour every week, keeping the weekly corpus from run to run and opening an issue when an input fails a target. A crash leaves its input in `fuzz/artifacts/<target>/`, and `cargo +nightly fuzz run <target> <file>` replays it.
 
 ```bash

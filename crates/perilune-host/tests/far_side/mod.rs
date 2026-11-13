@@ -7,11 +7,10 @@ use std::path::Path;
 use perilune_client::{Connection, SshSettings, live_sessions};
 use perilune_config::{Config, Paths};
 use perilune_proto::{
-    AttachRequest, HostAlias, OwnerToken, PROXY_MAGIC, ProxyHello, ProxyRequest, RemoteSpawn,
-    SessionId, WinSize, encode,
+    AttachRequest, HostAlias, OwnerToken, PROXY_MAGIC, ProxyHello, ProxyRequest, SessionId, encode,
 };
 
-use crate::support::{CELL_HEIGHT, CELL_WIDTH, COLUMNS, ROWS, VirtualTerminal, peri_built};
+use crate::support::{VirtualTerminal, peri_built, size};
 
 /// Skips options up to `--`, notes the command line and its own pid, then runs the
 /// remote command as a login shell would, in the far side's environment alone. `auth`
@@ -185,28 +184,4 @@ impl Drop for Remote {
             }
         }
     }
-}
-
-pub fn size() -> WinSize {
-    WinSize {
-        cols: COLUMNS,
-        rows: ROWS,
-        pixel_width: COLUMNS * CELL_WIDTH,
-        pixel_height: ROWS * CELL_HEIGHT,
-    }
-}
-
-pub fn spawn() -> RemoteSpawn {
-    RemoteSpawn {
-        cwd: None,
-        name: None,
-        typed_command: None,
-        size: size(),
-        scrollback: 1000,
-        colors: None,
-    }
-}
-
-pub fn wait_for_prompt(terminal: &mut VirtualTerminal) {
-    terminal.wait_until("the shell to start", |screen| !screen.trim().is_empty());
 }

@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use perilune_client::{Connection, SessionReceiver, SessionSender, SpawnOptions, spawn_host};
 use perilune_config::Paths;
-use perilune_proto::{AttachRequest, HostMessage, SessionId, WinSize};
+use perilune_proto::{AttachRequest, HostMessage, RemoteSpawn, SessionId, WinSize};
 use perilune_term::alacritty_terminal::event::{Event, EventListener, WindowSize};
 use perilune_term::alacritty_terminal::grid::Dimensions;
 use perilune_term::alacritty_terminal::index::{Column, Line};
@@ -408,6 +408,31 @@ pub fn peri_built(test: &str) -> bool {
     assert!(std::env::var_os("CI").is_none(), "{test}: {missing}");
     writeln!(std::io::stderr(), "skipping {test}: {missing}").unwrap();
     false
+}
+
+/// The size a remote pane asks for.
+pub fn size() -> WinSize {
+    WinSize {
+        cols: COLUMNS,
+        rows: ROWS,
+        pixel_width: COLUMNS * CELL_WIDTH,
+        pixel_height: ROWS * CELL_HEIGHT,
+    }
+}
+
+pub fn spawn() -> RemoteSpawn {
+    RemoteSpawn {
+        cwd: None,
+        name: None,
+        typed_command: None,
+        size: size(),
+        scrollback: 1000,
+        colors: None,
+    }
+}
+
+pub fn wait_for_prompt(terminal: &mut VirtualTerminal) {
+    terminal.wait_until("the shell to start", |screen| !screen.trim().is_empty());
 }
 
 pub fn sandbox() -> (tempfile::TempDir, Paths) {

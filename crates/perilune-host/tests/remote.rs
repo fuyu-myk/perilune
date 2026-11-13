@@ -7,14 +7,14 @@ mod support;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use far_side::{Remote, size, spawn, wait_for_prompt};
+use far_side::Remote;
 use perilune_client::{ClientError, Connection, RemoteError, live_sessions};
 use perilune_config::{Config, Paths};
 use perilune_proto::{
     AttachRequest, ClientMessage, HostAlias, HostMessage, OwnerToken, PROTOCOL_VERSION, ProxyHello,
     ProxyRequest, RemoteSpawn, SessionId,
 };
-use support::VirtualTerminal;
+use support::{VirtualTerminal, size, spawn, wait_for_prompt};
 
 const WAIT: Duration = Duration::from_secs(15);
 

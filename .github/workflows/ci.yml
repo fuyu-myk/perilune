@@ -35,11 +35,13 @@ jobs:
           done
           echo PERILUNE_REQUIRE_NERD_FONT=1 >> "$GITHUB_ENV"
           echo PERILUNE_REQUIRE_LIGATURE_FONT=1 >> "$GITHUB_ENV"
-      - name: Install Linux build dependencies, zsh and a ligature font
+      - name: Install Linux build dependencies, zsh, sshd and a ligature font
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get install -y libxkbcommon-dev libwayland-dev zsh fonts-firacode
+          sudo apt-get install -y libxkbcommon-dev libwayland-dev zsh openssh-server fonts-firacode
           echo PERILUNE_REQUIRE_LIGATURE_FONT=1 >> "$GITHUB_ENV"
+          # Apple's sshd starts sessions only for root, so remote tabs meet a real sshd here.
+          echo PERILUNE_REQUIRE_SSHD=1 >> "$GITHUB_ENV"
           # Ubuntu's zshrc runs compinit, which stops to ask about the completion folders
           # the runner leaves group-writable.
           insecure=$(zsh -c 'autoload -U compaudit && compaudit' 2>/dev/null) || true
