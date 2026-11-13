@@ -85,7 +85,7 @@ fn an_imported_theme_loads_and_is_not_replaced_by_accident() {
             },
         )
     };
-    import().expect("imported");
+    assert_eq!(import().expect("imported"), ExitCode::SUCCESS);
     let theme = Theme::resolve("night-owl", &paths.themes_dir()).expect("it loads");
     assert_eq!(theme.name, "Night Owl");
     assert!(import().is_err(), "a second import needs --force");
