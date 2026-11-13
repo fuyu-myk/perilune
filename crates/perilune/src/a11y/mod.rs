@@ -8,6 +8,8 @@
 mod actions;
 mod deliver;
 mod extras;
+#[cfg(any(target_os = "linux", test))]
+mod listening;
 mod overlays;
 mod pane;
 mod platform;
@@ -17,6 +19,8 @@ mod speak;
 #[cfg(test)]
 mod tests;
 mod tree;
+#[cfg(target_os = "linux")]
+mod unix;
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};

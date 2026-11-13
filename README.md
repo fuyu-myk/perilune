@@ -428,7 +428,10 @@ off, what another assistive app such as Voice Control or Zoom reads is kept up o
 second while you type, point or an assistive app acts, resting after ten minutes without
 any of those, and nothing is said.
 
-Scrollback is not exposed yet, and screen readers on Linux are not supported yet.
+On Linux, Orca and other AT-SPI screen readers read the same tree, including the
+right-click menus, and are treated as VoiceOver is while one listens. Windows give
+them no position on screen, which Wayland keeps from apps anyway. Scrollback is not
+exposed yet.
 
 ## Security
 

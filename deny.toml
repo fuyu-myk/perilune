@@ -7,8 +7,8 @@ ignore = [
     { id = "RUSTSEC-2024-0436", reason = "paste is a build-time macro used by metal through wgpu" },
     { id = "RUSTSEC-2026-0441", reason = "pin-utils comes in through futures; no unsafe use on our side" },
     { id = "RUSTSEC-2026-0192", reason = "ttf-parser is how fontdb and cosmic-text read fonts; no maintained drop-in yet" },
-    { id = "RUSTSEC-2026-0370", reason = "zvariant is only built for Linux desktop integration in iced" },
-    { id = "RUSTSEC-2026-0371", reason = "zbus_names is only built for Linux desktop integration in iced" },
+    { id = "RUSTSEC-2026-0370", reason = "zvariant is only built on Linux, for iced's desktop integration and AccessKit's AT-SPI adapter" },
+    { id = "RUSTSEC-2026-0371", reason = "zbus_names is only built on Linux, for iced's desktop integration and AccessKit's AT-SPI adapter" },
     { id = "RUSTSEC-2026-0372", reason = "zvariant_derive is only built for Linux desktop integration in iced" },
     { id = "RUSTSEC-2026-0206", reason = "rustybuzz shapes SVG text in usvg, which iced's svg feature brings for the file icons; they hold no text" },
 ]

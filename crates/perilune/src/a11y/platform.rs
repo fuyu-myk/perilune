@@ -2,14 +2,22 @@
 //! The reader calls back from inside the platform's own code, so those callbacks only
 //! note that they were called and pass the news on as an event.
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use iced::{Task, window};
+#[cfg(target_os = "linux")]
+use perilune_a11y::accesskit::DeactivationHandler;
 use perilune_a11y::accesskit::{ActionHandler, ActionRequest, ActivationHandler, TreeUpdate};
+#[cfg(not(target_os = "linux"))]
+use perilune_macos::access;
 
 use super::{AccessEvent, AccessMessage};
 use crate::app::Message;
 use crate::events::{self, AppEvent};
+
+#[cfg(target_os = "linux")]
+use super::unix as access;
 
 /// macOS can only add a reader to a window not yet on screen, so windows open hidden
 /// there and show once it is added.
@@ -18,29 +26,51 @@ pub const ATTACH_BEFORE_SHOWING: bool = cfg!(target_os = "macos");
 /// Adds a reader to `window` under `key`, saying so once it has run. Failing leaves the
 /// window as it was, with a log line.
 pub fn attach(window: window::Id, key: u64) -> Task<Message> {
-    window::run(window, move |handle| {
+    let attached = move |()| Message::Access(AccessMessage::Attached(window, key));
+    #[cfg(not(target_os = "linux"))]
+    let task = window::run(window, move |handle| {
         let activation = Activation::new(window);
         let actions = Actions { window };
-        if let Err(err) = perilune_macos::access::attach(&handle, key, activation, actions) {
+        if let Err(err) = access::attach(&handle, key, activation, actions) {
             eprintln!("perilune: screen readers cannot read this window: {err}");
         }
-    })
-    .map(move |()| Message::Access(AccessMessage::Attached(window, key)))
+    });
+    // AT-SPI needs nothing of the window itself.
+    #[cfg(target_os = "linux")]
+    let task = {
+        let activation = Activation::new(window);
+        let deactivation = Deactivation {
+            asked: Arc::clone(&activation.asked),
+        };
+        if let Err(err) = access::attach(key, activation, Actions { window }, deactivation) {
+            eprintln!("perilune: screen readers cannot read this window: {err}");
+        }
+        Task::done(())
+    };
+    task.map(attached)
 }
 
 pub fn update(key: u64, build: impl FnOnce() -> TreeUpdate) {
-    if let Err(err) = perilune_macos::access::update(key, build) {
+    if let Err(err) = access::update(key, build) {
         eprintln!("perilune: could not update what screen readers see: {err}");
     }
 }
 
 pub fn focus(key: u64, focused: bool) {
-    if let Err(err) = perilune_macos::access::focus(key, focused) {
+    if let Err(err) = access::focus(key, focused) {
         eprintln!("perilune: could not tell screen readers about focus: {err}");
     }
 }
 
+/// News each time VoiceOver turns on or off, as events, until the watch is dropped. On
+/// Linux each window's reader says when one starts and stops listening instead.
+#[cfg(target_os = "linux")]
+pub fn watch_voiceover() -> Option<perilune_macos::voiceover::VoiceOverWatch> {
+    None
+}
+
 /// News each time VoiceOver turns on or off, as events, until the watch is dropped.
+#[cfg(not(target_os = "linux"))]
 pub fn watch_voiceover() -> Option<perilune_macos::voiceover::VoiceOverWatch> {
     perilune_macos::voiceover::watch_voiceover(|| {
         events::send(AppEvent::Access(AccessEvent::VoiceOverChanged));
@@ -49,12 +79,16 @@ pub fn watch_voiceover() -> Option<perilune_macos::voiceover::VoiceOverWatch> {
     .ok()
 }
 
+/// Whether a screen reader listens: VoiceOver on macOS, any reader of a window on Linux.
 pub fn voiceover_on() -> bool {
-    perilune_macos::voiceover::voiceover_on()
+    #[cfg(target_os = "linux")]
+    return access::listening();
+    #[cfg(not(target_os = "linux"))]
+    return perilune_macos::voiceover::voiceover_on();
 }
 
 pub fn detach(key: u64) {
-    if let Err(err) = perilune_macos::access::detach(key) {
+    if let Err(err) = access::detach(key) {
         eprintln!("perilune: could not take a window's reader away: {err}");
     }
 }
@@ -62,15 +96,32 @@ pub fn detach(key: u64) {
 /// Hands a screen reader the placeholder at once, and asks the app for the real tree.
 struct Activation {
     window: window::Id,
-    asked: AtomicBool,
+    /// Whether the app was asked, which a reader that stops listening undoes, so the next
+    /// one is sent a whole tree.
+    asked: Arc<AtomicBool>,
 }
 
 impl Activation {
     fn new(window: window::Id) -> Self {
         Self {
             window,
-            asked: AtomicBool::new(false),
+            asked: Arc::new(AtomicBool::new(false)),
         }
+    }
+}
+
+/// A reader stopped listening: the app goes back to its light mode, and the next reader
+/// to come starts from a whole tree.
+#[cfg(target_os = "linux")]
+struct Deactivation {
+    asked: Arc<AtomicBool>,
+}
+
+#[cfg(target_os = "linux")]
+impl DeactivationHandler for Deactivation {
+    fn deactivate_accessibility(&mut self) {
+        self.asked.store(false, Ordering::Release);
+        events::send(AppEvent::Access(AccessEvent::VoiceOverChanged));
     }
 }
 

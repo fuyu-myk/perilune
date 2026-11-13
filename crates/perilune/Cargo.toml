@@ -43,6 +43,10 @@ thiserror.workspace = true
 [target.'cfg(target_os = "macos")'.dependencies]
 muda = { version = "0.20", default-features = false }
 
+# AT-SPI, for Orca: the adapter must match accesskit's version, as accesskit_macos does.
+[target.'cfg(target_os = "linux")'.dependencies]
+accesskit_unix = { version = "=0.24.1", default-features = false, features = ["tokio"] }
+
 [build-dependencies]
 winresource = { version = "0.1", default-features = false }
 
