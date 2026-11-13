@@ -24,6 +24,9 @@ jobs:
       - name: Install fish
         run: |
           if [ "$RUNNER_OS" = macOS ]; then brew install fish; else sudo apt-add-repository -y ppa:fish-shell/release-4 && sudo apt-get update && sudo apt-get install -y fish; fi
+          # Without this, the first interactive fish leaves a job behind that reads every man
+          # page into completions, competing with the tests and speed runs that follow.
+          mkdir -p ~/.cache/fish/generated_completions
       - name: Install a Nerd Font for the icon fallback and ligature tests
         if: runner.os == 'macOS'
         run: |
@@ -68,6 +71,9 @@ jobs:
       - name: Install fish
         run: |
           if [ "$RUNNER_OS" = macOS ]; then brew install fish; else sudo apt-add-repository -y ppa:fish-shell/release-4 && sudo apt-get update && sudo apt-get install -y fish; fi
+          # Without this, the first interactive fish leaves a job behind that reads every man
+          # page into completions, competing with the tests and speed runs that follow.
+          mkdir -p ~/.cache/fish/generated_completions
       - run: cargo build --release -p perilune-cli
       - name: Measure against the speed targets
         run: cargo bench --bench '*' --no-fail-fast
