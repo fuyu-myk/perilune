@@ -41,6 +41,25 @@ pub struct Extras {
     pub agents: Option<Agents>,
     pub notice: Option<Notice>,
     pub cards: Vec<Card>,
+    pub menu: Option<Menu>,
+}
+
+/// A right-click menu drawn over the window.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Menu {
+    pub choices: Vec<MenuChoice>,
+    pub bounds: Rectangle,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct MenuChoice {
+    /// Its line in the menu, which a request for it names.
+    pub line: u64,
+    pub label: String,
+    /// The heading it sits under, as in a submenu.
+    pub under: Option<String>,
+    /// Whether the arrow keys are on it.
+    pub selected: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -230,6 +249,10 @@ pub fn gather(app: &App, window: window::Id, scene: &Scene) -> Extras {
             cards.push(card);
         }
     }
+    let menu = match overlay {
+        Some(Overlay::Menu(menu)) => Some(menu_of(menu, size)),
+        _ => None,
+    };
     Extras {
         palette,
         dialog,
@@ -238,6 +261,28 @@ pub fn gather(app: &App, window: window::Id, scene: &Scene) -> Extras {
         agents,
         notice,
         cards,
+        menu,
+    }
+}
+
+pub(super) fn menu_of(menu: &crate::drawn_menu::DrawnMenu, window: Size) -> Menu {
+    let choices = menu
+        .lines
+        .iter()
+        .enumerate()
+        .filter_map(|(line, each)| match each {
+            crate::drawn_menu::Line::Choice { label, .. } => Some(MenuChoice {
+                line: line as u64,
+                label: label.clone(),
+                under: menu.heading_of(line).map(str::to_owned),
+                selected: menu.selected == Some(line),
+            }),
+            _ => None,
+        })
+        .collect();
+    Menu {
+        choices,
+        bounds: menu.bounds(window),
     }
 }
 

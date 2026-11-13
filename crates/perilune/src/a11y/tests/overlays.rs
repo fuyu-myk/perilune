@@ -8,7 +8,9 @@ use perilune_a11y::accesskit::{Action, NodeId, Role};
 use perilune_a11y::ids;
 
 use super::super::Reading;
-use super::super::extras::{Agents, Card, Dialog, Extras, FileRow, Files, Notice, Palette};
+use super::super::extras::{
+    Agents, Card, Dialog, Extras, FileRow, Files, Menu, MenuChoice, Notice, Palette, menu_of,
+};
 use super::{child_ids, consumer, gather, node, split_window};
 
 fn spot() -> Rectangle {
@@ -110,6 +112,83 @@ fn the_palette_is_a_dialog_whose_field_points_at_the_option_selected() {
     let dialog = node(&tree, ids::PALETTE);
     assert_eq!(dialog.role(), Role::Dialog);
     assert!(dialog.is_modal());
+}
+
+#[test]
+fn a_drawn_menu_lists_its_choices_by_line_with_their_headings() {
+    use crate::drawn_menu::{DrawnMenu, Line};
+    let mut menu = DrawnMenu::new(vec![
+        Line::choice("tab:rename", "Rename Tab…"),
+        Line::Separator,
+        Line::Heading("Add Tab to Group".into()),
+        Line::Choice {
+            id: "tab:add-to:1".into(),
+            label: "Reading".into(),
+            indented: true,
+        },
+    ]);
+    menu.selected = Some(3);
+    menu.at = Some(Point::new(30.0, 40.0));
+    let extra = menu_of(&menu, Size::new(800.0, 600.0));
+    assert_eq!(
+        extra.choices,
+        [
+            MenuChoice {
+                line: 0,
+                label: "Rename Tab…".into(),
+                under: None,
+                selected: false,
+            },
+            MenuChoice {
+                line: 3,
+                label: "Reading".into(),
+                under: Some("Add Tab to Group".into()),
+                selected: true,
+            },
+        ]
+    );
+    assert_eq!(extra.bounds.position(), Point::new(30.0, 40.0));
+}
+
+#[test]
+fn a_drawn_menu_takes_the_keyboard_onto_its_choice() {
+    let mut scene = gather(&split_window());
+    scene.extras.palette = Some(palette());
+    let choice = |line: u64, label: &str, selected| MenuChoice {
+        line,
+        label: label.to_owned(),
+        under: (line == 3).then(|| "Add Tab to Group".to_owned()),
+        selected,
+    };
+    scene.extras.menu = Some(Menu {
+        choices: vec![choice(0, "Rename Tab…", false), choice(3, "Reading", false)],
+        bounds: spot(),
+    });
+    let tree = consumer(&scene, &HashMap::new());
+    let focus = tree.state().focus().expect("a choice has the keyboard");
+    assert_eq!(focus.role(), Role::MenuItem);
+    assert_eq!(
+        focus.label().as_deref(),
+        Some("Rename Tab…"),
+        "the first, with none selected, over the palette it opened above"
+    );
+    let menu = node(&tree, ids::MENU);
+    assert_eq!(menu.role(), Role::Menu);
+    assert_eq!(child_ids(&menu), [ids::menu_item(0), ids::menu_item(3)]);
+    let grouped = node(&tree, ids::menu_item(3));
+    assert_eq!(grouped.description().as_deref(), Some("Add Tab to Group"));
+    assert!(grouped.supports_action(Action::Click, &|_| {
+        accesskit_consumer::FilterResult::Include
+    }));
+
+    scene.extras.menu.as_mut().unwrap().choices[1].selected = true;
+    let tree = consumer(&scene, &HashMap::new());
+    let focus = tree.state().focus().expect("a choice has the keyboard");
+    assert_eq!(
+        focus.label().as_deref(),
+        Some("Reading"),
+        "the one the arrows are on"
+    );
 }
 
 #[test]

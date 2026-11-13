@@ -141,6 +141,20 @@ fn perform_over(
             };
             app.on_overlay(window, message)
         }
+        // Choices of a drawn menu, only while it shows.
+        (Target::MenuItem(line), action @ (Action::Click | Action::Focus)) => {
+            let line = usize::try_from(line).ok()?;
+            let Some(Overlay::Menu(menu)) = app.overlays.get_mut(&window) else {
+                return None;
+            };
+            menu.id(line)?;
+            if action == Action::Focus {
+                menu.selected = Some(line);
+                Task::none()
+            } else {
+                app.on_overlay(window, OverlayMessage::MenuChoose(line))
+            }
+        }
         (Target::FilesRow(hash), Action::Click) => {
             let path = files_path(app, window, hash)?;
             let pressed = app.on_files(window, FilesMessage::Press(path));

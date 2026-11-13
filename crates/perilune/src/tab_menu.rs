@@ -4,6 +4,7 @@
 use iced::{Task, window};
 
 use crate::app::{App, Message};
+use crate::drawn_menu::{DrawnMenu, Line};
 use crate::groups::{Group, GroupId};
 use crate::pane::PaneId;
 use crate::viewers::ViewerOp;
@@ -27,10 +28,6 @@ pub enum TabMenuOp {
 }
 
 impl TabMenuOp {
-    #[cfg_attr(
-        not(target_os = "macos"),
-        allow(dead_code, reason = "the menu shows on macOS only")
-    )]
     fn id(self) -> String {
         match self {
             TabMenuOp::Rename => "tab:rename".to_owned(),
@@ -58,10 +55,6 @@ impl TabMenuOp {
 
 /// A line of the menu.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(
-    not(target_os = "macos"),
-    allow(dead_code, reason = "the menu shows on macOS only")
-)]
 pub enum Entry {
     Item(TabMenuOp, &'static str),
     /// An item named for what it acts on, such as a viewer.
@@ -112,6 +105,27 @@ pub fn with_viewers(mut entries: Vec<Entry>, ops: Vec<(ViewerOp, String)>) -> Ve
     entries
 }
 
+/// `entries` as a drawn menu shows them, Add Tab to Group's choices under its heading.
+fn lines(entries: &[Entry]) -> Vec<Line> {
+    let mut lines = Vec::new();
+    for entry in entries {
+        match entry {
+            Entry::Item(op, label) => lines.push(Line::choice(op.id(), *label)),
+            Entry::Named(op, label) => lines.push(Line::choice(op.id(), label.as_str())),
+            Entry::Separator => lines.push(Line::Separator),
+            Entry::Groups(groups) => {
+                lines.push(Line::Heading("Add Tab to Group".to_owned()));
+                lines.extend(groups.iter().map(|(op, label)| Line::Choice {
+                    id: op.id(),
+                    label: label.clone(),
+                    indented: true,
+                }));
+            }
+        }
+    }
+    lines
+}
+
 /// A group by its name, or its colour when it has none.
 fn group_label(group: &Group) -> String {
     group
@@ -133,9 +147,12 @@ impl App {
             .get(&pane)
             .map(|state| crate::viewers::ops(&state.viewers))
             .unwrap_or_default();
-        let task = show_menu(window, with_viewers(entries(state, index), viewers));
+        let entries = with_viewers(entries(state, index), viewers);
         self.tab_menu_for = Some(MenuFor { window, pane });
-        task
+        match show_menu(window, &entries) {
+            Some(shown) => shown,
+            None => self.open_drawn_menu(window, DrawnMenu::new(lines(&entries))),
+        }
     }
 
     pub fn on_tab_menu(&mut self, op: TabMenuOp) -> Task<Message> {
@@ -161,10 +178,15 @@ impl App {
     }
 }
 
+/// Shows `entries` as the platform's own menu, where there is one.
 #[cfg(target_os = "macos")]
-fn show_menu(window: window::Id, entries: Vec<Entry>) -> Task<Message> {
+fn show_menu(window: window::Id, entries: &[Entry]) -> Option<Task<Message>> {
+    if crate::drawn_menu::forced() {
+        return None;
+    }
+    let entries = entries.to_vec();
     // AppKit menus live on the main thread, so the menu is built where it shows.
-    window::run(window, move |handle| {
+    let shown = window::run(window, move |handle| {
         let menu = muda::Menu::new();
         let shown = entries
             .iter()
@@ -176,8 +198,8 @@ fn show_menu(window: window::Id, entries: Vec<Entry>) -> Task<Message> {
         if let Err(err) = shown {
             eprintln!("perilune: could not show the tab menu: {err}");
         }
-    })
-    .discard()
+    });
+    Some(shown.discard())
 }
 
 #[cfg(target_os = "macos")]
@@ -198,8 +220,8 @@ fn append(menu: &muda::Menu, entry: &Entry) -> Result<(), muda::Error> {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn show_menu(_window: window::Id, _entries: Vec<Entry>) -> Task<Message> {
-    Task::none()
+fn show_menu(_window: window::Id, _entries: &[Entry]) -> Option<Task<Message>> {
+    None
 }
 
 #[cfg(test)]
@@ -229,6 +251,35 @@ mod tests {
         }
         for stray in ["files:open", "tab:add-to:x", "tab:", "rename-tab"] {
             assert_eq!(TabMenuOp::from_id(stray), None, "{stray}");
+        }
+    }
+
+    #[test]
+    fn a_drawn_menu_offers_the_same_choices_with_groups_under_a_heading() {
+        let mut state = window(2);
+        let group = state.new_group(1).unwrap();
+        state.rename_group(group, "Reading");
+        let menu = lines(&entries(&state, 0));
+        assert_eq!(
+            menu,
+            [
+                Line::choice("tab:rename", "Rename Tab…"),
+                Line::Separator,
+                Line::choice("tab:new-group", "Add Tab to New Group"),
+                Line::Heading("Add Tab to Group".into()),
+                Line::Choice {
+                    id: format!("tab:add-to:{group}"),
+                    label: "Reading".into(),
+                    indented: true,
+                },
+                Line::Separator,
+                Line::choice("tab:close", "Close Tab"),
+            ]
+        );
+        for line in &menu {
+            if let Line::Choice { id, .. } = line {
+                assert!(TabMenuOp::from_id(id).is_some(), "{id} goes nowhere");
+            }
         }
     }
 

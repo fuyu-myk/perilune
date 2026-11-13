@@ -36,6 +36,8 @@ enum Kind {
     Card = 23,
     CardButton = 24,
     Pane = 25,
+    Menu = 26,
+    MenuItem = 27,
 }
 
 /// What a node a screen reader acts on stands for.
@@ -55,6 +57,8 @@ pub enum Target {
     NoticeButton(u64),
     /// A pane card's buttons: the pane, then 0 for its own and 1 for Close.
     CardButton(u64, u64),
+    /// A drawn menu's choice, by its line.
+    MenuItem(u64),
 }
 
 const fn id(kind: Kind, entity: u64) -> NodeId {
@@ -111,6 +115,8 @@ pub const PROMPT: NodeId = id(Kind::Prompt, 0);
 pub const FILES: NodeId = id(Kind::Files, 0);
 pub const AGENTS: NodeId = id(Kind::Agents, 0);
 pub const NOTICE: NodeId = id(Kind::Notice, 0);
+/// A right-click menu drawn over the window.
+pub const MENU: NodeId = id(Kind::Menu, 0);
 
 pub fn palette_option(row: u64) -> NodeId {
     id(Kind::PaletteOption, row)
@@ -126,6 +132,10 @@ pub fn files_row(path_hash: u64) -> NodeId {
 
 pub fn agent_row(index: u64) -> NodeId {
     id(Kind::AgentRow, index)
+}
+
+pub fn menu_item(line: u64) -> NodeId {
+    id(Kind::MenuItem, line)
 }
 
 pub fn notice_button(button: u64) -> NodeId {
@@ -156,6 +166,7 @@ pub fn target(node: NodeId) -> Option<Target> {
         k if k == Kind::AgentRow as u64 => Target::AgentRow(entity),
         k if k == Kind::NoticeButton as u64 => Target::NoticeButton(entity),
         k if k == Kind::CardButton as u64 => Target::CardButton(entity >> 8, entity & 0xff),
+        k if k == Kind::MenuItem as u64 => Target::MenuItem(entity),
         _ => return None,
     };
     Some(target)
@@ -229,6 +240,7 @@ mod tests {
         assert_eq!(target(agent_row(2)), Some(Target::AgentRow(2)));
         assert_eq!(target(notice_button(0)), Some(Target::NoticeButton(0)));
         assert_eq!(target(card_button(9, 1)), Some(Target::CardButton(9, 1)));
+        assert_eq!(target(menu_item(3)), Some(Target::MenuItem(3)));
         let path = std::path::Path::new("/tmp/a");
         assert_eq!(
             target(files_row(hash_of(path))),
@@ -242,6 +254,7 @@ mod tests {
             PROMPT,
             FILES,
             NOTICE,
+            MENU,
             card(1),
         ] {
             assert_eq!(target(other), None);

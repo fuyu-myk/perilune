@@ -428,7 +428,7 @@ impl App {
     }
 
     /// Menu items act on the terminal window last in front, even while settings has focus.
-    fn on_menu(&mut self, id: &str) -> Task<Message> {
+    pub(crate) fn on_menu(&mut self, id: &str) -> Task<Message> {
         if let Some(op) = crate::files::actions::MenuOp::from_id(id) {
             return self.on_files_menu(op);
         }

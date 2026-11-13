@@ -452,6 +452,7 @@ fn overlay_view<'a>(
         Overlay::RenameTab(_) | Overlay::GroupPanel(_) => {
             crate::tab_popover::view(app, window, overlay)
         }
+        Overlay::Menu(menu) => crate::drawn_menu::view(app, window, menu),
         _ => match overlay_dialog(app, window, overlay) {
             Some(dialog) => {
                 crate::dialog::scrim(window, crate::dialog::confirm(app, window, dialog))
@@ -617,7 +618,8 @@ pub(crate) fn overlay_dialog(app: &App, window: window::Id, overlay: &Overlay) -
         | Overlay::RenameTab(_)
         | Overlay::GroupPanel(_)
         | Overlay::Search(_)
-        | Overlay::Hints(_) => return None,
+        | Overlay::Hints(_)
+        | Overlay::Menu(_) => return None,
     };
     Some(dialog)
 }

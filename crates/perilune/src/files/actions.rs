@@ -11,6 +11,7 @@ use super::guard::{self, TrashCheck};
 use super::tree::Kind;
 use super::{FilesMessage, FilesPanel, off_thread};
 use crate::app::{App, Message};
+use crate::drawn_menu::{DrawnMenu, Line};
 use crate::overlay::Overlay;
 use crate::pane::PaneId;
 use crate::workspace::WindowState;
@@ -71,15 +72,12 @@ impl MenuOp {
         Self::ALL.into_iter().find(|op| op.id() == id)
     }
 
-    #[cfg_attr(
-        not(target_os = "macos"),
-        allow(dead_code, reason = "the menu shows on macOS only")
-    )]
     fn label(self, count: usize) -> String {
         let plural = |one: &str, many: &str| if count > 1 { many } else { one }.to_owned();
         match self {
             MenuOp::Open => "Open".into(),
-            MenuOp::Reveal => "Reveal in Finder".into(),
+            MenuOp::Reveal if cfg!(target_os = "macos") => "Reveal in Finder".into(),
+            MenuOp::Reveal => "Show in Folder".into(),
             MenuOp::CopyPath => plural("Copy Path", "Copy Paths"),
             MenuOp::CopyRelative => plural("Copy Relative Path", "Copy Relative Paths"),
             MenuOp::Insert => plural("Insert Path at Prompt", "Insert Paths at Prompt"),
@@ -90,10 +88,6 @@ impl MenuOp {
     }
 
     /// Whether it applies to these rows: folder-only actions need exactly one folder.
-    #[cfg_attr(
-        not(target_os = "macos"),
-        allow(dead_code, reason = "the menu shows on macOS only")
-    )]
     fn applies(self, paths: &[(PathBuf, Kind)]) -> bool {
         let one_folder = matches!(paths, [(_, Kind::Dir)]);
         match self {
@@ -118,6 +112,7 @@ pub fn quoted(path: &Path) -> Option<String> {
 }
 
 /// Runs `/usr/bin/open`, reaping it once it exits.
+#[cfg(target_os = "macos")]
 fn open(path: &Path, reveal: bool) -> Result<(), String> {
     let mut command = std::process::Command::new("/usr/bin/open");
     if reveal {
@@ -126,6 +121,47 @@ fn open(path: &Path, reveal: bool) -> Result<(), String> {
     let mut child = command.arg(path).spawn().map_err(|err| err.to_string())?;
     std::thread::spawn(move || child.wait());
     Ok(())
+}
+
+/// Opens `path` with the desktop's handler for it, or, to reveal it, the folder it is in.
+#[cfg(not(target_os = "macos"))]
+fn open(path: &Path, reveal: bool) -> Result<(), String> {
+    let target = if reveal {
+        path.parent().unwrap_or(path)
+    } else {
+        path
+    };
+    let mut child = std::process::Command::new("xdg-open")
+        .arg(target)
+        .spawn()
+        .map_err(|err| format!("xdg-open: {err}"))?;
+    std::thread::spawn(move || child.wait());
+    Ok(())
+}
+
+/// What the menu offers for `paths`, in order.
+fn ops_for(paths: &[(PathBuf, Kind)]) -> Vec<MenuOp> {
+    MenuOp::ALL
+        .into_iter()
+        .filter(|op| op.applies(paths))
+        .collect()
+}
+
+/// Whether a separator goes before `op`, the `at`th the menu offers.
+fn separated(at: usize, op: MenuOp) -> bool {
+    at > 0 && matches!(op, MenuOp::Open | MenuOp::Insert | MenuOp::Trash)
+}
+
+/// The menu for `paths` as a drawn menu shows it.
+fn lines(paths: &[(PathBuf, Kind)]) -> Vec<Line> {
+    let mut lines = Vec::new();
+    for (at, op) in ops_for(paths).into_iter().enumerate() {
+        if separated(at, op) {
+            lines.push(Line::Separator);
+        }
+        lines.push(Line::choice(op.id(), op.label(paths.len())));
+    }
+    lines
 }
 
 impl App {
@@ -242,7 +278,11 @@ impl App {
         if paths.is_empty() {
             return Task::none();
         }
-        let task = show_menu(window, &paths);
+        let shown = show_menu(window, &paths);
+        let task = match shown {
+            Some(shown) => shown,
+            None => self.open_drawn_menu(window, DrawnMenu::new(lines(&paths))),
+        };
         self.files_menu_for = Some(MenuFor { window, paths });
         task
     }
@@ -425,20 +465,21 @@ fn withdraw_untaken(request: &Path, dir: &str) -> bool {
     }
 }
 
+/// Shows the menu for `paths` as the platform's own, where there is one.
 #[cfg(target_os = "macos")]
-fn show_menu(window: window::Id, paths: &[(PathBuf, Kind)]) -> Task<Message> {
+fn show_menu(window: window::Id, paths: &[(PathBuf, Kind)]) -> Option<Task<Message>> {
+    if crate::drawn_menu::forced() {
+        return None;
+    }
     let count = paths.len();
-    let ops: Vec<MenuOp> = MenuOp::ALL
-        .into_iter()
-        .filter(|op| op.applies(paths))
-        .collect();
+    let ops = ops_for(paths);
     // AppKit menus live on the main thread, so the menu is built where it shows.
-    window::run(window, move |handle| {
+    let shown = window::run(window, move |handle| {
         use muda::{Menu, MenuItem, PredefinedMenuItem};
         let menu = Menu::new();
         let mut appended = Ok(());
         for (at, op) in ops.iter().enumerate() {
-            if at > 0 && matches!(op, MenuOp::Open | MenuOp::Insert | MenuOp::Trash) {
+            if separated(at, *op) {
                 appended = appended.and_then(|()| menu.append(&PredefinedMenuItem::separator()));
             }
             let item = MenuItem::with_id(op.id(), op.label(count), true, None);
@@ -450,18 +491,62 @@ fn show_menu(window: window::Id, paths: &[(PathBuf, Kind)]) -> Task<Message> {
         if let Err(err) = shown {
             eprintln!("perilune: could not show the files menu: {err}");
         }
-    })
-    .discard()
+    });
+    Some(shown.discard())
 }
 
 #[cfg(not(target_os = "macos"))]
-fn show_menu(_window: window::Id, _paths: &[(PathBuf, Kind)]) -> Task<Message> {
-    Task::none()
+fn show_menu(_window: window::Id, _paths: &[(PathBuf, Kind)]) -> Option<Task<Message>> {
+    None
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_drawn_files_menu_offers_what_the_native_one_does() {
+        let folder = [(PathBuf::from("/tmp/src"), Kind::Dir)];
+        let menu = lines(&folder);
+        let ids: Vec<Option<&str>> = menu
+            .iter()
+            .map(|line| match line {
+                Line::Choice { id, .. } => Some(id.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            ids,
+            [
+                Some("files:cd"),
+                Some("files:new-tab"),
+                None,
+                Some("files:open"),
+                Some("files:reveal"),
+                None,
+                Some("files:insert"),
+                Some("files:copy-path"),
+                Some("files:copy-relative"),
+                None,
+                Some("files:trash"),
+            ]
+        );
+        for id in ids.into_iter().flatten() {
+            assert!(MenuOp::from_id(id).is_some(), "{id} goes nowhere");
+        }
+        let two_files = [
+            (PathBuf::from("/tmp/a"), Kind::File),
+            (PathBuf::from("/tmp/b"), Kind::File),
+        ];
+        let menu = lines(&two_files);
+        assert_eq!(
+            menu[0],
+            Line::choice("files:open", "Open"),
+            "no separator first"
+        );
+        assert!(menu.contains(&Line::choice("files:copy-path", "Copy Paths")));
+        assert!(!menu.contains(&Line::choice("files:cd", "cd Here")));
+    }
 
     #[test]
     fn paths_are_quoted_only_when_they_need_it() {

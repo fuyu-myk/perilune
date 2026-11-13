@@ -12,6 +12,7 @@ mod colors;
 mod copy_mode;
 mod dialog;
 mod dividers;
+mod drawn_menu;
 #[cfg(debug_assertions)]
 mod drive;
 mod events;

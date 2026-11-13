@@ -1,7 +1,7 @@
 //! Nodes for what shows over a window and beside its panes: the palette as a dialog
 //! with a search field and a list of options, confirmations with their buttons, prompts'
-//! fields, the files sidebar as a tree, the agents sidebar as a list, the notice, and
-//! pane cards as status with their buttons.
+//! fields, the files sidebar as a tree, the agents sidebar as a list, the notice, pane
+//! cards as status with their buttons, and a drawn menu with its choices.
 
 use iced::Rectangle;
 use perilune_a11y::accesskit::{Action, Node, NodeId, Rect, Role};
@@ -132,6 +132,37 @@ pub fn add(extras: &Extras, nodes: &mut Vec<(NodeId, Node)>) -> Added {
         node.set_children([ids::PALETTE_INPUT, ids::PALETTE_LIST]);
         nodes.push((ids::PALETTE, node));
         focus = Some(ids::PALETTE_INPUT);
+    }
+    // A menu takes the keyboard from whatever it opened over, onto the choice the arrows
+    // are on, or its first.
+    if let Some(menu) = &extras.menu {
+        children.push(ids::MENU);
+        let items: Vec<NodeId> = menu
+            .choices
+            .iter()
+            .map(|choice| {
+                let id = ids::menu_item(choice.line);
+                let mut item = Node::new(Role::MenuItem);
+                item.set_label(choice.label.as_str());
+                if let Some(under) = &choice.under {
+                    item.set_description(under.as_str());
+                }
+                item.add_action(Action::Click);
+                item.add_action(Action::Focus);
+                nodes.push((id, item));
+                id
+            })
+            .collect();
+        let on = menu
+            .choices
+            .iter()
+            .position(|choice| choice.selected)
+            .unwrap_or(0);
+        focus = items.get(on).copied();
+        let mut node = Node::new(Role::Menu);
+        node.set_bounds(rect(menu.bounds));
+        node.set_children(items);
+        nodes.push((ids::MENU, node));
     }
     let cards = extras
         .cards

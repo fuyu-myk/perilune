@@ -1,10 +1,10 @@
 //! Modal prompts drawn over a window: paste and clipboard confirmations, ending
 //! a busy session, the files sidebar's trash and open, the command palette,
-//! scrollback search, renaming a tab, the group panel and closing a group.
+//! scrollback search, renaming a tab, the group panel, closing a group and a drawn menu.
 
 use iced::keyboard::Key;
 use iced::keyboard::key::Named;
-use iced::{Task, window};
+use iced::{Point, Task, window};
 
 use crate::app::{App, Message};
 use crate::groups::GroupId;
@@ -50,21 +50,26 @@ pub enum Overlay {
         group: GroupId,
         count: usize,
     },
+    /// A right-click menu, where the platform shows none of its own.
+    Menu(crate::drawn_menu::DrawnMenu),
 }
 
 impl Overlay {
     /// Whether Return confirms. Search takes Return itself; the clipboard and trashing
     /// outside the home folder want a click.
     pub fn enter_confirms(&self) -> bool {
-        !matches!(
-            self,
-            Overlay::Search(_)
-                | Overlay::Clipboard { .. }
-                | Overlay::Trash {
-                    outside_home: true,
-                    ..
-                }
-        )
+        match self {
+            Overlay::Menu(menu) => menu.selected.is_some(),
+            other => !matches!(
+                other,
+                Overlay::Search(_)
+                    | Overlay::Clipboard { .. }
+                    | Overlay::Trash {
+                        outside_home: true,
+                        ..
+                    }
+            ),
+        }
     }
 }
 
@@ -74,6 +79,10 @@ pub enum OverlayMessage {
     Cancel,
     Palette(PaletteMessage),
     Search(SearchMessage),
+    /// A drawn menu's line was chosen.
+    MenuChoose(usize),
+    /// Where the pointer was as a drawn menu opened.
+    MenuAt(Point),
 }
 
 impl App {
@@ -86,6 +95,43 @@ impl App {
             }
             OverlayMessage::Palette(message) => self.on_palette(window, message),
             OverlayMessage::Search(message) => self.on_search(window, message),
+            OverlayMessage::MenuChoose(line) => match self.overlays.remove(&window) {
+                Some(Overlay::Menu(menu)) => self.choose_from_menu(&menu, line),
+                Some(other) => {
+                    self.overlays.insert(window, other);
+                    Task::none()
+                }
+                None => Task::none(),
+            },
+            OverlayMessage::MenuAt(at) => {
+                if let Some(Overlay::Menu(menu)) = self.overlays.get_mut(&window) {
+                    menu.at.get_or_insert(at);
+                }
+                Task::none()
+            }
+        }
+    }
+
+    /// Opens `menu` over `window` in place of whatever showed there.
+    pub fn open_drawn_menu(
+        &mut self,
+        window: window::Id,
+        menu: crate::drawn_menu::DrawnMenu,
+    ) -> Task<Message> {
+        self.dismiss_overlay(window);
+        self.overlays.insert(window, Overlay::Menu(menu));
+        Task::none()
+    }
+
+    /// Does what line `line` of `menu` offers, as the same choice from a native menu would.
+    fn choose_from_menu(
+        &mut self,
+        menu: &crate::drawn_menu::DrawnMenu,
+        line: usize,
+    ) -> Task<Message> {
+        match menu.id(line) {
+            Some(id) => self.on_menu(id),
+            None => Task::none(),
         }
     }
 
@@ -117,6 +163,10 @@ impl App {
                 Task::none()
             }
             Some(Overlay::CloseGroup { group, .. }) => self.close_group(window, group, true),
+            Some(Overlay::Menu(menu)) => match menu.selected {
+                Some(line) => self.choose_from_menu(&menu, line),
+                None => Task::none(),
+            },
             Some(other @ (Overlay::Search(_) | Overlay::Hints(_))) => {
                 self.overlays.insert(window, other);
                 Task::none()
@@ -128,6 +178,21 @@ impl App {
     pub fn overlay_key(&mut self, window: window::Id, key: &Key, shift: bool) -> Task<Message> {
         let is_palette = matches!(self.overlays.get(&window), Some(Overlay::Palette(_)));
         let is_hints = matches!(self.overlays.get(&window), Some(Overlay::Hints(_)));
+        if let Some(Overlay::Menu(menu)) = self.overlays.get_mut(&window) {
+            match key {
+                Key::Named(Named::ArrowDown) => menu.step(1),
+                Key::Named(Named::ArrowUp) => menu.step(-1),
+                Key::Named(Named::Home) => {
+                    menu.selected = None;
+                    menu.step(1);
+                }
+                Key::Named(Named::End) => {
+                    menu.selected = None;
+                    menu.step(-1);
+                }
+                _ => {}
+            }
+        }
         match key {
             Key::Named(Named::Escape) if is_hints => {
                 self.overlays.remove(&window);
