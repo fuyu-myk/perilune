@@ -65,6 +65,12 @@ pub enum AccessEvent {
     /// VoiceOver or Switch Control turned on or off; how they stand now is read here, on
     /// the main thread, as news from AppKit's threads can come out of order.
     VoiceOverChanged,
+    /// The screen reader listening to `window` stopped, as AT-SPI says when one quits.
+    #[cfg_attr(
+        not(target_os = "linux"),
+        allow(dead_code, reason = "AppKit's readers never stop")
+    )]
+    Deactivated(window::Id),
 }
 
 #[derive(Debug, Clone)]
@@ -308,6 +314,11 @@ pub fn on_event(app: &mut App, event: AccessEvent) -> Task<Message> {
             Task::none()
         }
         AccessEvent::VoiceOverChanged => {
+            switch_mode(app, platform::voiceover_on());
+            Task::none()
+        }
+        AccessEvent::Deactivated(window) => {
+            app.a11y.reading.remove(&window);
             switch_mode(app, platform::voiceover_on());
             Task::none()
         }
@@ -585,6 +596,10 @@ fn push(app: &mut App, window: window::Id) {
         let announced_at = app.a11y.announced_at;
         let announced = deliver::deliver(&mut reading, scene, now, announced_at, |cache, built| {
             platform::update(key, move || {
+                // A reader handed a placeholder since has none of what the cache holds.
+                if platform::take_fresh(key) {
+                    *cache = TreeCache::default();
+                }
                 cache.update(ids::WINDOW, built.focus, built.nodes)
             });
         });

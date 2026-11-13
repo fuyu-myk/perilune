@@ -26,19 +26,16 @@ impl Listeners {
         }
     }
 
-    /// Notes window `listened` as no longer listened to, as when it closes.
-    pub fn stop(&self, listened: &AtomicBool) {
+    /// Notes window `listened` as no longer listened to.
+    fn stop(&self, listened: &AtomicBool) {
         if listened.swap(false, Ordering::AcqRel) {
             self.0.fetch_sub(1, Ordering::AcqRel);
         }
     }
 
-    /// `activation` and `deactivation` for one window, counting it while a reader listens.
-    pub fn wrap<A, D>(
-        &'static self,
-        activation: A,
-        deactivation: D,
-    ) -> (Counted<A>, Uncounted<D>, Arc<AtomicBool>) {
+    /// `activation` and `deactivation` for one window, counting it while a reader listens
+    /// and until the adapter lets them go, on its own thread, as the window closes.
+    pub fn wrap<A, D>(&'static self, activation: A, deactivation: D) -> (Counted<A>, Uncounted<D>) {
         let listened = Arc::new(AtomicBool::new(false));
         (
             Counted {
@@ -49,9 +46,8 @@ impl Listeners {
             Uncounted {
                 inner: deactivation,
                 listeners: self,
-                listened: Arc::clone(&listened),
+                listened,
             },
-            listened,
         )
     }
 }
@@ -68,6 +64,12 @@ impl<A: ActivationHandler> ActivationHandler for Counted<A> {
     fn request_initial_tree(&mut self) -> Option<TreeUpdate> {
         self.listeners.start(&self.listened);
         self.inner.request_initial_tree()
+    }
+}
+
+impl<A> Drop for Counted<A> {
+    fn drop(&mut self) {
+        self.listeners.stop(&self.listened);
     }
 }
 
@@ -122,9 +124,9 @@ mod tests {
     fn a_reader_is_counted_while_it_listens_and_the_app_hears_after() {
         let listeners = listeners();
         let seen: &'static Seen = leak();
-        let (mut one, mut quiet, listened) =
+        let (mut one, mut quiet) =
             listeners.wrap(Activation(seen, listeners), Deactivation(seen, listeners));
-        let (mut two, mut two_quiet, _) =
+        let (mut two, mut two_quiet) =
             listeners.wrap(Activation(seen, listeners), Deactivation(seen, listeners));
         assert!(!listeners.any());
         one.request_initial_tree();
@@ -132,7 +134,6 @@ mod tests {
         two.request_initial_tree();
         quiet.deactivate_accessibility();
         assert!(listeners.any(), "the other window is still listened to");
-        assert!(!listened.load(Ordering::Acquire));
         two_quiet.deactivate_accessibility();
         two_quiet.deactivate_accessibility();
         assert!(!listeners.any(), "counted once each, however often told");
@@ -155,10 +156,12 @@ mod tests {
     fn a_window_closed_while_listened_to_is_no_longer_counted() {
         let listeners = listeners();
         let seen: &'static Seen = leak();
-        let (mut activation, _, listened) =
+        let (mut activation, deactivation) =
             listeners.wrap(Activation(seen, listeners), Deactivation(seen, listeners));
         activation.request_initial_tree();
-        listeners.stop(&listened);
-        assert!(!listeners.any());
+        drop(deactivation);
+        assert!(listeners.any());
+        drop(activation);
+        assert!(!listeners.any(), "let go as the adapter goes");
     }
 }

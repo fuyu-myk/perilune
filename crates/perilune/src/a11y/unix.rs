@@ -4,8 +4,7 @@
 //! wakes. Window positions are not given, which Wayland keeps from apps anyway.
 
 use std::collections::HashMap;
-use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
+use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 
 use accesskit_unix::Adapter;
 use perilune_a11y::accesskit::{ActionHandler, ActivationHandler, DeactivationHandler, TreeUpdate};
@@ -18,13 +17,10 @@ pub enum AccessError {
     Attached,
 }
 
-/// Each window's adapter, with whether a reader listens to it.
-type Readers = HashMap<u64, (Adapter, Arc<AtomicBool>)>;
-
-static ADAPTERS: LazyLock<Mutex<Readers>> = LazyLock::new(Mutex::default);
+static ADAPTERS: LazyLock<Mutex<HashMap<u64, Adapter>>> = LazyLock::new(Mutex::default);
 static LISTENERS: Listeners = Listeners::new();
 
-fn adapters() -> MutexGuard<'static, Readers> {
+fn adapters() -> MutexGuard<'static, HashMap<u64, Adapter>> {
     ADAPTERS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -41,15 +37,14 @@ pub fn attach(
     if adapters.contains_key(&key) {
         return Err(AccessError::Attached);
     }
-    let (activation, deactivation, listened) = LISTENERS.wrap(activation, deactivation);
-    let adapter = Adapter::new(activation, actions, deactivation);
-    adapters.insert(key, (adapter, listened));
+    let (activation, deactivation) = LISTENERS.wrap(activation, deactivation);
+    adapters.insert(key, Adapter::new(activation, actions, deactivation));
     Ok(())
 }
 
 /// Sends the tree `build` makes, which it is asked for only while a reader listens.
 pub fn update(key: u64, build: impl FnOnce() -> TreeUpdate) -> Result<(), AccessError> {
-    if let Some((adapter, _)) = adapters().get_mut(&key) {
+    if let Some(adapter) = adapters().get_mut(&key) {
         adapter.update_if_active(build);
     }
     Ok(())
@@ -57,19 +52,18 @@ pub fn update(key: u64, build: impl FnOnce() -> TreeUpdate) -> Result<(), Access
 
 /// Tells the reader whether its window has the keyboard.
 pub fn focus(key: u64, focused: bool) -> Result<(), AccessError> {
-    if let Some((adapter, _)) = adapters().get_mut(&key) {
+    if let Some(adapter) = adapters().get_mut(&key) {
         adapter.update_window_focus_state(focused);
     }
     Ok(())
 }
 
-/// Takes the reader away, so it no longer counts as listened to.
+/// Takes the reader away. Its window stops counting as listened to once the adapter's
+/// thread lets its handlers go, after anything it was still doing.
 pub fn detach(key: u64) -> Result<(), AccessError> {
     let removed = adapters().remove(&key);
-    if let Some((adapter, listened)) = removed {
-        LISTENERS.stop(&listened);
-        drop(adapter);
-    }
+    // Dropped outside the registry's lock.
+    drop(removed);
     Ok(())
 }
 
