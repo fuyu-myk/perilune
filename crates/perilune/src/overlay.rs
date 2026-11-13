@@ -85,6 +85,23 @@ pub enum OverlayMessage {
     MenuAt(Point),
 }
 
+/// Shows `menu` over `window` unless a prompt or bar shows there, closing any drawn menu
+/// in another window.
+fn open_menu(
+    overlays: &mut std::collections::HashMap<window::Id, Overlay>,
+    window: window::Id,
+    menu: crate::drawn_menu::DrawnMenu,
+) {
+    if overlays
+        .get(&window)
+        .is_some_and(|shown| !matches!(shown, Overlay::Menu(_)))
+    {
+        return;
+    }
+    overlays.retain(|_, overlay| !matches!(overlay, Overlay::Menu(_)));
+    overlays.insert(window, Overlay::Menu(menu));
+}
+
 impl App {
     pub fn on_overlay(&mut self, window: window::Id, message: OverlayMessage) -> Task<Message> {
         match message {
@@ -112,14 +129,15 @@ impl App {
         }
     }
 
-    /// Opens `menu` over `window` in place of whatever showed there.
+    /// Opens `menu` over `window`, unless a prompt or bar shows there, which it would
+    /// take the place of. One drawn menu shows at a time, as the app keeps one menu's
+    /// target, so any in another window closes.
     pub fn open_drawn_menu(
         &mut self,
         window: window::Id,
         menu: crate::drawn_menu::DrawnMenu,
     ) -> Task<Message> {
-        self.dismiss_overlay(window);
-        self.overlays.insert(window, Overlay::Menu(menu));
+        open_menu(&mut self.overlays, window, menu);
         Task::none()
     }
 
@@ -243,9 +261,59 @@ impl App {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
     use std::path::PathBuf;
 
-    use super::Overlay;
+    use iced::window;
+
+    use super::{Overlay, open_menu};
+    use crate::drawn_menu::{DrawnMenu, Line};
+
+    fn menu(id: &str) -> DrawnMenu {
+        DrawnMenu::new(vec![Line::choice(id, id)])
+    }
+
+    fn menu_id(overlays: &HashMap<window::Id, Overlay>, window: window::Id) -> Option<&str> {
+        match overlays.get(&window) {
+            Some(Overlay::Menu(menu)) => menu.id(0),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn one_drawn_menu_shows_at_a_time_and_never_over_a_prompt() {
+        let (one, two) = (window::Id::unique(), window::Id::unique());
+        let mut overlays = HashMap::new();
+        open_menu(&mut overlays, one, menu("tab:close"));
+        open_menu(&mut overlays, two, menu("tab:rename"));
+        assert_eq!(menu_id(&overlays, one), None, "the other window's closes");
+        assert_eq!(menu_id(&overlays, two), Some("tab:rename"));
+        open_menu(&mut overlays, two, menu("files:open"));
+        assert_eq!(
+            menu_id(&overlays, two),
+            Some("files:open"),
+            "replaced in place"
+        );
+
+        let paths = vec![PathBuf::from("/tmp/a")];
+        overlays.insert(
+            one,
+            Overlay::Trash {
+                paths,
+                outside_home: false,
+            },
+        );
+        open_menu(&mut overlays, one, menu("tab:close"));
+        assert!(
+            matches!(overlays.get(&one), Some(Overlay::Trash { .. })),
+            "the prompt stays"
+        );
+        assert_eq!(
+            menu_id(&overlays, two),
+            Some("files:open"),
+            "and so does this"
+        );
+    }
 
     #[test]
     fn return_does_not_trash_outside_the_home_folder() {

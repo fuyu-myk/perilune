@@ -133,8 +133,8 @@ pub fn add(extras: &Extras, nodes: &mut Vec<(NodeId, Node)>) -> Added {
         nodes.push((ids::PALETTE, node));
         focus = Some(ids::PALETTE_INPUT);
     }
-    // A menu takes the keyboard from whatever it opened over, onto the choice the arrows
-    // are on, or its first.
+    // A menu takes the keyboard from whatever it opened over: onto the choice the arrows
+    // are on, or the menu itself until they move.
     if let Some(menu) = &extras.menu {
         children.push(ids::MENU);
         let items: Vec<NodeId> = menu
@@ -153,12 +153,11 @@ pub fn add(extras: &Extras, nodes: &mut Vec<(NodeId, Node)>) -> Added {
                 id
             })
             .collect();
-        let on = menu
-            .choices
-            .iter()
-            .position(|choice| choice.selected)
-            .unwrap_or(0);
-        focus = items.get(on).copied();
+        let on = menu.choices.iter().position(|choice| choice.selected);
+        focus = Some(
+            on.and_then(|on| items.get(on).copied())
+                .unwrap_or(ids::MENU),
+        );
         let mut node = Node::new(Role::Menu);
         node.set_bounds(rect(menu.bounds));
         node.set_children(items);

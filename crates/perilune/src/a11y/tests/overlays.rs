@@ -165,12 +165,11 @@ fn a_drawn_menu_takes_the_keyboard_onto_its_choice() {
         bounds: spot(),
     });
     let tree = consumer(&scene, &HashMap::new());
-    let focus = tree.state().focus().expect("a choice has the keyboard");
-    assert_eq!(focus.role(), Role::MenuItem);
+    let focus = tree.state().focus().expect("the menu has the keyboard");
     assert_eq!(
-        focus.label().as_deref(),
-        Some("Rename Tab…"),
-        "the first, with none selected, over the palette it opened above"
+        focus.role(),
+        Role::Menu,
+        "the menu itself, with no choice selected yet, over the palette it opened above"
     );
     let menu = node(&tree, ids::MENU);
     assert_eq!(menu.role(), Role::Menu);
