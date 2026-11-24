@@ -25,7 +25,7 @@ A native terminal for macOS and Linux whose panes are persistent sessions. Close
 
 Download the latest build from the [releases page](https://github.com/fuyu-myk/perilune/releases); `SHA256SUMS` there lists each file's checksum. Fish 4.1 or newer is the default shell, and zsh and bash are supported too; any other shell works without the prompt and safety features. Opened from the Dock or an app launcher, Perilune takes PATH from your login shell, so tools set up in zsh's files are found in fish too.
 
-- **macOS 13 or newer**, Apple silicon or Intel: unzip `Perilune-<version>-macos-universal.zip` and move `Perilune.app` to Applications. The app is signed ad hoc, not notarized, so macOS refuses its first launch. Click Open Anyway under System Settings, Privacy & Security, or run `xattr -dr com.apple.quarantine /Applications/Perilune.app`. Inside Perilune, `peri` is already a command. To run it from other terminals too, link it onto your PATH: `ln -s /Applications/Perilune.app/Contents/MacOS/peri ~/.local/bin/peri`.
+- **macOS 13 or newer**, Apple silicon or Intel: unzip `Perilune-<version>-macos-universal.zip` and move `Perilune.app` to Applications. Releases after 0.1.4 are signed with a Developer ID and notarized by Apple, so they open like any other app. 0.1.4 and earlier were signed ad hoc, so macOS refuses their first launch: click Open Anyway under System Settings, Privacy & Security, or run `xattr -dr com.apple.quarantine /Applications/Perilune.app`. Inside Perilune, `peri` is already a command. To run it from other terminals too, link it onto your PATH: `ln -s /Applications/Perilune.app/Contents/MacOS/peri ~/.local/bin/peri`.
 - **Linux on x86_64** with glibc 2.39 or newer (Ubuntu 24.04, Fedora 40, Debian 13 and later): unpack `perilune-<version>-linux-x86_64.tar.gz` and keep `perilune`, `peri` and `perilune-host` together in a directory on your PATH. Copy the archive's `share` folder into `~/.local/share` to start Perilune from your desktop's app list.
 
 ## Build
@@ -36,7 +36,7 @@ Perilune needs Rust 1.96 or newer.
 cargo build --release
 ```
 
-This builds three binaries in `target/release`: `perilune` (the app), `peri` (the CLI) and `perilune-host` (started by the other two, never by hand). Keep them in the same directory. On macOS, `scripts/bundle-macos.sh` assembles `Perilune.app`. Pushing a `v*` tag builds a universal macOS app and Linux binaries and publishes them, with checksums, as a GitHub release.
+This builds three binaries in `target/release`: `perilune` (the app), `peri` (the CLI) and `perilune-host` (started by the other two, never by hand). Keep them in the same directory. On macOS, `scripts/bundle-macos.sh` assembles `Perilune.app`, `scripts/sign-macos.sh` signs it with the hardened runtime (`-` signs ad hoc, to try it), and `scripts/notarize-macos.sh` has Apple notarize it and staples the ticket. Pushing a `v*` tag builds a universal macOS app and Linux binaries and publishes them, with checksums, as a GitHub release, the app signed and notarized with the Developer ID certificate and App Store Connect API key in the repository's secrets.
 
 CI checks startup, typing, reattach, prompt and throughput speed against their targets on every push. To run the same with fish installed: `cargo build --release -p perilune-cli && cargo bench --bench '*'`.
 
