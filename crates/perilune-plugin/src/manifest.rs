@@ -8,6 +8,8 @@ use crate::capabilities::Capabilities;
 use crate::error::{PluginError, Result};
 
 pub const MANIFEST_FILE: &str = "perilune-plugin.toml";
+/// The folder of hook marker files in the plugins directory, so no plugin may be named so.
+pub const HOOKS_DIR: &str = "hooks";
 
 const MAX_NAME_LEN: usize = 64;
 const MAX_VERSION_LEN: usize = 64;
@@ -54,6 +56,11 @@ impl Manifest {
             return Err(format!(
                 "name {:?} must be 1 to {MAX_NAME_LEN} lowercase letters, digits or dashes",
                 self.name
+            ));
+        }
+        if self.name == HOOKS_DIR {
+            return Err(format!(
+                "name {HOOKS_DIR:?} is kept for Perilune's hook markers"
             ));
         }
         let version_ok = !self.version.is_empty()
@@ -159,6 +166,11 @@ read = ["cwd"]
         }
         assert!(parse(&with("name", &format!("\"{}\"", "a".repeat(65)))).is_err());
         assert!(parse(&with("name", "\"git-2\"")).is_ok());
+    }
+
+    #[test]
+    fn no_plugin_takes_the_hook_markers_name() {
+        assert!(message(&with("name", "\"hooks\"")).contains("hooks"));
     }
 
     #[test]

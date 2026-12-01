@@ -209,6 +209,24 @@ fn plugins_copied_in_by_hand_are_not_loaded() {
 }
 
 #[test]
+fn the_hook_markers_folder_is_not_a_plugin() {
+    let sandbox = Sandbox::new();
+    let dir = sandbox.plugin_dir("demo", COMPONENT, "");
+    install(&inspect(&dir, &sandbox.paths).unwrap(), &sandbox.paths).unwrap();
+    let markers = sandbox.paths.plugins_dir().join("hooks");
+    fs::create_dir(&markers).unwrap();
+    fs::write(markers.join("command-start"), "").unwrap();
+    let (plugins, warnings) = list(&sandbox.paths).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(plugins.len(), 1);
+    assert!(matches!(
+        remove("hooks", &sandbox.paths),
+        Err(PluginError::NotInstalled(_))
+    ));
+    assert!(markers.join("command-start").exists());
+}
+
+#[test]
 fn approved_junk_fails_to_load_with_a_warning() {
     let sandbox = Sandbox::new();
     let dir = sandbox.plugin_dir("demo", COMPONENT, "");

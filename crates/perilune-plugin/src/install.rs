@@ -9,7 +9,7 @@ use crate::approvals::{Approval, Approvals};
 use crate::capabilities::CapabilityDiff;
 use crate::error::{LoadWarning, PluginError, Result};
 use crate::files;
-use crate::manifest::{MANIFEST_FILE, Manifest, is_valid_name};
+use crate::manifest::{HOOKS_DIR, MANIFEST_FILE, Manifest, is_valid_name};
 
 /// A plugin directory that has been read and checked, waiting for the user's decision.
 ///
@@ -187,7 +187,7 @@ fn replace_dir(staging: &Path, target: &Path) -> Result<()> {
 pub fn remove(name: &str, paths: &Paths) -> Result<()> {
     let not_installed = || PluginError::NotInstalled(name.to_owned());
     let plugins_dir = paths.plugins_dir();
-    if !is_valid_name(name) || !files::exists(&plugins_dir)? {
+    if !is_plugin_name(name) || !files::exists(&plugins_dir)? {
         return Err(not_installed());
     }
     ensure_private_dir(&plugins_dir)?;
@@ -248,6 +248,11 @@ impl Installed {
     }
 }
 
+/// A folder in the plugins directory that can hold a plugin.
+fn is_plugin_name(name: &str) -> bool {
+    is_valid_name(name) && name != HOOKS_DIR
+}
+
 pub(crate) fn scan(paths: &Paths) -> Result<(Vec<Installed>, Vec<LoadWarning>)> {
     let plugins_dir = paths.plugins_dir();
     if !files::exists(&plugins_dir)? {
@@ -262,7 +267,7 @@ pub(crate) fn scan(paths: &Paths) -> Result<(Vec<Installed>, Vec<LoadWarning>)> 
             .map_err(PluginError::io(&entry.path()))?
             .is_dir();
         match entry.file_name().into_string() {
-            Ok(name) if is_dir && is_valid_name(&name) => names.push(name),
+            Ok(name) if is_dir && is_plugin_name(&name) => names.push(name),
             _ => {}
         }
     }

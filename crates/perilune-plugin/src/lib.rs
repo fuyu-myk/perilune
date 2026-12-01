@@ -18,7 +18,7 @@ pub use approvals::{APPROVALS_FILE, Approval};
 pub use capabilities::{Capabilities, CapabilityDiff, InvalidCapability, ReadPath};
 pub use error::{LoadWarning, PluginError, Result};
 pub use install::{InstallPlan, InstalledPlugin, inspect, install, list, remove};
-pub use manifest::{MANIFEST_FILE, Manifest};
+pub use manifest::{HOOKS_DIR, MANIFEST_FILE, Manifest};
 pub use runtime::{
     CommandOutput, HookEvent, HookKind, PluginHost, PluginLog, SegmentRequest, Styled,
 };

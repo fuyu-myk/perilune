@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use perilune_config::{Config, Paths};
-use perilune_plugin::{HookEvent, HookKind, PluginHost};
+use perilune_plugin::{HOOKS_DIR, HookEvent, HookKind, PluginHost};
 
 /// A command line longer than this is cut; no plugin needs more to know what ran.
 const MAX_COMMAND: u64 = 64 << 10;
@@ -55,7 +55,7 @@ pub struct HookArgs {
 
 /// The folder of marker files, one per event some plugin wants.
 pub fn markers_dir(paths: &Paths) -> PathBuf {
-    paths.plugins_dir().join("hooks")
+    paths.plugins_dir().join(HOOKS_DIR)
 }
 
 fn marker_name(kind: HookKind) -> &'static str {
