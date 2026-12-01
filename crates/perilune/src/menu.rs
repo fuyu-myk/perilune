@@ -218,6 +218,7 @@ mod native {
             "Perilune",
             &[
                 &PredefinedMenuItem::about(Some("About Perilune"), Some(about)),
+                &item("Check for Updates…", AppAction::CheckForUpdates, items),
                 &PredefinedMenuItem::separator(),
                 &item("Settings…", AppAction::Settings, items),
                 &PredefinedMenuItem::separator(),

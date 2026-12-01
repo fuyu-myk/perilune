@@ -360,8 +360,9 @@ impl App {
                 }
             }
             AppEvent::ConfigChanged(Ok(config)) => {
-                self.notice = None;
-                return self.apply_config(*config);
+                let applied = self.apply_config(*config);
+                self.dismiss_notice();
+                return applied;
             }
             AppEvent::ConfigChanged(Err(err)) => {
                 self.notice = Some(format!("Kept the previous settings: {err}").into())
@@ -458,6 +459,8 @@ impl App {
         match (target, action) {
             (Some(window), _) => self.perform(window, action),
             (None, perilune_config::AppAction::Settings) => self.open_settings(),
+            // The answer shows once a window opens.
+            (None, perilune_config::AppAction::CheckForUpdates) => self.check_for_updates(true),
             (None, perilune_config::AppAction::NewWindow) => self.open_window(),
             (None, perilune_config::AppAction::Quit) => self.quit(),
             (None, _) => Task::none(),

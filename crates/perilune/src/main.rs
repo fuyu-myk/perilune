@@ -55,6 +55,7 @@ mod terminal_view;
 mod triggers;
 mod tui;
 mod unpack;
+mod updates;
 mod viewers;
 mod workspace;
 

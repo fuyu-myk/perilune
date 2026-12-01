@@ -27,7 +27,7 @@ fn floating_rule(action: AppAction) -> Floating {
     match action {
         Agents | AgentsSidebar | History | Hints | Copy | Paste | ClearScrollback | FontBigger
         | FontSmaller | FontReset | Settings | ReloadConfig | Quit | BroadcastInput | CopyMode
-        | Unbound => Floating::Keep,
+        | CheckForUpdates | ViewRelease | Unbound => Floating::Keep,
         ClosePane | CloseTab | EndSession | MovePaneToTab | MovePaneToWindow | ZoomPane
         | FocusLeft | FocusRight | FocusUp | FocusDown | ResizeLeft | ResizeRight | ResizeUp
         | ResizeDown | PreviousPrompt | NextPrompt | CopyLastOutput | SelectPreviousBlock
@@ -266,6 +266,8 @@ impl App {
                 Err(err) => self.notice = Some(format!("Kept the previous settings: {err}").into()),
             },
             Quit => return self.quit(),
+            CheckForUpdates => return self.check_for_updates(true),
+            ViewRelease => self.view_release(),
             Unbound => {}
         }
         Task::none()

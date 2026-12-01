@@ -281,6 +281,8 @@ actions!(
         History = "history",
         Hints = "hints",
         Settings = "settings",
+        CheckForUpdates = "check-for-updates",
+        ViewRelease = "view-release",
         Copy = "copy",
         Paste = "paste",
         CopyLastOutput = "copy-last-output",

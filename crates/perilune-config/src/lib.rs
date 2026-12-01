@@ -277,6 +277,13 @@ mod tests {
     }
 
     #[test]
+    fn updates_are_checked_until_turned_off() {
+        assert!(Config::default().app.check_for_updates);
+        let config = parse("[app]\ncheck_for_updates = false\n").expect("parses");
+        assert!(!config.app.check_for_updates);
+    }
+
+    #[test]
     fn secure_keyboard_entry_is_off_until_asked_for() {
         assert!(!Config::default().app.secure_keyboard_entry);
         let config = parse("[app]\nsecure_keyboard_entry = true\n").expect("parses");

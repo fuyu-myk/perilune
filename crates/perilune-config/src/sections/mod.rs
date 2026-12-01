@@ -45,6 +45,8 @@ pub struct AppConfig {
     /// On macOS, while a Perilune window is in front, other apps cannot read what is typed.
     pub secure_keyboard_entry: bool,
     pub notifications: NotificationConfig,
+    /// Once a day, asks GitHub for the latest release and says when a newer one is out.
+    pub check_for_updates: bool,
 }
 
 impl Default for AppConfig {
@@ -65,6 +67,7 @@ impl Default for AppConfig {
             copy_on_select: false,
             secure_keyboard_entry: false,
             notifications: NotificationConfig::default(),
+            check_for_updates: true,
         }
     }
 }

@@ -177,7 +177,7 @@ fn perform_over(
             app.perform(window, action)
         }
         (Target::NoticeButton(1), Action::Click) => {
-            app.notice = None;
+            app.dismiss_notice();
             Task::none()
         }
         (Target::CardButton(pane, 0), Action::Click) => {

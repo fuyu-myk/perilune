@@ -1,0 +1,360 @@
+//! Telling the user when a newer Perilune is out.
+
+pub mod check;
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use iced::{Subscription, Task, time};
+use perilune_config::{AppAction, Paths};
+
+use crate::app::{App, Message};
+use crate::dialog::Notice;
+use check::{CURL, CheckState, RELEASE_PAGE, Version};
+
+/// How often the app looks whether a day has passed since the last check, so a Mac that
+/// slept through it checks soon after waking.
+const TICK: Duration = Duration::from_secs(60 * 60);
+
+/// The update check's progress, and what it has saved.
+#[derive(Debug, Default)]
+pub struct Updates {
+    /// Where the state is saved; none if the cache folder is unusable.
+    dir: Option<PathBuf>,
+    /// Read once and kept here, so a save that fails cannot bring a notice back.
+    state: CheckState,
+    checking: bool,
+    /// Someone asked, so the running check answers even when nothing is new.
+    asked: bool,
+    /// A newer version still to be told of, once no other notice is showing.
+    waiting: Option<Version>,
+}
+
+impl Updates {
+    pub fn load(paths: &Paths) -> Self {
+        let dir = paths
+            .private_cache_dir()
+            .map(Path::to_path_buf)
+            .inspect_err(|err| eprintln!("perilune: no cache folder for update checks: {err}"))
+            .ok();
+        let state = dir.as_deref().map(CheckState::load).unwrap_or_default();
+        Self {
+            dir,
+            state,
+            ..Self::default()
+        }
+    }
+
+    /// Whether a check should start. A request made while one runs is answered by it.
+    fn begin(&mut self, asked: bool, on: bool, now: u64) -> bool {
+        if self.checking {
+            self.asked |= asked;
+            return false;
+        }
+        if !(asked || (on && self.state.is_due(now))) {
+            return false;
+        }
+        self.checking = true;
+        self.asked = asked;
+        true
+    }
+
+    fn finish(
+        &mut self,
+        result: Result<Version, String>,
+        on: bool,
+        now: u64,
+        notice: &mut Option<Notice>,
+    ) {
+        self.checking = false;
+        let asked = std::mem::take(&mut self.asked);
+        self.state.last_checked = Some(now);
+        match outcome(result, asked, on, &self.state, Version::current()) {
+            Outcome::Announce(latest) => {
+                if asked {
+                    *notice = None;
+                }
+                self.waiting = Some(latest);
+                self.show_waiting(notice);
+            }
+            Outcome::Say(text) => *notice = Some(text.into()),
+            Outcome::Log(err) => eprintln!("perilune: checking for updates failed: {err}"),
+            Outcome::Nothing => {}
+        }
+        self.save();
+    }
+
+    /// Once a notice has gone, tells of a version found meanwhile, unless checks are off.
+    fn notice_gone(&mut self, on: bool, notice: &mut Option<Notice>) {
+        if !on {
+            self.waiting = None;
+        }
+        if self.show_waiting(notice) {
+            self.save();
+        }
+    }
+
+    fn show_waiting(&mut self, notice: &mut Option<Notice>) -> bool {
+        if notice.is_some() {
+            return false;
+        }
+        let Some(latest) = self.waiting.take() else {
+            return false;
+        };
+        *notice = Some(Notice {
+            text: format!("Perilune {latest} is out. You have {}.", Version::current()),
+            action: Some(("View Release", AppAction::ViewRelease)),
+        });
+        self.state.announced = Some(latest.to_string());
+        true
+    }
+
+    fn save(&self) {
+        if let Some(dir) = &self.dir
+            && let Err(err) = self.state.save(dir)
+        {
+            eprintln!("perilune: saving the update check failed: {err}");
+        }
+    }
+}
+
+pub fn subscription(app: &App) -> Subscription<Message> {
+    if app.config.app.check_for_updates {
+        time::every(TICK).map(|_| Message::UpdateTick)
+    } else {
+        Subscription::none()
+    }
+}
+
+/// What a finished check leads to.
+#[derive(Debug, PartialEq, Eq)]
+enum Outcome {
+    /// Tell of this version; when asked, in place of any notice showing.
+    Announce(Version),
+    Say(String),
+    Log(String),
+    Nothing,
+}
+
+/// A check someone asked for always answers; an automatic one speaks only of a version
+/// not yet told of, and not at all once checks are turned off.
+fn outcome(
+    result: Result<Version, String>,
+    asked: bool,
+    on: bool,
+    state: &CheckState,
+    current: Version,
+) -> Outcome {
+    match result {
+        Ok(latest) if asked && latest > current => Outcome::Announce(latest),
+        _ if !(asked || on) => Outcome::Nothing,
+        Ok(latest) if state.worth_announcing(latest, current) => Outcome::Announce(latest),
+        Ok(_) if asked => Outcome::Say(format!("Perilune {current} is the latest version.")),
+        Ok(_) => Outcome::Nothing,
+        Err(err) if asked => Outcome::Say(format!("Could not check for updates: {err}")),
+        Err(err) => Outcome::Log(err),
+    }
+}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs())
+}
+
+impl App {
+    /// Checks if one is due and checks are on; `asked` checks at once and always answers.
+    pub fn check_for_updates(&mut self, asked: bool) -> Task<Message> {
+        if !self
+            .updates
+            .begin(asked, self.config.app.check_for_updates, now())
+        {
+            return Task::none();
+        }
+        Task::perform(
+            async {
+                tokio::task::spawn_blocking(|| check::check(Path::new(CURL)))
+                    .await
+                    .unwrap_or_else(|err| Err(format!("the check stopped: {err}")))
+            },
+            Message::UpdateChecked,
+        )
+    }
+
+    pub fn on_update_checked(&mut self, result: Result<Version, String>) {
+        let on = self.config.app.check_for_updates;
+        self.updates.finish(result, on, now(), &mut self.notice);
+    }
+
+    /// Every way of putting the notice away comes here, so a version found meanwhile is
+    /// told of next.
+    pub fn dismiss_notice(&mut self) {
+        self.notice = None;
+        let on = self.config.app.check_for_updates;
+        self.updates.notice_gone(on, &mut self.notice);
+    }
+
+    /// Turning checks on checks if one is due; turning them off forgets a version waiting.
+    pub fn on_update_setting(&mut self, was_on: bool) -> Task<Message> {
+        match (was_on, self.config.app.check_for_updates) {
+            (false, true) => self.check_for_updates(false),
+            (true, false) => {
+                self.updates.waiting = None;
+                Task::none()
+            }
+            _ => Task::none(),
+        }
+    }
+
+    pub fn view_release(&mut self) {
+        if let Err(err) = crate::input::open_link(RELEASE_PAGE, false) {
+            self.notice = Some(format!("Could not open the release page: {err}").into());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NOW: u64 = 1_000_000;
+
+    fn version(text: &str) -> Version {
+        Version::parse(text).unwrap()
+    }
+
+    fn told_of(text: &str) -> CheckState {
+        CheckState {
+            last_checked: Some(1),
+            announced: Some(text.into()),
+        }
+    }
+
+    fn other() -> Option<Notice> {
+        Some("Something else.".into())
+    }
+
+    fn says(notice: &Option<Notice>) -> &str {
+        notice.as_ref().map_or("", |notice| notice.text.as_str())
+    }
+
+    #[test]
+    fn an_asked_check_always_answers() {
+        let current = version("0.1.5");
+        let none = CheckState::default();
+        assert_eq!(
+            outcome(
+                Ok(version("0.1.6")),
+                true,
+                false,
+                &told_of("0.1.6"),
+                current
+            ),
+            Outcome::Announce(version("0.1.6"))
+        );
+        assert_eq!(
+            outcome(Ok(current), true, false, &none, current),
+            Outcome::Say("Perilune 0.1.5 is the latest version.".into())
+        );
+        assert_eq!(
+            outcome(Err("offline".into()), true, true, &none, current),
+            Outcome::Say("Could not check for updates: offline".into())
+        );
+    }
+
+    #[test]
+    fn an_automatic_check_speaks_only_of_news() {
+        let current = version("0.1.5");
+        let none = CheckState::default();
+        assert_eq!(
+            outcome(Ok(version("0.1.6")), false, true, &none, current),
+            Outcome::Announce(version("0.1.6"))
+        );
+        assert_eq!(
+            outcome(
+                Ok(version("0.1.6")),
+                false,
+                true,
+                &told_of("0.1.6"),
+                current
+            ),
+            Outcome::Nothing
+        );
+        assert_eq!(
+            outcome(Ok(version("0.1.4")), false, true, &none, current),
+            Outcome::Nothing
+        );
+        assert_eq!(
+            outcome(Err("offline".into()), false, true, &none, current),
+            Outcome::Log("offline".into())
+        );
+        assert_eq!(
+            outcome(Ok(version("0.1.6")), false, false, &none, current),
+            Outcome::Nothing
+        );
+    }
+
+    #[test]
+    fn checks_start_when_due_or_asked_and_never_twice() {
+        let mut updates = Updates::default();
+        updates.state.last_checked = Some(NOW);
+        assert!(!updates.begin(false, true, NOW));
+        assert!(!updates.begin(false, false, NOW + 2 * check::CHECK_EVERY.as_secs()));
+        assert!(updates.begin(false, true, NOW + check::CHECK_EVERY.as_secs()));
+        assert!(!updates.begin(true, true, NOW));
+        let mut notice = None;
+        updates.finish(Ok(Version::current()), true, NOW, &mut notice);
+        assert!(
+            says(&notice).ends_with("is the latest version."),
+            "{notice:?}"
+        );
+        assert_eq!(updates.state.last_checked, Some(NOW));
+        assert!(updates.begin(true, false, NOW));
+    }
+
+    #[test]
+    fn a_version_found_behind_another_notice_waits_for_it() {
+        let mut updates = Updates::default();
+        let mut notice = other();
+        assert!(updates.begin(false, true, NOW));
+        updates.finish(Ok(version("999.0.0")), true, NOW, &mut notice);
+        assert_eq!(says(&notice), "Something else.");
+        let mut notice = None;
+        updates.notice_gone(true, &mut notice);
+        assert!(
+            says(&notice).starts_with("Perilune 999.0.0 is out."),
+            "{notice:?}"
+        );
+        assert_eq!(updates.state.announced.as_deref(), Some("999.0.0"));
+        let mut notice = None;
+        assert!(updates.begin(false, true, NOW + check::CHECK_EVERY.as_secs()));
+        updates.finish(Ok(version("999.0.0")), true, NOW, &mut notice);
+        assert_eq!(notice, None);
+    }
+
+    #[test]
+    fn asking_puts_the_news_in_place_of_another_notice() {
+        let mut updates = Updates::default();
+        updates.state.announced = Some("999.0.0".into());
+        let mut notice = other();
+        assert!(updates.begin(true, false, NOW));
+        updates.finish(Ok(version("999.0.0")), false, NOW, &mut notice);
+        assert!(
+            says(&notice).starts_with("Perilune 999.0.0 is out."),
+            "{notice:?}"
+        );
+    }
+
+    #[test]
+    fn turning_checks_off_forgets_a_waiting_version() {
+        let mut updates = Updates::default();
+        let mut notice = other();
+        assert!(updates.begin(false, true, NOW));
+        updates.finish(Ok(version("999.0.0")), true, NOW, &mut notice);
+        let mut notice = None;
+        updates.notice_gone(false, &mut notice);
+        assert_eq!(notice, None);
+        updates.notice_gone(true, &mut notice);
+        assert_eq!(notice, None);
+    }
+}

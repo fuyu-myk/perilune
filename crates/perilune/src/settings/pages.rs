@@ -132,6 +132,10 @@ pub fn shell<'a>(controls: &Controls<'a>) -> Vec<Element<'a, Message>> {
                 5.0,
             )],
         ),
+        controls.section(
+            "Updates",
+            vec![controls.switch("Check for updates once a day", Field::CheckForUpdates)],
+        ),
     ]
 }
 

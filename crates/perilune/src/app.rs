@@ -64,6 +64,9 @@ pub enum Message {
     Redraw,
     Blink,
     DismissNotice,
+    /// Time to see whether an automatic update check is due.
+    UpdateTick,
+    UpdateChecked(Result<crate::updates::check::Version, String>),
     AgentsTick,
     AgentsLoaded(Option<Arc<crate::agents::Shown>>),
     /// The hosts `~/.ssh/config` names, for the palettes that asked.
@@ -137,6 +140,7 @@ pub struct App {
     /// PATH for new sessions, from the login shell.
     pub login_path: crate::login_path::LoginPath,
     pub a11y: crate::a11y::A11y,
+    pub updates: crate::updates::Updates,
     _watcher: Option<ConfigWatcher>,
 }
 
@@ -213,6 +217,7 @@ pub fn boot() -> (App, Task<Message>) {
         shortcut: None,
         login_path,
         a11y: crate::a11y::A11y::default(),
+        updates: crate::updates::Updates::load(&paths),
         _watcher: watcher
             .map_err(|err| eprintln!("perilune: config changes will need a restart: {err}"))
             .ok(),
@@ -225,9 +230,15 @@ pub fn boot() -> (App, Task<Message>) {
     crate::drive::listen();
     let open = app.open_window();
     let quick = app.sync_quick_terminal();
+    let updates = app.check_for_updates(false);
     (
         app,
-        Task::batch([open, quick, iced::system::theme().map(Message::SystemTheme)]),
+        Task::batch([
+            open,
+            quick,
+            updates,
+            iced::system::theme().map(Message::SystemTheme),
+        ]),
     )
 }
 
@@ -313,6 +324,7 @@ impl App {
         subscriptions.push(self.agent_subscriptions());
         subscriptions.push(crate::remote_view::ticks(self));
         subscriptions.push(crate::a11y::subscription(self));
+        subscriptions.push(crate::updates::subscription(self));
         if self.tab_drag.is_some() {
             subscriptions.push(event::listen_with(crate::tab_drag::moves));
         }
@@ -504,7 +516,12 @@ impl App {
                 Task::none()
             }
             Message::DismissNotice => {
-                self.notice = None;
+                self.dismiss_notice();
+                Task::none()
+            }
+            Message::UpdateTick => self.check_for_updates(false),
+            Message::UpdateChecked(result) => {
+                self.on_update_checked(result);
                 Task::none()
             }
             Message::AgentsTick => self.on_agents_tick(),
@@ -700,6 +717,7 @@ impl App {
     pub fn apply_config(&mut self, config: Config) -> Task<Message> {
         let backdrops = self.restyle_backdrops(&config);
         let quick_changed = config.quick_terminal != self.config.quick_terminal;
+        let checked_updates = self.config.app.check_for_updates;
         self.config = config;
         self.sync_secure_input();
         if let Some(settings) = self.settings.as_mut() {
@@ -723,7 +741,8 @@ impl App {
         } else {
             Task::none()
         };
-        Task::batch([backdrops, self.match_appearance(), quick])
+        let updates = self.on_update_setting(checked_updates);
+        Task::batch([backdrops, self.match_appearance(), quick, updates])
     }
 
     /// Updates every window's backdrop if `config` would change it. Call it before
