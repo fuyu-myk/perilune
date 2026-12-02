@@ -73,16 +73,10 @@ pub fn build_frame<L: EventListener>(
     }
 
     label(&mut cells, options, shown, term.columns());
-    // Reverse video turns the whole pane over, the padding around the grid with it.
-    let surface = if term.mode().contains(TermMode::REVERSE_VIDEO) {
-        NamedColor::Foreground
-    } else {
-        NamedColor::Background
-    };
     GridFrame {
         columns: term.columns() as u16,
         rows: term.screen_lines() as u16,
-        background: palette.resolve(Color::Named(surface), content.colors),
+        background: surface(term, palette, content.colors),
         opacity: options.opacity,
         padding: options.padding,
         cursor: cursor_frame(term, &content.cursor, shown, options, content.colors),
@@ -111,6 +105,7 @@ impl Drawing<'_> {
     ) {
         let grid_row = &term.grid()[line];
         let reverse = term.mode().contains(TermMode::REVERSE_VIDEO);
+        let surface = surface(term, self.options.palette, self.colors);
         for column in 0..term.columns() {
             let point = Point::new(line, Column(column));
             let cell = &grid_row[Column(column)];
@@ -130,7 +125,8 @@ impl Drawing<'_> {
                 .iter()
                 .any(|(start, end)| *start <= point && point <= *end);
             let palette = self.options.palette;
-            let style = style_of(cell, palette, self.colors, selected, matched, reverse);
+            let shade = Shade { reverse, surface };
+            let style = style_of(cell, palette, self.colors, selected, matched, shade);
             let blank = cell.c == ' ' || cell.c == '\0';
             let decorated = style.underline != Underline::None || style.strikethrough;
             if blank && style.bg.is_none() && !decorated && cell.zerowidth().is_none() {
@@ -299,16 +295,38 @@ impl ImageSpans {
     }
 }
 
+/// The colour a pane is drawn on: its background, or in reverse video, which turns the
+/// whole pane over with the padding around the grid, its foreground.
+fn surface<L>(
+    term: &Term<L>,
+    palette: &RenderPalette,
+    overrides: &perilune_term::alacritty_terminal::term::color::Colors,
+) -> Srgb {
+    let named = if term.mode().contains(TermMode::REVERSE_VIDEO) {
+        NamedColor::Foreground
+    } else {
+        NamedColor::Background
+    };
+    palette.resolve(Color::Named(named), overrides)
+}
+
+/// How a line's cells are turned: over, in reverse video, and on what pane colour.
+#[derive(Clone, Copy)]
+struct Shade {
+    reverse: bool,
+    surface: Srgb,
+}
+
 fn style_of(
     cell: &Cell,
     palette: &RenderPalette,
     overrides: &perilune_term::alacritty_terminal::term::color::Colors,
     selected: bool,
     matched: bool,
-    reverse: bool,
+    shade: Shade,
 ) -> CellStyle {
     let flags = cell.flags;
-    let default_bg = palette.resolve(Color::Named(NamedColor::Background), overrides);
+    let Shade { reverse, surface } = shade;
     let mut fg = palette.resolve(cell.fg, overrides);
     let mut bg = palette.resolve(cell.bg, overrides);
     if flags.contains(Flags::DIM) {
@@ -344,7 +362,8 @@ fn style_of(
     };
     CellStyle {
         fg,
-        bg: (bg != default_bg || selected || matched).then_some(bg),
+        // What matches the pane's own colour is left to it; everything else is painted.
+        bg: (bg != surface || selected || matched).then_some(bg),
         bold: flags.contains(Flags::BOLD),
         italic: flags.contains(Flags::ITALIC),
         underline,
@@ -458,10 +477,20 @@ mod tests {
 
     #[test]
     fn reverse_video_draws_every_cell_inverted_and_inverse_ones_plain() {
-        let frame = frame_for(b"\x1b[?5ha\x1b[7mb");
-        assert_eq!(frame.cells.len(), 30, "blanks show the foreground colour");
-        assert!(frame.cells[0].style.bg.is_some());
-        assert!(frame.cells[1].style.bg.is_none());
+        let palette = RenderPalette::from_theme(&Theme::default_dark());
+        let frame = frame_for(b"\x1b[?5ha\x1b[7mb\x1b[0m\x1b[30;42mc");
+        assert_eq!(
+            frame.background, palette.foreground,
+            "the pane is turned over"
+        );
+        let [a, b, c] = [&frame.cells[0], &frame.cells[1], &frame.cells[2]];
+        assert_eq!(a.style.fg, palette.background);
+        assert_eq!(
+            (b.style.fg, b.style.bg),
+            (palette.foreground, Some(palette.background)),
+            "an inverse cell comes out plain, on its own background"
+        );
+        assert!(c.style.bg.is_some(), "a coloured cell keeps a colour");
     }
 
     #[test]
