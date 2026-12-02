@@ -78,11 +78,16 @@ impl HistoryStore {
         // once, without the busy timeout's wait, so setting it up is tried again a while.
         let deadline = Instant::now() + BUSY_TIMEOUT;
         loop {
+            // SQLite's own wait counts against the same deadline, so the whole stays in it.
+            conn.busy_timeout(deadline.saturating_duration_since(Instant::now()))?;
             match set_up(&conn, path) {
                 Err(Error::Database(err)) if is_busy(&err) && Instant::now() < deadline => {
                     std::thread::sleep(SETUP_RETRY);
                 }
-                done => return done.map(|()| Self { conn }),
+                done => {
+                    conn.busy_timeout(BUSY_TIMEOUT)?;
+                    return done.map(|()| Self { conn });
+                }
             }
         }
     }
@@ -213,11 +218,13 @@ fn set_up(conn: &Connection, path: &Path) -> Result<()> {
     migrate(conn, path)
 }
 
+/// Another connection holds the database. A locked one is this connection's own doing,
+/// which waiting would not change.
 fn is_busy(err: &rusqlite::Error) -> bool {
     matches!(
         err,
         rusqlite::Error::SqliteFailure(failure, _)
-            if matches!(failure.code, rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+            if failure.code == rusqlite::ErrorCode::DatabaseBusy
     )
 }
 
