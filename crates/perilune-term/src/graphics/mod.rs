@@ -442,16 +442,11 @@ pub fn transmissions<L: EventListener>(store: &ImageStore, term: &mut Term<L>) -
     out
 }
 
-/// Images placeholders show on either screen. The primary screen is read by briefly
-/// swapping, and the alternate grid is then put back exactly as it was.
-pub fn shown_images<L: EventListener>(term: &mut Term<L>) -> HashSet<u32> {
+/// Images placeholders show on either screen.
+pub fn shown_images<L: EventListener>(term: &Term<L>) -> HashSet<u32> {
     let mut shown = shown_in(term.grid());
     if term.mode().contains(TermMode::ALT_SCREEN) {
-        let alt_grid = term.grid().clone();
-        term.swap_alt();
-        shown.extend(shown_in(term.grid()));
-        term.swap_alt();
-        *term.grid_mut() = alt_grid;
+        shown.extend(shown_in(term.inactive_grid()));
     }
     shown
 }

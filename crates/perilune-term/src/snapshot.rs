@@ -24,24 +24,20 @@ pub struct ScrollRegion {
 
 /// Escape sequences that recreate `term` on a blank terminal of the same size.
 ///
-/// While an alternate screen is active the primary screen is serialized first, which
-/// briefly swaps the screens; the alternate grid is then put back exactly as it was.
+/// While an alternate screen is active the primary screen is serialized first, read
+/// without switching to it.
 pub fn snapshot<L: EventListener>(
-    term: &mut Term<L>,
+    term: &Term<L>,
     options: SnapshotOptions,
     region: Option<ScrollRegion>,
 ) -> Vec<u8> {
     let mut out = String::from("\x1b[0m\x1b[H\x1b[J");
     if term.mode().contains(TermMode::ALT_SCREEN) {
-        let alt_screen = positioned_screen(term.grid());
-        let alt_grid = term.grid().clone();
-        term.swap_alt();
-        flowing_lines(&mut out, term.grid(), options.scrollback);
-        cursor_position(&mut out, term.grid(), 0);
+        let primary = term.inactive_grid();
+        flowing_lines(&mut out, primary, options.scrollback);
+        cursor_position(&mut out, primary, 0);
         out.push_str("\x1b[?1049h");
-        term.swap_alt();
-        *term.grid_mut() = alt_grid;
-        out.push_str(&alt_screen);
+        out.push_str(&positioned_screen(term.grid()));
         out.push_str(&state_tail(term, region));
     } else {
         flowing_lines(&mut out, term.grid(), options.scrollback);

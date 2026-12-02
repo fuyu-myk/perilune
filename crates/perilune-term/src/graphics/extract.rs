@@ -233,6 +233,8 @@ struct Open {
     body: Vec<u8>,
     /// Too long, or abandoned by CAN or SUB: nothing comes of it.
     dropped: bool,
+    /// A status request too long to be real, answered as one asking for nothing.
+    refused: bool,
     after_escape: bool,
 }
 
@@ -323,6 +325,7 @@ impl Extractor {
                         kind,
                         body: Vec::new(),
                         dropped: false,
+                        refused: false,
                         after_escape: false,
                     };
                     let body_start = at + introducer;
@@ -397,13 +400,19 @@ fn continue_sequence(open: &mut Open, bytes: &[u8]) -> Option<usize> {
 }
 
 fn append(open: &mut Open, bytes: &[u8]) {
+    if open.dropped || open.refused {
+        return;
+    }
     if open.body.len() + bytes.len() > open.kind.limit() {
-        open.dropped = true;
         open.body = Vec::new();
+        // A refused request still ends whatever came before it, as its escape would.
+        match open.kind {
+            Kind::Status => open.refused = true,
+            Kind::Kitty | Kind::Iterm | Kind::Sixel => open.dropped = true,
+        }
+        return;
     }
-    if !open.dropped {
-        open.body.extend_from_slice(bytes);
-    }
+    open.body.extend_from_slice(bytes);
 }
 
 fn finish(open: Open) -> Option<Piece> {
@@ -620,8 +629,8 @@ mod tests {
         let long = [&b"\x1bP$q"[..], &[b'x'; 100], b"\x1b\\after"].concat();
         assert_eq!(
             run(&[&long]),
-            ["text:after"],
-            "too long to be a real request"
+            ["status:", "text:after"],
+            "too long to be real, so it is refused unread"
         );
         assert_eq!(run(&[b"\x1bPq#1~\x1b\\"]), ["sixel:q#1~"]);
     }

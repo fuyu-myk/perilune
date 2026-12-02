@@ -659,6 +659,17 @@ impl<T> Term<T> {
         &self.grid
     }
 
+    /// The screen not in use: the primary one while the alternate one shows, and the other way
+    /// round. Reading it this way leaves both screens and their saved cursors as they are.
+    pub fn inactive_grid(&self) -> &Grid<Cell> {
+        &self.inactive_grid
+    }
+
+    /// The lines scrolling is confined to, top inclusive and bottom exclusive.
+    pub fn scroll_region(&self) -> &Range<Line> {
+        &self.scroll_region
+    }
+
     /// Mutable access to the raw grid data structure.
     pub fn grid_mut(&mut self) -> &mut Grid<Cell> {
         &mut self.grid
@@ -723,7 +734,6 @@ impl<T> Term<T> {
         &self.mode
     }
 
-    /// Swap primary and alternate screen buffer.
     /// Switches screens as modes 47 and 1047 do: the cursor carries over, as xterm's one cursor
     /// serves both, and nothing is saved. `clear` empties the alternate screen before leaving.
     fn switch_screen(&mut self, to_alternate: bool, clear: bool) {
@@ -745,6 +755,7 @@ impl<T> Term<T> {
         self.mark_fully_damaged();
     }
 
+    /// Swap primary and alternate screen buffer.
     pub fn swap_alt(&mut self) {
         if !self.mode.contains(TermMode::ALT_SCREEN) {
             // Set alt screen cursor to the current primary screen cursor.
@@ -1409,7 +1420,9 @@ impl<T: EventListener> Handler for Term<T> {
                 } else {
                     Line(0)
                 };
-                let text = format!("\x1b[{};{}R", pos.line - top + 1, pos.column + 1);
+                // A cursor restored above the region still reports its first row.
+                let line = cmp::max(pos.line - top, Line(0));
+                let text = format!("\x1b[{};{}R", line + 1, pos.column + 1);
                 self.event_proxy.send_event(Event::PtyWrite(text));
             },
             _ => debug!("unknown device status query: {arg}"),
@@ -2251,9 +2264,10 @@ impl<T: EventListener> Handler for Term<T> {
 
     #[inline]
     fn set_scrolling_region(&mut self, top: usize, bottom: Option<usize>) {
-        // Fallback to the last line as default.
-        let bottom = bottom.unwrap_or_else(|| self.screen_lines());
+        // Fallback to the last line as default, and no further than it, as xterm limits it.
+        let bottom = cmp::min(bottom.unwrap_or_else(|| self.screen_lines()), self.screen_lines());
 
+        // A region that would start below it is ignored whole, as xterm ignores it.
         if top >= bottom {
             debug!("Invalid scrolling region: ({top};{bottom})");
             return;

@@ -118,6 +118,8 @@ fn moves_rows(mode: PrivateMode) -> bool {
     use NamedPrivateMode::*;
     match mode {
         PrivateMode::Named(SwapScreenAndSetRestoreCursor | Origin | ColumnMode) => true,
+        // The alternate screens 47 and 1047, and 1048, which restores a saved cursor.
+        PrivateMode::Unknown(47 | 1047 | 1048) => true,
         PrivateMode::Named(
             CursorKeys
             | LineWrap

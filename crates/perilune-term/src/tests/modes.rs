@@ -84,3 +84,12 @@ fn reverse_video_comes_back_on_reattach() {
     again.feed(&snapshot, |_, _, _| {});
     assert!(reversed(&again));
 }
+
+#[test]
+fn a_snapshot_on_the_mode_47_screen_leaves_the_saved_cursor_alone() {
+    let mut screen = screen(20, 6);
+    screen.feed(b"\x1b[1;1H\x1b7\x1b[5;5H\x1b[?47h", |_, _, _| {});
+    screen.snapshot(SnapshotOptions { scrollback: false });
+    screen.feed(b"\x1b[?47l\x1b8", |_, _, _| {});
+    assert_eq!(cursor(&screen), (0, 0));
+}

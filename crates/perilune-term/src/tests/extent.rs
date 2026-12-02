@@ -128,6 +128,14 @@ const CASES: &[(&str, &str)] = &[
         "main\x1b[?1049halt line\r\nalt\r\n\x1b[?1049lback\r\n",
     ),
     (
+        "the older alternate screens",
+        "hello world\r\x1b[?47h\x1b[2J\x1b[?47l\nx\r\nhello world\r\x1b[?1047halt\x1b[?1047l\ny\r\n",
+    ),
+    (
+        "a cursor saved and restored by mode",
+        "hello world\x1b[?1048h\x1b[3;1Hx\x1b[?1048l\r\nz\r\n",
+    ),
+    (
         "clearing the screen",
         "abcdefgh\x1b[2Jx\r\nabcdefgh\x1b[3J\rx\r\nabcdefgh\r\x1b[1Jx\r\n\x1b[0Jy\r\n",
     ),
@@ -189,10 +197,11 @@ fn old_text_past_the_cursor_is_never_cut_off() {
             "xbcdefgh",
         ),
         ("insert mode", "abcdef\r\x1b[4hxy\x1b[4l\r\n", "xyabcdef"),
+        // Ignored as xterm ignores it, so the screen scrolls as if it were never sent.
         (
             "a scroll region past the screen",
             "\x1b[4;1Hold text\x1b[30;40r\x1b[c\x1b[4;1Hx\r\ny\r\n",
-            "yld text",
+            "y",
         ),
     ];
     for (name, text, last) in cases {
@@ -340,6 +349,12 @@ const SEQUENCES: &[&str] = &[
     "\x1b[?6l",
     "\x1b[?1049h",
     "\x1b[?1049l",
+    "\x1b[?47h",
+    "\x1b[?47l",
+    "\x1b[?1047h",
+    "\x1b[?1047l",
+    "\x1b[?1048h",
+    "\x1b[?1048l",
     "\x1b[?3h",
     "\x1b#8",
     "\x1bc",

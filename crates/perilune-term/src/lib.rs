@@ -183,12 +183,12 @@ impl<L: EventListener + Clone> Screen<L> {
                 }
                 graphics::Piece::ExtendedCursorQuery => {
                     self.lifted(feeds.as_deref_mut());
-                    let reply = status::extended_cursor_report(&self.term, self.scroll_region);
+                    let reply = status::extended_cursor_report(&self.term);
                     self.listener.send_event(Event::PtyWrite(reply));
                 }
                 graphics::Piece::StatusRequest(request) => {
                     self.lifted(feeds.as_deref_mut());
-                    let reply = status::reply(&self.term, self.scroll_region, &request);
+                    let reply = status::reply(&self.term, &request);
                     self.listener.send_event(Event::PtyWrite(reply));
                 }
                 graphics::Piece::VersionQuery => {
@@ -222,14 +222,13 @@ impl<L: EventListener + Clone> Screen<L> {
     fn track_scroll_region(&mut self, top: u16, bottom: Option<u16>) {
         let lines = self.term.screen_lines();
         let top = usize::from(top);
-        let bottom = bottom.map_or(lines, usize::from);
+        // The bottom goes no further than the last line, and a region starting below it
+        // is ignored, as the parser and xterm ignore it.
+        let bottom = bottom.map_or(lines, usize::from).min(lines);
         if top >= bottom {
             return;
         }
-        let bottom = bottom.min(lines);
-        self.scroll_region = (top > 1 || bottom < lines)
-            .then_some(ScrollRegion { top, bottom })
-            .filter(|region| region.top < region.bottom);
+        self.scroll_region = (top > 1 || bottom < lines).then_some(ScrollRegion { top, bottom });
     }
 
     /// Where an image would start: a line that is full waits to wrap, so its image goes
@@ -282,7 +281,7 @@ impl<L: EventListener + Clone> Screen<L> {
             self.place(place);
         }
         if self.graphics.wants_collection() {
-            let shown = graphics::shown_images(&mut self.term);
+            let shown = graphics::shown_images(&self.term);
             self.graphics.collect(&shown);
         }
     }
@@ -526,17 +525,13 @@ impl<L: EventListener + Clone> Screen<L> {
 
     /// The grid alone, without images or scrollback, as a preview needs.
     pub fn grid_snapshot(&mut self) -> Vec<u8> {
-        snapshot(
-            &mut self.term,
-            SnapshotOptions::default(),
-            self.scroll_region,
-        )
+        snapshot(&self.term, SnapshotOptions::default(), self.scroll_region)
     }
 
     /// Images still on screen are sent ahead of the grid, so their placeholders draw.
     pub fn snapshot(&mut self, options: SnapshotOptions) -> Vec<u8> {
         let mut out = graphics::transmissions(&self.graphics.store, &mut self.term);
-        out.extend(snapshot(&mut self.term, options, self.scroll_region));
+        out.extend(snapshot(&self.term, options, self.scroll_region));
         out.extend(self.extractor.pending());
         out
     }

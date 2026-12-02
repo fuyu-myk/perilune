@@ -116,3 +116,29 @@ fn status_requests_are_answered_as_xterm_words_them() {
     let (_, replies) = fed(b"\x1bP$qx\x1b\\");
     assert_eq!(replies, ["\x1bP0$r\x1b\\"], "anything else is refused");
 }
+
+#[test]
+fn a_region_off_the_screen_is_ignored_as_xterm_ignores_it() {
+    let (screen, replies) = fed(b"\x1b[5;10r\x1b[7;3H\x1b[30;40r\x1bP$qr\x1b\\");
+    assert_eq!(replies, ["\x1bP1$r5;10r\x1b\\"]);
+    let point = screen.term().grid().cursor.point;
+    assert_eq!(
+        (point.line.0, point.column.0),
+        (6, 2),
+        "nor is the cursor sent home"
+    );
+}
+
+#[test]
+fn a_cursor_above_the_region_in_origin_mode_is_reported_on_its_first_row() {
+    let (_, replies) = fed(b"\x1b7\x1b[5;10r\x1b[?6h\x1b8\x1b[6n\x1b[?6n");
+    assert_eq!(replies, ["\x1b[1;1R", "\x1b[?1;1;1R"]);
+}
+
+#[test]
+fn a_request_too_long_is_refused_and_ends_what_came_before_it() {
+    let input = [&b"\x1b]2;title\x1bP$q"[..], &[b'x'; 40], b"\x1b\\hello"].concat();
+    let (screen, replies) = fed(&input);
+    assert_eq!(replies, ["\x1bP0$r\x1b\\"]);
+    assert_eq!(screen.visible_lines()[0], "hello");
+}

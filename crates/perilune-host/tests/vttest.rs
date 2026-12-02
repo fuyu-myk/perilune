@@ -366,19 +366,7 @@ fn record(
         writeln!(out, "  row {line}: {}", spans.join("; ")).unwrap();
     }
     let again = reattached(paths, id);
-    // alacritty_terminal 0.26 counts the region twice when moving the cursor in origin
-    // mode, where a snapshot puts it right, so a cursor apart there is not a new fault.
-    let origin = live.mode().contains(TermMode::ORIGIN);
-    let (known, differences): (Vec<_>, Vec<_>) = differences(live, again.term())
-        .into_iter()
-        .partition(|difference| origin && difference.starts_with("cursor:"));
-    for difference in &known {
-        writeln!(
-            out,
-            "  REATTACH DIFFERS, known in origin mode: {difference}"
-        )
-        .unwrap();
-    }
+    let differences = differences(live, again.term());
     if !differences.is_empty() {
         writeln!(out, "  REATTACH DIFFERS:").unwrap();
         for difference in &differences {
