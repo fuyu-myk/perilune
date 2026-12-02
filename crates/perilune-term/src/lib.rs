@@ -7,6 +7,7 @@ mod graphics;
 mod line_feeds;
 mod markers;
 mod snapshot;
+mod status;
 mod tab_tree;
 
 use std::time::Instant;
@@ -178,6 +179,16 @@ impl<L: EventListener + Clone> Screen<L> {
                 graphics::Piece::DeviceAttributes => {
                     self.lifted(feeds.as_deref_mut());
                     let reply = graphics::DEVICE_ATTRIBUTES.to_owned();
+                    self.listener.send_event(Event::PtyWrite(reply));
+                }
+                graphics::Piece::ExtendedCursorQuery => {
+                    self.lifted(feeds.as_deref_mut());
+                    let reply = status::extended_cursor_report(&self.term, self.scroll_region);
+                    self.listener.send_event(Event::PtyWrite(reply));
+                }
+                graphics::Piece::StatusRequest(request) => {
+                    self.lifted(feeds.as_deref_mut());
+                    let reply = status::reply(&self.term, self.scroll_region, &request);
                     self.listener.send_event(Event::PtyWrite(reply));
                 }
                 graphics::Piece::VersionQuery => {

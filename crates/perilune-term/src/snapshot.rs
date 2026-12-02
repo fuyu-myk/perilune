@@ -225,7 +225,7 @@ impl Pen {
     }
 }
 
-fn sgr_params(cell: &Cell) -> String {
+pub(crate) fn sgr_params(cell: &Cell) -> String {
     let mut params = String::new();
     let flags = cell.flags;
     for (flag, code) in [

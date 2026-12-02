@@ -89,3 +89,30 @@ fn inserting_or_deleting_lines_puts_the_cursor_at_the_start_of_its_line() {
     assert_eq!(cursor_after(b"\x1b[5;10r\x1b[15;8H\x1b[1L"), (14, 7));
     assert_eq!(cursor_after(b"\x1b[5;10r\x1b[15;8H\x1b[1M"), (14, 7));
 }
+
+#[test]
+fn the_extended_cursor_report_adds_the_page() {
+    let (_, replies) = fed(b"\x1b[3;5H\x1b[?6n");
+    assert_eq!(replies, ["\x1b[?3;5;1R"]);
+    let (_, replies) = fed(b"\x1b[?6h\x1b[4;18r\x1b[2;5H\x1b[?6n");
+    assert_eq!(replies, ["\x1b[?2;5;1R"], "counted from the region's top");
+}
+
+#[test]
+fn status_requests_are_answered_as_xterm_words_them() {
+    let (_, replies) = fed(b"\x1b[1;4;31m\x1bP$qm\x1b\\");
+    assert_eq!(replies, ["\x1bP1$r0;1;4;31m\x1b\\"]);
+    let (_, replies) = fed(b"\x1bP$qm\x1b\\\x1b[3;10r\x1bP$qr\x1b\\\x1b[r\x1bP$qr\x1b\\");
+    assert_eq!(
+        replies,
+        [
+            "\x1bP1$r0m\x1b\\",
+            "\x1bP1$r3;10r\x1b\\",
+            "\x1bP1$r1;24r\x1b\\"
+        ]
+    );
+    let (_, replies) = fed(b"\x1b[5 q\x1bP$q q\x1b\\\x1b[2 q\x1bP$q q\x1b\\");
+    assert_eq!(replies, ["\x1bP1$r5 q\x1b\\", "\x1bP1$r2 q\x1b\\"]);
+    let (_, replies) = fed(b"\x1bP$qx\x1b\\");
+    assert_eq!(replies, ["\x1bP0$r\x1b\\"], "anything else is refused");
+}

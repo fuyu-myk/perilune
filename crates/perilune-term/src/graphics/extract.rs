@@ -16,6 +16,10 @@ const ITERM_FILE: &[u8] = b"\x1b]1337;File=";
 /// A device control string, which is a Sixel image when its parameters end in `q`.
 const DCS: &[u8] = b"\x1bP";
 const RESET: &[u8] = b"\x1bc";
+/// DECRQSS, which asks for a setting as the sequence that would make it.
+const STATUS_REQUEST: &[u8] = b"\x1bP$q";
+/// The longest setting name worth answering; longer requests are dropped unread.
+const MAX_STATUS_REQUEST: usize = 32;
 /// DECID, an old way to ask for the device attributes.
 const IDENTIFY: &[u8] = b"\x1bZ";
 /// Longer control sequences and Sixel introducers are left to the parser.
@@ -39,6 +43,10 @@ pub enum Piece {
     DeviceAttributes,
     /// XTVERSION, `CSI > q` or `CSI > 0 q`, which asks the terminal's name and version.
     VersionQuery,
+    /// DECXCPR, `CSI ? 6 n`, which asks where the cursor is and on which page.
+    ExtendedCursorQuery,
+    /// Everything after `ESC P $ q`, up to the terminator: the setting DECRQSS asks for.
+    StatusRequest(Vec<u8>),
     /// XTSMGRAPHICS, `CSI ? item ; action ; value S`, which asks about images.
     GraphicsAttributes {
         item: u16,
@@ -74,7 +82,7 @@ fn recognize(rest: &[u8]) -> Found {
         None => Found::Partial,
         Some(b'_') => introduced_by(rest, KITTY, Kind::Kitty),
         Some(b']') => introduced_by(rest, ITERM_FILE, Kind::Iterm),
-        Some(b'P') => sixel(rest),
+        Some(b'P') => device_control(rest),
         Some(b'[') => control_sequence(rest),
         // These stay in the text, so the parser keeps them in order, even inside a
         // synchronized update; the piece after them only reports them.
@@ -91,6 +99,14 @@ fn introduced_by(rest: &[u8], introducer: &[u8], kind: Kind) -> Found {
         Found::Partial
     } else {
         Found::Other
+    }
+}
+
+/// `ESC P $ q` asks for a setting; any other device control string may be a Sixel image.
+fn device_control(rest: &[u8]) -> Found {
+    match introduced_by(rest, STATUS_REQUEST, Kind::Status) {
+        Found::Other => sixel(rest),
+        found => found,
     }
 }
 
@@ -148,6 +164,7 @@ fn control_sequence(rest: &[u8]) -> Found {
         (Some(b'>'), b'q') if params.iter().all(|byte| *byte == b'0') => {
             Found::Lifted(Piece::VersionQuery, len)
         }
+        (Some(b'?'), b'n') if params == b"6" => Found::Lifted(Piece::ExtendedCursorQuery, len),
         (Some(b'?'), b'S') => {
             let mut values = params.split(|byte| *byte == b';').map(first_value);
             match (values.next(), values.next()) {
@@ -188,6 +205,7 @@ enum Kind {
     Kitty,
     Iterm,
     Sixel,
+    Status,
 }
 
 impl Kind {
@@ -196,6 +214,15 @@ impl Kind {
             Kind::Kitty => KITTY,
             Kind::Iterm => ITERM_FILE,
             Kind::Sixel => DCS,
+            Kind::Status => STATUS_REQUEST,
+        }
+    }
+
+    /// The most a body may hold before it is dropped.
+    fn limit(self) -> usize {
+        match self {
+            Kind::Status => MAX_STATUS_REQUEST,
+            Kind::Kitty | Kind::Iterm | Kind::Sixel => MAX_SEQUENCE,
         }
     }
 }
@@ -340,7 +367,7 @@ fn continue_sequence(open: &mut Open, bytes: &[u8]) -> Option<usize> {
     let also = match open.kind {
         Kind::Kitty => None,
         Kind::Iterm => Some(BEL),
-        Kind::Sixel => Some(ST),
+        Kind::Sixel | Kind::Status => Some(ST),
     };
     let end = also
         .and_then(|byte| memchr::memchr(byte, &bytes[..stop]))
@@ -370,7 +397,7 @@ fn continue_sequence(open: &mut Open, bytes: &[u8]) -> Option<usize> {
 }
 
 fn append(open: &mut Open, bytes: &[u8]) {
-    if open.body.len() + bytes.len() > MAX_SEQUENCE {
+    if open.body.len() + bytes.len() > open.kind.limit() {
         open.dropped = true;
         open.body = Vec::new();
     }
@@ -387,6 +414,7 @@ fn finish(open: Open) -> Option<Piece> {
         Kind::Kitty => Piece::Kitty(open.body),
         Kind::Iterm => Piece::Iterm(open.body),
         Kind::Sixel => Piece::Sixel(open.body),
+        Kind::Status => Piece::StatusRequest(open.body),
     })
 }
 
@@ -444,6 +472,10 @@ mod tests {
                     Piece::CellSizeQuery => "cell-size?".to_owned(),
                     Piece::DeviceAttributes => "attributes?".to_owned(),
                     Piece::VersionQuery => "version?".to_owned(),
+                    Piece::ExtendedCursorQuery => "cursor-page?".to_owned(),
+                    Piece::StatusRequest(body) => {
+                        format!("status:{}", String::from_utf8_lossy(&body))
+                    }
                     Piece::GraphicsAttributes { item, action } => {
                         format!("graphics:{item}:{action}")
                     }
@@ -510,7 +542,7 @@ mod tests {
 
     #[test]
     fn other_device_control_strings_stay_in_the_text() {
-        let text = b"\x1bP$qm\x1b\\\x1bP+q544e\x1b\\\x1bP=1s\x1b\\\x1bP1;2|x\x1b\\";
+        let text = b"\x1bP+q544e\x1b\\\x1bP=1s\x1b\\\x1bP1;2|x\x1b\\\x1bP$x\x1b\\";
         assert_eq!(
             run(&[text]),
             [format!("text:{}", String::from_utf8_lossy(text))]
@@ -569,6 +601,35 @@ mod tests {
             ["text:a", "version?", "text:b", "version?"]
         );
         let others = b"\x1b[q\x1b[>1q\x1b[>4;1m\x1b[2 q\x1b[?q";
+        assert_eq!(
+            run(&[others]),
+            [format!("text:{}", String::from_utf8_lossy(others))]
+        );
+    }
+
+    #[test]
+    fn status_requests_are_lifted_out_whole() {
+        assert_eq!(
+            run(&[b"a\x1bP$qm\x1b\\b\x1bP$q q\x9cc"]),
+            ["text:a", "status:m", "text:b", "status: q", "text:c"]
+        );
+        assert_eq!(
+            run(&[b"\x1bP", b"$", b"q\"p", b"\x1b", b"\\"]),
+            ["status:\"p"]
+        );
+        let long = [&b"\x1bP$q"[..], &[b'x'; 100], b"\x1b\\after"].concat();
+        assert_eq!(
+            run(&[&long]),
+            ["text:after"],
+            "too long to be a real request"
+        );
+        assert_eq!(run(&[b"\x1bPq#1~\x1b\\"]), ["sixel:q#1~"]);
+    }
+
+    #[test]
+    fn extended_cursor_queries_are_lifted_out() {
+        assert_eq!(run(&[b"a\x1b[?6nb"]), ["text:a", "cursor-page?", "text:b"]);
+        let others = b"\x1b[6n\x1b[?5n\x1b[?6;1n";
         assert_eq!(
             run(&[others]),
             [format!("text:{}", String::from_utf8_lossy(others))]
