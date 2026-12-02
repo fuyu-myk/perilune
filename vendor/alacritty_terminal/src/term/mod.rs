@@ -32,6 +32,8 @@ pub mod cell;
 pub mod color;
 pub mod search;
 
+/// DECSCNM, the whole screen in reverse video.
+const REVERSE_VIDEO: u16 = 5;
 /// xterm's alternate screen with no clearing and no saved cursor.
 const ALTERNATE_SCREEN: u16 = 47;
 /// xterm's alternate screen, cleared on leaving it.
@@ -86,6 +88,8 @@ bitflags! {
         const REPORT_ALTERNATE_KEYS   = 1 << 20;
         const REPORT_ALL_KEYS_AS_ESC  = 1 << 21;
         const REPORT_ASSOCIATED_TEXT  = 1 << 22;
+        /// DECSCNM: the whole screen drawn in reverse video, as a visual bell flashes it.
+        const REVERSE_VIDEO           = 1 << 23;
         const MOUSE_MODE              = Self::MOUSE_REPORT_CLICK.bits() | Self::MOUSE_MOTION.bits() | Self::MOUSE_DRAG.bits();
         const KITTY_KEYBOARD_PROTOCOL = Self::DISAMBIGUATE_ESC_CODES.bits()
                                       | Self::REPORT_EVENT_TYPES.bits()
@@ -2009,6 +2013,10 @@ impl<T: EventListener> Handler for Term<T> {
                 match mode {
                     ALTERNATE_SCREEN | ALTERNATE_SCREEN_CLEARED => self.switch_screen(true, false),
                     SAVE_CURSOR => self.save_cursor_position(),
+                    REVERSE_VIDEO => {
+                        self.mode.insert(TermMode::REVERSE_VIDEO);
+                        self.mark_fully_damaged();
+                    },
                     _ => debug!("Ignoring unknown mode {mode} in set_private_mode"),
                 }
                 return;
@@ -2077,6 +2085,10 @@ impl<T: EventListener> Handler for Term<T> {
                     ALTERNATE_SCREEN => self.switch_screen(false, false),
                     ALTERNATE_SCREEN_CLEARED => self.switch_screen(false, true),
                     SAVE_CURSOR => self.restore_cursor_position(),
+                    REVERSE_VIDEO => {
+                        self.mode.remove(TermMode::REVERSE_VIDEO);
+                        self.mark_fully_damaged();
+                    },
                     _ => debug!("Ignoring unknown mode {mode} in unset_private_mode"),
                 }
                 return;
@@ -2166,6 +2178,9 @@ impl<T: EventListener> Handler for Term<T> {
             },
             PrivateMode::Unknown(ALTERNATE_SCREEN | ALTERNATE_SCREEN_CLEARED) => {
                 self.mode.contains(TermMode::ALT_SCREEN).into()
+            },
+            PrivateMode::Unknown(REVERSE_VIDEO) => {
+                self.mode.contains(TermMode::REVERSE_VIDEO).into()
             },
             PrivateMode::Unknown(_) => ModeState::NotSupported,
         };

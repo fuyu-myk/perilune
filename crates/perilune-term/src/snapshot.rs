@@ -312,8 +312,9 @@ fn place(out: &mut String, line: i32, column: usize, rows_above: usize) {
 fn state_tail<L>(term: &Term<L>, region: Option<ScrollRegion>) -> String {
     let mut out = String::new();
     let mode = *term.mode();
-    let toggles: [(TermMode, &str, &str); 14] = [
+    let toggles: [(TermMode, &str, &str); 15] = [
         (TermMode::APP_CURSOR, "\x1b[?1h", ""),
+        (TermMode::REVERSE_VIDEO, "\x1b[?5h", ""),
         (TermMode::APP_KEYPAD, "\x1b=", ""),
         (TermMode::MOUSE_REPORT_CLICK, "\x1b[?1000h", ""),
         (TermMode::MOUSE_DRAG, "\x1b[?1002h", ""),

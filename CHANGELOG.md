@@ -4,6 +4,7 @@ What changed in each release. A release's section here is also its notes on GitH
 
 ## Unreleased
 
+- The visual bell works: reverse-video mode (DECSCNM), which `flash` in xterm-256color's terminfo turns on for a moment, draws the screen inverted, so vim's `visualbell`, readline's visible bell and `tput flash` show.
 - The older alternate screen modes 47 and 1047, and 1048, which saves the cursor, work as in xterm, for programs and scripts that use them rather than 1049.
 - Inserting or deleting lines puts the cursor at the start of its line, as xterm does, so text a program writes next lands where it meant.
 - Inside a scrolling region, moving the cursor up or down stops at the region's edge as in xterm, and in origin mode cursor moves and position reports count from the region's top instead of landing on the wrong line.

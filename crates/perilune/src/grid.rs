@@ -11,6 +11,7 @@ use perilune_term::alacritty_terminal::Term;
 use perilune_term::alacritty_terminal::event::EventListener;
 use perilune_term::alacritty_terminal::grid::Dimensions;
 use perilune_term::alacritty_terminal::index::{Column, Line, Point};
+use perilune_term::alacritty_terminal::term::TermMode;
 use perilune_term::alacritty_terminal::term::cell::{Cell, Flags};
 use perilune_term::alacritty_terminal::vte::ansi::{
     Color, CursorShape as TermCursorShape, NamedColor,
@@ -103,6 +104,7 @@ impl Drawing<'_> {
         spans: &mut ImageSpans,
     ) {
         let grid_row = &term.grid()[line];
+        let reverse = term.mode().contains(TermMode::REVERSE_VIDEO);
         for column in 0..term.columns() {
             let point = Point::new(line, Column(column));
             let cell = &grid_row[Column(column)];
@@ -121,7 +123,8 @@ impl Drawing<'_> {
                 .search_matches
                 .iter()
                 .any(|(start, end)| *start <= point && point <= *end);
-            let style = style_of(cell, self.options.palette, self.colors, selected, matched);
+            let palette = self.options.palette;
+            let style = style_of(cell, palette, self.colors, selected, matched, reverse);
             let blank = cell.c == ' ' || cell.c == '\0';
             let decorated = style.underline != Underline::None || style.strikethrough;
             if blank && style.bg.is_none() && !decorated && cell.zerowidth().is_none() {
@@ -296,6 +299,7 @@ fn style_of(
     overrides: &perilune_term::alacritty_terminal::term::color::Colors,
     selected: bool,
     matched: bool,
+    reverse: bool,
 ) -> CellStyle {
     let flags = cell.flags;
     let default_bg = palette.resolve(Color::Named(NamedColor::Background), overrides);
@@ -304,7 +308,8 @@ fn style_of(
     if flags.contains(Flags::DIM) {
         fg = dim(fg);
     }
-    if flags.contains(Flags::INVERSE) {
+    // A screen in reverse video turns every cell over, so inverse ones come out plain.
+    if flags.contains(Flags::INVERSE) != reverse {
         std::mem::swap(&mut fg, &mut bg);
     }
     if flags.contains(Flags::HIDDEN) {
@@ -443,6 +448,14 @@ mod tests {
         assert!(frame.cells[0].style.bg.is_some());
         assert!(frame.cells[1].style.wide);
         assert_eq!(frame.cells.len(), 2);
+    }
+
+    #[test]
+    fn reverse_video_draws_every_cell_inverted_and_inverse_ones_plain() {
+        let frame = frame_for(b"\x1b[?5ha\x1b[7mb");
+        assert_eq!(frame.cells.len(), 30, "blanks show the foreground colour");
+        assert!(frame.cells[0].style.bg.is_some());
+        assert!(frame.cells[1].style.bg.is_none());
     }
 
     #[test]

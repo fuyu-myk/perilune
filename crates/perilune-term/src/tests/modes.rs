@@ -57,3 +57,30 @@ fn modes_47_and_1047_are_reported_with_the_alternate_screen() {
         ["\x1b[?47;2$y", "\x1b[?47;1$y", "\x1b[?1047;1$y"]
     );
 }
+
+fn reversed(screen: &Screen<VoidListener>) -> bool {
+    screen.term().mode().contains(TermMode::REVERSE_VIDEO)
+}
+
+#[test]
+fn reverse_video_follows_decscnm_until_a_reset() {
+    let listener = VoidListener::default();
+    let mut screen = Screen::new(TermSize::new(20, 6), Config::default(), listener.clone());
+    screen.feed(b"\x1b[?5h\x1b[?5$p", |_, _, _| {});
+    assert!(reversed(&screen));
+    screen.feed(b"\x1b[?5l\x1b[?5$p", |_, _, _| {});
+    assert!(!reversed(&screen));
+    assert_eq!(*listener.0.lock().unwrap(), ["\x1b[?5;1$y", "\x1b[?5;2$y"]);
+    screen.feed(b"\x1b[?5h\x1bc", |_, _, _| {});
+    assert!(!reversed(&screen), "a reset turns it off");
+}
+
+#[test]
+fn reverse_video_comes_back_on_reattach() {
+    let mut screen = screen(20, 6);
+    screen.feed(b"\x1b[?5h", |_, _, _| {});
+    let snapshot = screen.snapshot(SnapshotOptions { scrollback: false });
+    let mut again = self::screen(20, 6);
+    again.feed(&snapshot, |_, _, _| {});
+    assert!(reversed(&again));
+}
