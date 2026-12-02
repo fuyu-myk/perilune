@@ -4,6 +4,7 @@ What changed in each release. A release's section here is also its notes on GitH
 
 ## Unreleased
 
+- Installed with Homebrew, Perilune's notice of a newer release says to run `brew upgrade --cask perilune`.
 - Shells that run their first commands together on a fresh install, as a layout's panes can, no longer print "database is locked": setting up the new history database waits its turn.
 
 ## 0.1.7 (2026-12-02)

@@ -28,6 +28,8 @@ pub struct Updates {
     asked: bool,
     /// A newer version still to be told of, once no other notice is showing.
     waiting: Option<Version>,
+    /// This copy came from the Homebrew cask, so the notice says how to upgrade it.
+    homebrew: bool,
 }
 
 impl Updates {
@@ -41,6 +43,7 @@ impl Updates {
         Self {
             dir,
             state,
+            homebrew: installed_with_homebrew(&HOMEBREW_PREFIXES.map(Path::new)),
             ..Self::default()
         }
     }
@@ -102,7 +105,7 @@ impl Updates {
             return false;
         };
         *notice = Some(Notice {
-            text: format!("Perilune {latest} is out. You have {}.", Version::current()),
+            text: announcement(latest, Version::current(), self.homebrew),
             action: Some(("View Release", AppAction::ViewRelease)),
         });
         self.state.announced = Some(latest.to_string());
@@ -115,6 +118,26 @@ impl Updates {
         {
             eprintln!("perilune: saving the update check failed: {err}");
         }
+    }
+}
+
+/// Where Homebrew installs on Apple silicon and on Intel Macs.
+const HOMEBREW_PREFIXES: [&str; 2] = ["/opt/homebrew", "/usr/local"];
+
+/// Whether the Perilune cask is installed under one of `prefixes`.
+fn installed_with_homebrew(prefixes: &[&Path]) -> bool {
+    prefixes
+        .iter()
+        .any(|prefix| prefix.join("Caskroom/perilune").is_dir())
+}
+
+/// What the notice says of a newer version.
+fn announcement(latest: Version, current: Version, homebrew: bool) -> String {
+    let told = format!("Perilune {latest} is out. You have {current}.");
+    if homebrew {
+        format!("{told} Run `brew upgrade --cask perilune` to update.")
+    } else {
+        told
     }
 }
 
@@ -343,6 +366,29 @@ mod tests {
             says(&notice).starts_with("Perilune 999.0.0 is out."),
             "{notice:?}"
         );
+    }
+
+    #[test]
+    fn a_copy_from_homebrew_is_told_how_to_upgrade() {
+        let (latest, current) = (version("0.1.8"), version("0.1.7"));
+        assert_eq!(
+            announcement(latest, current, false),
+            "Perilune 0.1.8 is out. You have 0.1.7."
+        );
+        assert_eq!(
+            announcement(latest, current, true),
+            "Perilune 0.1.8 is out. You have 0.1.7. Run `brew upgrade --cask perilune` to update."
+        );
+    }
+
+    #[test]
+    fn a_cask_is_found_in_any_homebrew_prefix() {
+        let prefix = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let prefixes = [elsewhere.path(), prefix.path()];
+        assert!(!installed_with_homebrew(&prefixes));
+        std::fs::create_dir_all(prefix.path().join("Caskroom/perilune/0.1.7")).unwrap();
+        assert!(installed_with_homebrew(&prefixes));
     }
 
     #[test]
