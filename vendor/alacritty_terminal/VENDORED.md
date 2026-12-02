@@ -19,6 +19,8 @@ model where it lives, rather than around it. Each file changed here says so at i
   region's margins from inside it, as xterm does; moving along the line (CHA, HPA) keeps the
   cursor on its line in origin mode, where the region's top was counted twice; and the cursor
   report (CPR) counts lines from the region's top in origin mode.
+- `src/term/mod.rs`: inserting or deleting lines (IL, DL) inside the scrolling region puts the
+  cursor at the start of its line, as a VT510 and xterm do.
 
 ## Updating
 

@@ -80,3 +80,12 @@ fn in_origin_mode_the_cursor_is_reported_from_the_top_of_the_region() {
     let (_, replies) = fed(b"\x1b[4;18r\x1b[2;5H\x1b[6n");
     assert_eq!(replies, ["\x1b[2;5R"]);
 }
+
+#[test]
+fn inserting_or_deleting_lines_puts_the_cursor_at_the_start_of_its_line() {
+    assert_eq!(cursor_after(b"\x1b[7;8H\x1b[1L"), (6, 0));
+    assert_eq!(cursor_after(b"\x1b[7;8H\x1b[1M"), (6, 0));
+    // Outside the scrolling region nothing happens, so the cursor stays.
+    assert_eq!(cursor_after(b"\x1b[5;10r\x1b[15;8H\x1b[1L"), (14, 7));
+    assert_eq!(cursor_after(b"\x1b[5;10r\x1b[15;8H\x1b[1M"), (14, 7));
+}

@@ -4,6 +4,7 @@ What changed in each release. A release's section here is also its notes on GitH
 
 ## Unreleased
 
+- Inserting or deleting lines puts the cursor at the start of its line, as xterm does, so text a program writes next lands where it meant.
 - Inside a scrolling region, moving the cursor up or down stops at the region's edge as in xterm, and in origin mode cursor moves and position reports count from the region's top instead of landing on the wrong line.
 - Perilune answers XTVERSION (`CSI > q`) with its name and version, as xterm, kitty and Ghostty do, so programs that ask which terminal they are in get an answer.
 - On macOS, `peri view` for a viewer the owner sent away says why it may not come back, rather than sometimes failing with "Invalid argument".

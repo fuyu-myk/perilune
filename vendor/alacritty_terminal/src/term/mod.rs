@@ -1539,6 +1539,8 @@ impl<T: EventListener> Handler for Term<T> {
         let origin = self.grid.cursor.point.line;
         if self.scroll_region.contains(&origin) {
             self.scroll_down_relative(origin, lines);
+            // As a VT510 and xterm do, the cursor goes to the start of its line.
+            self.goto_absolute(origin, Column(0));
         }
     }
 
@@ -1551,6 +1553,8 @@ impl<T: EventListener> Handler for Term<T> {
 
         if lines > 0 && self.scroll_region.contains(&origin) {
             self.scroll_up_relative(origin, lines);
+            // As a VT510 and xterm do, the cursor goes to the start of its line.
+            self.goto_absolute(origin, Column(0));
         }
     }
 
