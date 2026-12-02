@@ -309,7 +309,12 @@ impl Connection {
     fn split(self) -> Result<(SessionSender, SessionReceiver)> {
         let (sink, source) = match self.link {
             Link::Unix(stream) => {
-                stream.set_read_timeout(None)?;
+                // macOS refuses socket options once the host has hung up, though what it
+                // sent first, such as why it refused, is still there to read.
+                match stream.set_read_timeout(None) {
+                    Err(err) if err.kind() == io::ErrorKind::InvalidInput => {}
+                    other => other?,
+                }
                 let writer = stream.try_clone()?;
                 (
                     Sink::Unix(Arc::new(Mutex::new(writer))),
@@ -483,6 +488,20 @@ mod tests {
 
     use super::*;
 
+    fn some_info() -> SessionInfo {
+        SessionInfo {
+            id: SessionId::random(),
+            name: None,
+            host_pid: 1,
+            shell_pid: 2,
+            cwd: None,
+            title: None,
+            created_unix: 0,
+            attached: false,
+            foreground: None,
+        }
+    }
+
     /// A connection to a host that answers an attach as `answer` does, keeping its end
     /// open until the attach is done unless `answer` hangs up.
     fn attach_against(
@@ -497,20 +516,9 @@ mod tests {
             ));
             answer(theirs)
         });
-        let info = SessionInfo {
-            id: SessionId::random(),
-            name: None,
-            host_pid: 1,
-            shell_pid: 2,
-            cwd: None,
-            title: None,
-            created_unix: 0,
-            attached: false,
-            foreground: None,
-        };
         let connection = Connection {
             link: Link::Unix(ours),
-            info,
+            info: some_info(),
         };
         let request = AttachRequest {
             size: WinSize::cells(80, 24),
@@ -546,6 +554,23 @@ mod tests {
     }
 
     #[test]
+    fn a_refusal_sent_before_the_host_hangs_up_is_still_read() {
+        let (ours, mut theirs) = UnixStream::pair().unwrap();
+        ours.set_read_timeout(Some(QUERY_TIMEOUT)).unwrap();
+        write_frame(&mut theirs, &HostMessage::Error("dismissed".into())).unwrap();
+        drop(theirs);
+        let connection = Connection {
+            link: Link::Unix(ours),
+            info: some_info(),
+        };
+        let (_, mut receiver) = connection.split().unwrap();
+        assert!(
+            matches!(receiver.recv().unwrap(), Some(HostMessage::Error(why)) if why == "dismissed")
+        );
+        assert!(receiver.recv().unwrap().is_none());
+    }
+
+    #[test]
     fn a_host_from_before_owners_is_told_by_how_it_hangs_up() {
         let old = attach_against(|_| None);
         assert!(matches!(old, Err(ClientError::PredatesOwners)));
@@ -562,20 +587,9 @@ mod tests {
             }
             let _: Option<ClientMessage> = read_frame(&mut theirs).unwrap();
         });
-        let info = SessionInfo {
-            id: SessionId::random(),
-            name: None,
-            host_pid: 1,
-            shell_pid: 2,
-            cwd: None,
-            title: None,
-            created_unix: 0,
-            attached: false,
-            foreground: None,
-        };
         let connection = Connection {
             link: Link::Unix(ours),
-            info,
+            info: some_info(),
         };
         (connection, host)
     }

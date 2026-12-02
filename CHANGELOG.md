@@ -2,6 +2,10 @@
 
 What changed in each release. A release's section here is also its notes on GitHub.
 
+## Unreleased
+
+- On macOS, `peri view` for a viewer the owner sent away says why it may not come back, rather than sometimes failing with "Invalid argument".
+
 ## 0.1.6 (2026-12-01)
 
 - Perilune checks GitHub once a day for a newer release and says when one is out, once per version, with a View Release button. Check for Updates… in the Perilune menu checks at once, and `check_for_updates = false` under `[app]`, or the switch in Settings > Shell, turns the daily check off. Nothing is downloaded or installed.
