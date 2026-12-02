@@ -15,6 +15,8 @@
 
 A native terminal for macOS and Linux whose panes are persistent sessions. Close a pane, a tab or the whole app and the work inside keeps running; open Perilune again and every pane reattaches where you left it. Type `exit` to end a session for good.
 
+![Perilune: vim, the peri log history and cargo test in split panes of one tab, in a named tab group](assets/screenshots/perilune.png)
+
 - **Sessions that outlive windows.** Each session is its own small host process that owns one PTY. Closing detaches; `peri` reaches the same sessions from any other terminal or over SSH.
 - **Tabs and splits drawn natively**, on a GPU grid renderer with font fallback, emoji, wide characters, selection, scrollback search, clickable links and images over the Kitty graphics protocol, iTerm2's inline images or Sixel.
 - **A fast prompt that never blocks typing.** Directory, git, exit status, duration, clock and user@host over SSH on a two-line layout; slow git status is computed in the background and repaints in place.
@@ -98,6 +100,8 @@ Copy Mode puts a block cursor in the focused pane, marked with a COPY badge, and
 
 Each prompt, the command typed at it and its output make a block, found from the markers shell integration prints. Hovering a block lightly highlights it and shows a toolbar at its top right: Copy Command, Copy Output, Run Again and Fold. Run Again types the command at the prompt and runs it, and works only while the shell waits at an empty prompt, never while a command or a full-screen program runs or when the shell is on another machine; the host types it only while the shell holds the terminal, so a program that takes over first never receives it. Copy Command and Run Again appear only for commands Perilune's shell plugin reported in that session, so output, even from a program or a host reached over ssh, cannot make them copy or run anything else. After `exec` in zsh or bash, as `omz reload` runs, that line's block stays open and later commands get no blocks until a new tab; after `exec fish`, blocks pick up again. Click a block's prompt to select the whole block, so Cmd-C copies it, or press Cmd-Shift-Up and Cmd-Shift-Down to select the block before or after, scrolled into view. Fold collapses a finished block's output into one dim row such as "… 240 lines"; click that row or Unfold to open it again. From the palette, `fold-block` folds or unfolds the selected block, or else the last finished one, and `unfold-all-blocks` opens every fold in the pane. A fold opens by itself when a search, a prompt jump or a selection reaches it. Folds belong to their pane until the app quits, are not saved, and are cleared when the pane's width changes, since the lines rewrap; while copy mode is on, every line shows.
 
+![Command blocks, with a cargo test block selected and folded to one row](assets/screenshots/command-blocks.png)
+
 Every shortcut can be changed under `[keys.app]`; `peri config keys` lists them all and where each came from. On macOS the menu bar offers every action with its current shortcut. Drag a tab along the tab bar to move it, or onto a pane of the tab in front to split that pane and move the tab there.
 
 Double-click a tab, or choose Rename Tab… from its right-click menu or the palette, to name it; Return saves, Esc cancels, and an empty name brings back the pane's own title. Tabs can be grouped as in Chrome: Add Tab to New Group in a tab's menu (or `add-tab-to-new-group` in the palette) starts a group in the next unused colour, shown as a chip before its tabs with a line of its colour beneath them, which rises around the group's tab in front. Click the chip to fold the group away behind it, leaving the tab in front where it is, and again to bring it back; right-click it to name it, pick one of nine colours, open a new tab in it, ungroup it, close its tabs or move it to a new window. A group's tabs always sit together: dropping a tab on a group, past the middle of its chip, adds it there, and dropping it elsewhere takes it out. Names, groups and folded groups are saved with the window and come back on the next launch. On Linux, this menu and the files sidebar's are drawn in the window, where the arrow keys, Return and Esc work too.
@@ -105,6 +109,8 @@ Double-click a tab, or choose Rename Tab… from its right-click menu or the pal
 Settings opens in its own window, with a page each for appearance, the window, the prompt, the system summary, the shell and safety. The prompt page previews the prompt as you write its format, start from a preset, rearrange its segments, change its symbols and recolour each part; the system summary page takes pasted art, checks its characters and colours it row by row.
 
 Images shown with the Kitty graphics protocol (including its Unicode placeholders), iTerm2's inline images or Sixel scroll with the text and come back when a session is reattached. Images are only ever read from the escape sequence itself, never from files a program names.
+
+![An image drawn inline with iTerm2's protocol, above the next command](assets/screenshots/images.png)
 
 ## Quick terminal
 
@@ -380,11 +386,15 @@ subagent_minutes = 30      # 0 lists none
 
 Cmd-Shift-F opens a sidebar down the left of the window with the focused pane's folder as a tree, in [Catppuccin's file icons](https://github.com/catppuccin/vscode-icons) recoloured to your theme. It follows whichever pane you focus and stays open across restarts. Typing searches every file and folder under it, leaving out what `.gitignore` excludes, which is also dimmed in the tree. In repositories you have trusted with `peri trust allow`, changed files carry git's letters and folders a dot.
 
+![The files sidebar beside vim, peri log and cargo test](assets/screenshots/files-sidebar.png)
+
 Click selects a row and opens or closes a folder; Shift-click extends the selection, Command-click adds to it, and dragging selects the rows passed over. Double-click a folder, or press Enter on it, to `cd` there, and `..` at the top to go up: fish, zsh and bash 4.4 or newer change directory without touching what you have typed, and nothing happens while a command runs. Right-click to open, reveal in Finder (show in the folder on Linux), copy paths (Cmd-C copies them too), type them at the prompt, open a tab there or move them to the trash. Open asks first when something would run as a program: an app, an installer, a script or an executable. The trash never takes `/`, the folders right under it, your home folder, the folders above it or other people's, and outside your home folder it wants a click rather than Return. Dragging rows onto a pane, or files from Finder onto the window, types their quoted paths.
 
 ## Hints
 
 Cmd-Shift-E labels every link, path and commit hash on the focused pane's screen. Typing a label opens the link, types the path at the prompt or copies the hash; Shift with the last letter copies whichever it is. Escape puts the labels away.
+
+![Hints labelling commit hashes, paths and links](assets/screenshots/hints.png)
 
 ## Triggers
 
@@ -464,6 +474,8 @@ cargo +nightly fuzz run graphics fuzz/corpus/graphics fuzz/seeds/graphics
 ```
 
 `cargo test -p perilune-host --test vttest -- --ignored` runs [vttest](https://invisible-island.net/vttest/) (installed separately, or named by `PERILUNE_VTTEST`) through a session, answering its menus, and fails if any screen comes back different when a client reattaches. Every screen it saw is written to `target/tmp/vttest.txt` to read against what vttest says it should show, and vttest's own log to `target/tmp/vttest.log`. It takes about ten minutes.
+
+`scripts/screenshots-macos.sh` retakes the screenshots above from a debug app in a sandbox whose home folder holds only a sample project, so nothing of your own machine shows.
 
 On macOS, `scripts/smoke-macos.sh` runs a debug app in a throwaway sandbox and drives it through splits, tabs, both sidebars, a full-screen program and the settings window, failing if the app quits or sessions don't come and go with their panes. It saves a screenshot of each step in `target/smoke`, and the terminal running it needs Screen Recording permission. Debug builds take these steps from the FIFO named by `PERILUNE_DRIVE`, one per line: an action id from the key bindings such as `split-right`, `page prompt`, or `scroll 0.5`.
 
