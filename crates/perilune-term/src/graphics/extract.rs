@@ -37,6 +37,8 @@ pub enum Piece {
     CellSizeQuery,
     /// `CSI c`, `CSI 0 c` or `ESC Z`, which ask what the terminal is.
     DeviceAttributes,
+    /// XTVERSION, `CSI > q` or `CSI > 0 q`, which asks the terminal's name and version.
+    VersionQuery,
     /// XTSMGRAPHICS, `CSI ? item ; action ; value S`, which asks about images.
     GraphicsAttributes {
         item: u16,
@@ -106,11 +108,14 @@ fn sixel(rest: &[u8]) -> Found {
     }
 }
 
-/// Matches `ESC [`, an optional `?`, then digits, `;` and `:` up to the final byte.
+/// Matches `ESC [`, an optional `?` or `>`, then digits, `;` and `:` up to the final byte.
 fn control_sequence(rest: &[u8]) -> Found {
     let window = &rest[..rest.len().min(MAX_INTRODUCER)];
-    let private = window.get(2) == Some(&b'?');
-    let start = 2 + usize::from(private);
+    let prefix = window
+        .get(2)
+        .copied()
+        .filter(|byte| matches!(byte, b'?' | b'>'));
+    let start = 2 + usize::from(prefix.is_some());
     let Some(offset) = window[start..]
         .iter()
         .position(|byte| !matches!(byte, b'0'..=b'9' | b';' | b':'))
@@ -132,15 +137,18 @@ fn control_sequence(rest: &[u8]) -> Found {
                 .unwrap_or_default(),
         )
     };
-    match (private, rest[end]) {
-        (false, b'r') => {
+    match (prefix, rest[end]) {
+        (None, b'r') => {
             let (top, bottom) = region_params(params);
             Found::Kept(Piece::ScrollRegion { top, bottom }, len)
         }
-        (false, b't') if params == b"16" => Found::Lifted(Piece::CellSizeQuery, len),
+        (None, b't') if params == b"16" => Found::Lifted(Piece::CellSizeQuery, len),
         // The parser answers whenever the first value is 0.
-        (false, b'c') if first() == 0 => Found::Lifted(Piece::DeviceAttributes, len),
-        (true, b'S') => {
+        (None, b'c') if first() == 0 => Found::Lifted(Piece::DeviceAttributes, len),
+        (Some(b'>'), b'q') if params.iter().all(|byte| *byte == b'0') => {
+            Found::Lifted(Piece::VersionQuery, len)
+        }
+        (Some(b'?'), b'S') => {
             let mut values = params.split(|byte| *byte == b';').map(first_value);
             match (values.next(), values.next()) {
                 (Some(item), Some(action)) => {
@@ -435,6 +443,7 @@ mod tests {
                     Piece::Sixel(body) => format!("sixel:{}", String::from_utf8_lossy(&body)),
                     Piece::CellSizeQuery => "cell-size?".to_owned(),
                     Piece::DeviceAttributes => "attributes?".to_owned(),
+                    Piece::VersionQuery => "version?".to_owned(),
                     Piece::GraphicsAttributes { item, action } => {
                         format!("graphics:{item}:{action}")
                     }
@@ -547,6 +556,19 @@ mod tests {
             ]
         );
         let others = b"\x1b[>c\x1b[1c\x1b[?c\x1b[>0c";
+        assert_eq!(
+            run(&[others]),
+            [format!("text:{}", String::from_utf8_lossy(others))]
+        );
+    }
+
+    #[test]
+    fn version_queries_are_lifted_out() {
+        assert_eq!(
+            run(&[b"a\x1b[>qb\x1b[>0q"]),
+            ["text:a", "version?", "text:b", "version?"]
+        );
+        let others = b"\x1b[q\x1b[>1q\x1b[>4;1m\x1b[2 q\x1b[?q";
         assert_eq!(
             run(&[others]),
             [format!("text:{}", String::from_utf8_lossy(others))]

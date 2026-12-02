@@ -43,6 +43,17 @@ fn text_of(screen: &Screen<VoidListener>) -> Vec<String> {
         .collect()
 }
 
+#[test]
+fn the_version_is_reported_as_xterm_words_it() {
+    let listener = VoidListener::default();
+    let mut screen = Screen::new(TermSize::new(20, 6), Config::default(), listener.clone());
+    for chunk in [&b"\x1b[>q\x1b["[..], b">", b"0q"] {
+        screen.feed(chunk, |_, _, _| {});
+    }
+    let reply = format!("\x1bP>|Perilune {}\x1b\\", env!("CARGO_PKG_VERSION"));
+    assert_eq!(*listener.0.lock().unwrap(), [reply.clone(), reply]);
+}
+
 fn kitty_png(width: u32, height: u32) -> Vec<u8> {
     use base64::Engine as _;
     let png = graphics::encode_test_png(width, height);

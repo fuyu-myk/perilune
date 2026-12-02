@@ -4,6 +4,7 @@ What changed in each release. A release's section here is also its notes on GitH
 
 ## Unreleased
 
+- Perilune answers XTVERSION (`CSI > q`) with its name and version, as xterm, kitty and Ghostty do, so programs that ask which terminal they are in get an answer.
 - On macOS, `peri view` for a viewer the owner sent away says why it may not come back, rather than sometimes failing with "Invalid argument".
 
 ## 0.1.6 (2026-12-01)

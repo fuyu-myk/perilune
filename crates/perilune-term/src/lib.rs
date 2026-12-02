@@ -180,6 +180,11 @@ impl<L: EventListener + Clone> Screen<L> {
                     let reply = graphics::DEVICE_ATTRIBUTES.to_owned();
                     self.listener.send_event(Event::PtyWrite(reply));
                 }
+                graphics::Piece::VersionQuery => {
+                    self.lifted(feeds.as_deref_mut());
+                    self.listener
+                        .send_event(Event::PtyWrite(VERSION_REPLY.to_owned()));
+                }
                 graphics::Piece::GraphicsAttributes { item, action } => {
                     self.lifted(feeds.as_deref_mut());
                     let reply = self.graphics.graphics_attributes(item, action, self.room());
@@ -547,6 +552,9 @@ fn sgr_foreground(color: alacritty_terminal::vte::ansi::Color) -> String {
 }
 
 /// Window and tab titles without control characters, bounded in length.
+/// The reply to XTVERSION, worded as xterm's: `DCS > | name version ST`.
+const VERSION_REPLY: &str = concat!("\x1bP>|Perilune ", env!("CARGO_PKG_VERSION"), "\x1b\\");
+
 pub fn sanitize_title(title: &str) -> String {
     title
         .chars()
