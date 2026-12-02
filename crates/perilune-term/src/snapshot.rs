@@ -160,8 +160,9 @@ fn write_row(out: &mut String, grid: &Grid<Cell>, line: Line, pen: &mut Pen, tri
         {
             continue;
         }
-        // At the last column a tab would cancel the wrap the next line relies on.
-        if cell.c == '\t' && col + 1 < columns {
+        // At the last column of a row that wraps, a tab would cancel the wrap the next
+        // line relies on; a row written trimmed ends there anyway.
+        if cell.c == '\t' && (col + 1 < columns || trim) {
             write_tab(out, cell, pen, col);
             continue;
         }

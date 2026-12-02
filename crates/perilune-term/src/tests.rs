@@ -361,6 +361,16 @@ fn tabs_survive_a_snapshot_as_tabs_in_their_colours() {
 }
 
 #[test]
+fn a_tab_in_the_last_column_survives_when_the_row_ends_there() {
+    let mut original = screen(20, 4);
+    original.feed(b"xxxxxxxxxxxxxxxxxxx\t\r\nnext", |_, _, _| {});
+    assert_eq!(original.term().grid()[Line(0)][Column(19)].c, '\t');
+    let copy = round_trip(&mut original, SnapshotOptions::default());
+    assert_eq!(copy.term().grid()[Line(0)][Column(19)].c, '\t');
+    assert_eq!(text_of(&copy), text_of(&original));
+}
+
+#[test]
 fn a_scroll_region_survives_a_snapshot() {
     let mut original = screen(10, 6);
     original.feed(
