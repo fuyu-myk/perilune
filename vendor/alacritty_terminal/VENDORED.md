@@ -8,6 +8,10 @@ model where it lives, rather than around it. Each file changed here says so at i
 ## Local changes
 
 - `tests/` (46 MB of alacritty's reference recordings) and its `[[test]]` target are left out.
+- The pty, event loop, `sync` and `thread` modules are removed, with the dependencies only
+  they used, since Perilune runs its own ptys: `src/tty/`, `src/event_loop.rs`, `src/sync.rs`,
+  `src/thread.rs`, and home, libc, parking_lot, polling, rustix, rustix-openpty, signal-hook,
+  miow, piper and windows-sys.
 - `rustfmt.toml` holds alacritty's formatting settings that stable rustfmt knows. Nine asserts
   in the tests of `src/selection.rs` are laid out differently, as stable rustfmt has no
   `overflow_delimited_expr`.
