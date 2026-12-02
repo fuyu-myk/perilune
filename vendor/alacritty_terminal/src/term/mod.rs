@@ -734,6 +734,13 @@ impl<T> Term<T> {
         &self.mode
     }
 
+    /// The cursor as DECSC, mode 1048 and mode 1049 save it: with origin mode.
+    fn cursor_to_save(&self) -> crate::grid::Cursor<Cell> {
+        let mut cursor = self.grid.cursor.clone();
+        cursor.origin = self.mode.contains(TermMode::ORIGIN);
+        cursor
+    }
+
     /// Switches screens as modes 47 and 1047 do: the cursor carries over, as xterm's one cursor
     /// serves both, and nothing is saved. `clear` empties the alternate screen before leaving.
     fn switch_screen(&mut self, to_alternate: bool, clear: bool) {
@@ -762,7 +769,7 @@ impl<T> Term<T> {
             self.inactive_grid.cursor = self.grid.cursor.clone();
 
             // Drop information about the primary screens saved cursor.
-            self.grid.saved_cursor = self.grid.cursor.clone();
+            self.grid.saved_cursor = self.cursor_to_save();
 
             // Reset alternate screen contents.
             self.inactive_grid.reset_region(..);
@@ -1707,8 +1714,7 @@ impl<T: EventListener> Handler for Term<T> {
     fn save_cursor_position(&mut self) {
         trace!("Saving cursor position");
 
-        self.grid.saved_cursor = self.grid.cursor.clone();
-        self.grid.saved_cursor.origin = self.mode.contains(TermMode::ORIGIN);
+        self.grid.saved_cursor = self.cursor_to_save();
     }
 
     #[inline]
@@ -1719,6 +1725,8 @@ impl<T: EventListener> Handler for Term<T> {
         self.grid.cursor = self.grid.saved_cursor.clone();
         // As a VT510 and xterm do, origin mode comes back with the cursor it was saved with.
         self.mode.set(TermMode::ORIGIN, self.grid.cursor.origin);
+        // The cursor in use keeps no mode of its own.
+        self.grid.cursor.origin = false;
         self.damage_cursor();
     }
 

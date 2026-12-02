@@ -29,8 +29,9 @@ model where it lives, rather than around it. Each file changed here says so at i
   scrolling region without changing anything; a region set past the bottom of the screen is
   ignored, as xterm ignores it, rather than left empty; and a cursor restored above the region
   in origin mode is reported on its first row rather than row 0 or less.
-- `src/grid/mod.rs`, `src/term/mod.rs`: saving the cursor (DECSC, and mode 1048) keeps origin
-  mode with it in `Cursor::origin`, and restoring it brings origin mode back, as a VT510 does.
+- `src/grid/mod.rs`, `src/term/mod.rs`: saving the cursor (DECSC, mode 1048 and entering mode
+  1049) keeps origin mode with it in `Cursor::origin`, and restoring it brings origin mode
+  back, as a VT510 does; the cursor in use keeps no mode of its own.
 - `Cargo.toml`: `resolver` is left out, as the workspace's applies to a member.
 
 ## Updating

@@ -157,3 +157,15 @@ fn a_request_too_long_is_refused_and_ends_what_came_before_it() {
     assert_eq!(replies, ["\x1bP0$r\x1b\\"]);
     assert_eq!(screen.visible_lines()[0], "hello");
 }
+
+#[test]
+fn the_alternate_screen_saves_origin_mode_as_decsc_does() {
+    let origin = |input: &[u8]| {
+        let (screen, _) = fed(input);
+        screen.term().mode().contains(TermMode::ORIGIN)
+    };
+    assert!(!origin(
+        b"\x1b[5;10r\x1b[?6h\x1b7\x1b8\x1b[?6l\x1b[?1049h\x1b[?1049l\x1b8"
+    ));
+    assert!(origin(b"\x1b[5;10r\x1b[?6h\x1b[?1049h\x1b[?1049l\x1b8"));
+}
