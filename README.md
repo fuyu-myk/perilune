@@ -463,6 +463,8 @@ mkdir -p fuzz/corpus/graphics
 cargo +nightly fuzz run graphics fuzz/corpus/graphics fuzz/seeds/graphics
 ```
 
+`cargo test -p perilune-host --test vttest -- --ignored` runs [vttest](https://invisible-island.net/vttest/) (installed separately, or named by `PERILUNE_VTTEST`) through a session, answering its menus, and fails if any screen comes back different when a client reattaches. Every screen it saw is written to `target/tmp/vttest.txt` to read against what vttest says it should show, and vttest's own log to `target/tmp/vttest.log`. It takes about ten minutes.
+
 On macOS, `scripts/smoke-macos.sh` runs a debug app in a throwaway sandbox and drives it through splits, tabs, both sidebars, a full-screen program and the settings window, failing if the app quits or sessions don't come and go with their panes. It saves a screenshot of each step in `target/smoke`, and the terminal running it needs Screen Recording permission. Debug builds take these steps from the FIFO named by `PERILUNE_DRIVE`, one per line: an action id from the key bindings such as `split-right`, `page prompt`, or `scroll 0.5`.
 
 ## License

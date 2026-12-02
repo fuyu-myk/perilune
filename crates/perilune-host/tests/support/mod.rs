@@ -128,10 +128,11 @@ impl VirtualTerminal {
         }
     }
 
-    pub fn pump(&mut self, timeout: Duration) {
-        if let Ok(message) = self.incoming.recv_timeout(timeout) {
-            self.handle(message);
-        }
+    /// Handles the next message within `timeout`; true when it was output.
+    pub fn pump(&mut self, timeout: Duration) -> bool {
+        self.incoming
+            .recv_timeout(timeout)
+            .is_ok_and(|message| self.handle(message))
     }
 
     /// Feeds output until `quiet` passes without any, and says when the last of it came.
@@ -167,13 +168,17 @@ impl VirtualTerminal {
         let markers = &mut self.markers;
         self.screen
             .feed(&bytes, |_, _, marker| markers.extend(marker.cloned()));
+        let (num_lines, num_cols) = {
+            let term = self.screen.term();
+            (term.screen_lines() as u16, term.columns() as u16)
+        };
         let events = std::mem::take(&mut *self.replies.0.lock().unwrap());
         for event in events {
             let reply = match event {
                 Event::PtyWrite(text) => text,
                 Event::TextAreaSizeRequest(format) => format(WindowSize {
-                    num_lines: ROWS,
-                    num_cols: COLUMNS,
+                    num_lines,
+                    num_cols,
                     cell_width: CELL_WIDTH,
                     cell_height: CELL_HEIGHT,
                 }),
@@ -191,6 +196,11 @@ impl VirtualTerminal {
 
     pub fn text(&self) -> String {
         self.lines_from(0)
+    }
+
+    /// The terminal as this client drew it, for tests that look past the text.
+    pub fn term(&self) -> &perilune_term::alacritty_terminal::Term<impl EventListener> {
+        self.screen.term()
     }
 
     /// The screen and all the scrollback above it.
