@@ -160,8 +160,21 @@ fn write_row(out: &mut String, grid: &Grid<Cell>, line: Line, pen: &mut Pen, tri
         {
             continue;
         }
+        // At the last column a tab would cancel the wrap the next line relies on.
+        if cell.c == '\t' && col + 1 < columns {
+            write_tab(out, cell, pen, col);
+            continue;
+        }
         write_cell(out, cell, pen);
     }
+}
+
+/// A tab leaves `\t` in the cell it starts from, which copying turns back into a tab. The
+/// cell is drawn as the space it shows, then a tab is written over it and the cursor put
+/// on the next column, so the row lines up wherever the tab stops are.
+fn write_tab(out: &mut String, cell: &Cell, pen: &mut Pen, col: usize) {
+    write_cell(out, cell, pen);
+    out.push_str(&format!("\x1b[{}G\t\x1b[{}G", col + 1, col + 2));
 }
 
 fn write_cell(out: &mut String, cell: &Cell, pen: &mut Pen) {

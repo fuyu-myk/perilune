@@ -336,6 +336,31 @@ fn both(screens: [&mut Screen<VoidListener>; 2], bytes: &[u8]) {
 }
 
 #[test]
+fn tabs_survive_a_snapshot_as_tabs_in_their_colours() {
+    let mut original = screen(20, 4);
+    original.feed(
+        b"a\tb\r\n\x1b[44m\tc\x1b[0m\r\none\r\ntwo\tthree\r\nfour",
+        |_, _, _| {},
+    );
+    assert_eq!(original.term().grid()[Line(-1)][Column(1)].c, '\t');
+    for scrollback in [false, true] {
+        let copy = round_trip(&mut original, SnapshotOptions { scrollback });
+        let cells = |screen: &Screen<VoidListener>| {
+            let grid = screen.term().grid();
+            let top = if scrollback { grid.topmost_line().0 } else { 0 };
+            (top..grid.screen_lines() as i32)
+                .flat_map(|line| (0..grid.columns()).map(move |col| (line, col)))
+                .map(|(line, col)| {
+                    let cell = &grid[Line(line)][Column(col)];
+                    (line, col, cell.c, cell.bg)
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(cells(&copy), cells(&original), "scrollback {scrollback}");
+    }
+}
+
+#[test]
 fn a_scroll_region_survives_a_snapshot() {
     let mut original = screen(10, 6);
     original.feed(
