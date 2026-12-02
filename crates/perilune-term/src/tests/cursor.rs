@@ -131,8 +131,23 @@ fn a_region_off_the_screen_is_ignored_as_xterm_ignores_it() {
 
 #[test]
 fn a_cursor_above_the_region_in_origin_mode_is_reported_on_its_first_row() {
-    let (_, replies) = fed(b"\x1b7\x1b[5;10r\x1b[?6h\x1b8\x1b[6n\x1b[?6n");
+    // Saved at the top with origin mode on, then restored after a lower region was set.
+    let (screen, replies) = fed(b"\x1b[?6h\x1b7\x1b[5;10r\x1b8\x1b[6n\x1b[?6n");
+    assert!(screen.term().mode().contains(TermMode::ORIGIN));
     assert_eq!(replies, ["\x1b[1;1R", "\x1b[?1;1;1R"]);
+}
+
+#[test]
+fn saving_the_cursor_saves_origin_mode_with_it() {
+    let (screen, replies) = fed(b"\x1b[3;4H\x1b7\x1b[5;10r\x1b[?6h\x1b8\x1b[6n");
+    assert!(!screen.term().mode().contains(TermMode::ORIGIN));
+    assert_eq!(
+        replies,
+        ["\x1b[3;4R"],
+        "counted from the top of the screen again"
+    );
+    let (screen, _) = fed(b"\x1b[5;10r\x1b[?6h\x1b7\x1b[?6l\x1b8");
+    assert!(screen.term().mode().contains(TermMode::ORIGIN));
 }
 
 #[test]

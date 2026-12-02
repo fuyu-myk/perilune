@@ -1708,6 +1708,7 @@ impl<T: EventListener> Handler for Term<T> {
         trace!("Saving cursor position");
 
         self.grid.saved_cursor = self.grid.cursor.clone();
+        self.grid.saved_cursor.origin = self.mode.contains(TermMode::ORIGIN);
     }
 
     #[inline]
@@ -1716,6 +1717,8 @@ impl<T: EventListener> Handler for Term<T> {
 
         self.damage_cursor();
         self.grid.cursor = self.grid.saved_cursor.clone();
+        // As a VT510 and xterm do, origin mode comes back with the cursor it was saved with.
+        self.mode.set(TermMode::ORIGIN, self.grid.cursor.origin);
         self.damage_cursor();
     }
 

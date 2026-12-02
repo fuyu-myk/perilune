@@ -1,3 +1,5 @@
+// Changed for Perilune; see VENDORED.md.
+
 //! A specialized 2D grid implementation optimized for use in a terminal.
 
 use std::cmp::{max, min};
@@ -50,6 +52,9 @@ pub struct Cursor<T> {
     /// the number of columns, which would lead to index out of bounds when interacting with arrays
     /// without sanitization.
     pub input_needs_wrap: bool,
+
+    /// Whether origin mode was on, kept with a saved cursor as DECSC keeps it.
+    pub origin: bool,
 }
 
 #[derive(Debug, Default, Copy, Clone, PartialEq, Eq)]
