@@ -21,6 +21,8 @@ model where it lives, rather than around it. Each file changed here says so at i
   report (CPR) counts lines from the region's top in origin mode.
 - `src/term/mod.rs`: inserting or deleting lines (IL, DL) inside the scrolling region puts the
   cursor at the start of its line, as a VT510 and xterm do.
+- `src/term/mod.rs`: xterm's alternate screen modes 47 and 1047 (cleared on leaving) and the
+  cursor save mode 1048 work, and DECRQM reports 47 and 1047; only 1049 did before.
 
 ## Updating
 

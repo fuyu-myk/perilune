@@ -1,0 +1,59 @@
+//! Screen modes as xterm sets them, which vttest checks.
+
+use super::*;
+
+fn fed(screen: &mut Screen<VoidListener>, input: &[u8]) -> Vec<String> {
+    screen.feed(input, |_, _, _| {});
+    screen.visible_lines()
+}
+
+fn on_alternate(screen: &Screen<VoidListener>) -> bool {
+    screen.term().mode().contains(TermMode::ALT_SCREEN)
+}
+
+fn cursor(screen: &Screen<VoidListener>) -> (i32, usize) {
+    let point = screen.term().grid().cursor.point;
+    (point.line.0, point.column.0)
+}
+
+#[test]
+fn mode_47_switches_screens_keeping_the_cursor_and_the_alternate_screen() {
+    let mut screen = screen(20, 6);
+    fed(&mut screen, b"main\x1b[?47h");
+    assert!(on_alternate(&screen));
+    assert_eq!(cursor(&screen), (0, 4), "the cursor stays where it was");
+    assert_eq!(fed(&mut screen, b"alt")[0], "    alt");
+    assert_eq!(fed(&mut screen, b"\x1b[?47l")[0], "main");
+    assert!(!on_alternate(&screen));
+    assert_eq!(
+        fed(&mut screen, b"\x1b[?47h")[0],
+        "    alt",
+        "47 never clears it"
+    );
+}
+
+#[test]
+fn mode_1047_clears_the_alternate_screen_on_leaving_it() {
+    let mut screen = screen(20, 6);
+    fed(&mut screen, b"main\x1b[?1047halt\x1b[?1047l");
+    assert!(!on_alternate(&screen));
+    assert_eq!(fed(&mut screen, b"\x1b[?1047h")[0], "");
+}
+
+#[test]
+fn mode_1048_saves_and_restores_the_cursor() {
+    let mut screen = screen(20, 6);
+    fed(&mut screen, b"\x1b[3;5H\x1b[?1048h\x1b[5;10H\x1b[?1048l");
+    assert_eq!(cursor(&screen), (2, 4));
+}
+
+#[test]
+fn modes_47_and_1047_are_reported_with_the_alternate_screen() {
+    let listener = VoidListener::default();
+    let mut screen = Screen::new(TermSize::new(20, 6), Config::default(), listener.clone());
+    screen.feed(b"\x1b[?47$p\x1b[?47h\x1b[?47$p\x1b[?1047$p", |_, _, _| {});
+    assert_eq!(
+        *listener.0.lock().unwrap(),
+        ["\x1b[?47;2$y", "\x1b[?47;1$y", "\x1b[?1047;1$y"]
+    );
+}

@@ -32,6 +32,13 @@ pub mod cell;
 pub mod color;
 pub mod search;
 
+/// xterm's alternate screen with no clearing and no saved cursor.
+const ALTERNATE_SCREEN: u16 = 47;
+/// xterm's alternate screen, cleared on leaving it.
+const ALTERNATE_SCREEN_CLEARED: u16 = 1047;
+/// Saves the cursor when set and restores it when reset, as DECSC and DECRC do.
+const SAVE_CURSOR: u16 = 1048;
+
 /// Minimum number of columns.
 ///
 /// A minimum of 2 is necessary to hold fullwidth unicode characters.
@@ -713,6 +720,27 @@ impl<T> Term<T> {
     }
 
     /// Swap primary and alternate screen buffer.
+    /// Switches screens as modes 47 and 1047 do: the cursor carries over, as xterm's one cursor
+    /// serves both, and nothing is saved. `clear` empties the alternate screen before leaving.
+    fn switch_screen(&mut self, to_alternate: bool, clear: bool) {
+        if self.mode.contains(TermMode::ALT_SCREEN) == to_alternate {
+            return;
+        }
+        if clear {
+            self.grid.reset_region(..);
+        }
+        let cursor = self.grid.cursor.clone();
+        mem::swap(&mut self.keyboard_mode_stack, &mut self.inactive_keyboard_mode_stack);
+        let keyboard_mode =
+            self.keyboard_mode_stack.last().copied().unwrap_or(KeyboardModes::NO_MODE).into();
+        self.set_keyboard_mode(keyboard_mode, KeyboardModesApplyBehavior::Replace);
+        mem::swap(&mut self.grid, &mut self.inactive_grid);
+        self.grid.cursor = cursor;
+        self.mode ^= TermMode::ALT_SCREEN;
+        self.selection = None;
+        self.mark_fully_damaged();
+    }
+
     pub fn swap_alt(&mut self) {
         if !self.mode.contains(TermMode::ALT_SCREEN) {
             // Set alt screen cursor to the current primary screen cursor.
@@ -1978,7 +2006,11 @@ impl<T: EventListener> Handler for Term<T> {
         let mode = match mode {
             PrivateMode::Named(mode) => mode,
             PrivateMode::Unknown(mode) => {
-                debug!("Ignoring unknown mode {mode} in set_private_mode");
+                match mode {
+                    ALTERNATE_SCREEN | ALTERNATE_SCREEN_CLEARED => self.switch_screen(true, false),
+                    SAVE_CURSOR => self.save_cursor_position(),
+                    _ => debug!("Ignoring unknown mode {mode} in set_private_mode"),
+                }
                 return;
             },
         };
@@ -2041,7 +2073,12 @@ impl<T: EventListener> Handler for Term<T> {
         let mode = match mode {
             PrivateMode::Named(mode) => mode,
             PrivateMode::Unknown(mode) => {
-                debug!("Ignoring unknown mode {mode} in unset_private_mode");
+                match mode {
+                    ALTERNATE_SCREEN => self.switch_screen(false, false),
+                    ALTERNATE_SCREEN_CLEARED => self.switch_screen(false, true),
+                    SAVE_CURSOR => self.restore_cursor_position(),
+                    _ => debug!("Ignoring unknown mode {mode} in unset_private_mode"),
+                }
                 return;
             },
         };
@@ -2126,6 +2163,9 @@ impl<T: EventListener> Handler for Term<T> {
                 },
                 NamedPrivateMode::SyncUpdate => ModeState::Reset,
                 NamedPrivateMode::ColumnMode => ModeState::NotSupported,
+            },
+            PrivateMode::Unknown(ALTERNATE_SCREEN | ALTERNATE_SCREEN_CLEARED) => {
+                self.mode.contains(TermMode::ALT_SCREEN).into()
             },
             PrivateMode::Unknown(_) => ModeState::NotSupported,
         };
