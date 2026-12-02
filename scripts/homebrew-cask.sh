@@ -35,7 +35,7 @@ cask "perilune" do
     strategy :github_latest
   end
 
-  depends_on macos: ">= :ventura"
+  depends_on macos: :ventura
 
   app "Perilune.app"
   binary "#{appdir}/Perilune.app/Contents/MacOS/peri"
