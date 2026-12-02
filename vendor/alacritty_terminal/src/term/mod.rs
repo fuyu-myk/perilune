@@ -1,3 +1,5 @@
+// Changed for Perilune; see VENDORED.md.
+
 //! Exports the `Term` type which is a high-level API for the Grid.
 
 use std::ops::{Index, IndexMut, Range};
@@ -953,6 +955,38 @@ impl<T> Term<T> {
         &self.colors
     }
 
+    /// Puts the cursor at `line` and `column` of the screen, whatever origin mode says.
+    #[inline]
+    fn goto_absolute(&mut self, line: Line, column: Column) {
+        self.damage_cursor();
+        self.grid.cursor.point.line = cmp::max(cmp::min(line, self.bottommost_line()), Line(0));
+        self.grid.cursor.point.column = cmp::min(column, self.last_column());
+        self.damage_cursor();
+        self.grid.cursor.input_needs_wrap = false;
+    }
+
+    /// How far up the cursor may move: the top margin from inside or below it, else the top
+    /// of the screen, as xterm stops it.
+    #[inline]
+    fn upper_limit(&self) -> Line {
+        if self.grid.cursor.point.line >= self.scroll_region.start {
+            self.scroll_region.start
+        } else {
+            Line(0)
+        }
+    }
+
+    /// How far down the cursor may move: the bottom margin from inside or above it, else the
+    /// bottom of the screen.
+    #[inline]
+    fn lower_limit(&self) -> Line {
+        if self.grid.cursor.point.line < self.scroll_region.end {
+            self.scroll_region.end - 1
+        } else {
+            self.bottommost_line()
+        }
+    }
+
     /// Insert a linebreak at the current cursor position.
     #[inline]
     fn wrapline(&mut self)
@@ -1180,7 +1214,8 @@ impl<T: EventListener> Handler for Term<T> {
     #[inline]
     fn goto_col(&mut self, col: usize) {
         trace!("Going to column: {col}");
-        self.goto(self.grid.cursor.point.line.0, col)
+        // The line is already absolute, so origin mode must not offset it again.
+        self.goto_absolute(self.grid.cursor.point.line, Column(col))
     }
 
     #[inline]
@@ -1215,18 +1250,16 @@ impl<T: EventListener> Handler for Term<T> {
     fn move_up(&mut self, lines: usize) {
         trace!("Moving up: {lines}");
 
-        let line = self.grid.cursor.point.line - lines;
-        let column = self.grid.cursor.point.column;
-        self.goto(line.0, column.0)
+        let line = cmp::max(self.grid.cursor.point.line - lines, self.upper_limit());
+        self.goto_absolute(line, self.grid.cursor.point.column)
     }
 
     #[inline]
     fn move_down(&mut self, lines: usize) {
         trace!("Moving down: {lines}");
 
-        let line = self.grid.cursor.point.line + lines;
-        let column = self.grid.cursor.point.column;
-        self.goto(line.0, column.0)
+        let line = cmp::min(self.grid.cursor.point.line + lines, self.lower_limit());
+        self.goto_absolute(line, self.grid.cursor.point.column)
     }
 
     #[inline]
@@ -1338,7 +1371,13 @@ impl<T: EventListener> Handler for Term<T> {
             },
             6 => {
                 let pos = self.grid.cursor.point;
-                let text = format!("\x1b[{};{}R", pos.line + 1, pos.column + 1);
+                // In origin mode, lines count from the top of the scrolling region.
+                let top = if self.mode.contains(TermMode::ORIGIN) {
+                    self.scroll_region.start
+                } else {
+                    Line(0)
+                };
+                let text = format!("\x1b[{};{}R", pos.line - top + 1, pos.column + 1);
                 self.event_proxy.send_event(Event::PtyWrite(text));
             },
             _ => debug!("unknown device status query: {arg}"),
@@ -1349,16 +1388,16 @@ impl<T: EventListener> Handler for Term<T> {
     fn move_down_and_cr(&mut self, lines: usize) {
         trace!("Moving down and cr: {lines}");
 
-        let line = self.grid.cursor.point.line + lines;
-        self.goto(line.0, 0)
+        let line = cmp::min(self.grid.cursor.point.line + lines, self.lower_limit());
+        self.goto_absolute(line, Column(0))
     }
 
     #[inline]
     fn move_up_and_cr(&mut self, lines: usize) {
         trace!("Moving up and cr: {lines}");
 
-        let line = self.grid.cursor.point.line - lines;
-        self.goto(line.0, 0)
+        let line = cmp::max(self.grid.cursor.point.line - lines, self.upper_limit());
+        self.goto_absolute(line, Column(0))
     }
 
     /// Insert tab at cursor position.

@@ -1,0 +1,82 @@
+//! The cursor as a VT100 and xterm move and report it, which vttest checks.
+
+use super::*;
+
+/// A 80x24 screen fed `input`, with what it wrote back.
+fn fed(input: &[u8]) -> (Screen<VoidListener>, Vec<String>) {
+    let listener = VoidListener::default();
+    let mut screen = Screen::new(TermSize::new(80, 24), Config::default(), listener.clone());
+    screen.feed(input, |_, _, _| {});
+    let replies = std::mem::take(&mut *listener.0.lock().unwrap());
+    (screen, replies)
+}
+
+/// The cursor's line and column, from 0.
+fn cursor_after(input: &[u8]) -> (i32, usize) {
+    let (screen, _) = fed(input);
+    let point = screen.term().grid().cursor.point;
+    (point.line.0, point.column.0)
+}
+
+#[test]
+fn in_origin_mode_moving_up_and_down_stops_at_the_margins() {
+    // Rows 12 and 13 are the region; the cursor starts on its last row.
+    let region = b"\x1b[?6h\x1b[12;13r\x1b[24B";
+    assert_eq!(cursor_after(region), (12, 0));
+    assert_eq!(cursor_after(&[&region[..], b"\x1b[24A"].concat()), (11, 0));
+    assert_eq!(cursor_after(&[&region[..], b"\x1b[1A"].concat()), (11, 0));
+    assert_eq!(cursor_after(&[&region[..], b"\x1b[1F"].concat()), (11, 0));
+    assert_eq!(
+        cursor_after(&[&region[..], b"\x1b[2A\x1b[1E"].concat()),
+        (12, 0)
+    );
+}
+
+#[test]
+fn moving_up_or_down_from_inside_a_region_stops_at_its_margins_without_origin_mode() {
+    let region = b"\x1b[5;10r";
+    assert_eq!(
+        cursor_after(&[&region[..], b"\x1b[7;3H\x1b[20A"].concat()),
+        (4, 2)
+    );
+    assert_eq!(
+        cursor_after(&[&region[..], b"\x1b[7;3H\x1b[20B"].concat()),
+        (9, 2)
+    );
+    assert_eq!(
+        cursor_after(&[&region[..], b"\x1b[7;3H\x1b[20F"].concat()),
+        (4, 0)
+    );
+    // From above the region, up goes to the top of the screen and down to its last row.
+    assert_eq!(
+        cursor_after(&[&region[..], b"\x1b[2;3H\x1b[20A"].concat()),
+        (0, 2)
+    );
+    assert_eq!(
+        cursor_after(&[&region[..], b"\x1b[2;3H\x1b[20B"].concat()),
+        (9, 2)
+    );
+    // From below it, down goes to the bottom of the screen and up to its first row.
+    assert_eq!(
+        cursor_after(&[&region[..], b"\x1b[15;3H\x1b[20B"].concat()),
+        (23, 2)
+    );
+    assert_eq!(
+        cursor_after(&[&region[..], b"\x1b[15;3H\x1b[20A"].concat()),
+        (4, 2)
+    );
+}
+
+#[test]
+fn in_origin_mode_moving_along_the_line_keeps_the_cursor_on_it() {
+    assert_eq!(cursor_after(b"\x1b[?6h\x1b[12;13r\x1b[5G"), (11, 4));
+    assert_eq!(cursor_after(b"\x1b[?6h\x1b[12;13r\x1b[5`"), (11, 4));
+}
+
+#[test]
+fn in_origin_mode_the_cursor_is_reported_from_the_top_of_the_region() {
+    let (_, replies) = fed(b"\x1b[?6h\x1b[4;18r\x1b[2;5H\x1b[6n");
+    assert_eq!(replies, ["\x1b[2;5R"]);
+    let (_, replies) = fed(b"\x1b[4;18r\x1b[2;5H\x1b[6n");
+    assert_eq!(replies, ["\x1b[2;5R"]);
+}

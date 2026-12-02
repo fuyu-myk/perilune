@@ -4,6 +4,7 @@ use alacritty_terminal::term::cell::Flags;
 
 use super::*;
 
+mod cursor;
 mod extent;
 mod sixel;
 

@@ -15,6 +15,10 @@ model where it lives, rather than around it. Each file changed here says so at i
 - `rustfmt.toml` holds alacritty's formatting settings that stable rustfmt knows. Nine asserts
   in the tests of `src/selection.rs` are laid out differently, as stable rustfmt has no
   `overflow_delimited_expr`.
+- `src/term/mod.rs`: moving the cursor up or down (CUU, CUD, CPL, CNL) stops at the scrolling
+  region's margins from inside it, as xterm does; moving along the line (CHA, HPA) keeps the
+  cursor on its line in origin mode, where the region's top was counted twice; and the cursor
+  report (CPR) counts lines from the region's top in origin mode.
 
 ## Updating
 
