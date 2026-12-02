@@ -1,0 +1,8 @@
+# alacritty's own settings at 0.26.0, so this copy keeps its upstream style. The nightly-only
+# options are left out; stable rustfmt formats the code the same without them.
+edition = "2024"
+match_block_trailing_comma = true
+use_field_init_shorthand = true
+use_small_heuristics = "Max"
+use_try_shorthand = true
+newline_style = "Unix"

@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+# Vendored code keeps its upstream style and lints; see its VENDORED.md.
+exclude = ["vendor/alacritty_terminal"]
 
 [workspace.package]
 version = "0.1.6"
@@ -40,7 +42,7 @@ serde = { version = "1", features = ["derive"] }
 postcard = { version = "1", default-features = false, features = ["use-std"] }
 tokio = { version = "1", features = ["rt", "net", "io-util", "macros", "sync", "time", "signal", "process"] }
 rustix = { version = "1", features = ["pty", "process", "termios", "fs", "stdio", "system", "net", "param", "time"] }
-alacritty_terminal = "0.26"
+alacritty_terminal = { path = "vendor/alacritty_terminal" }
 clap = { version = "4", features = ["derive"] }
 crossterm = "0.29"
 ratatui = { version = "=0.30.2", default-features = false, features = ["crossterm"] }
