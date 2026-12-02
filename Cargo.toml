@@ -32,6 +32,7 @@ perilune-plugin = { path = "crates/perilune-plugin" }
 perilune-fetch = { path = "crates/perilune-fetch" }
 perilune-bench = { path = "crates/perilune-bench" }
 perilune-a11y = { path = "crates/perilune-a11y" }
+perilune-testkit = { path = "crates/perilune-testkit" }
 
 anyhow = "1"
 thiserror = "2"

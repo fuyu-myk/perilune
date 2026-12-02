@@ -6,7 +6,6 @@
 #![allow(dead_code)]
 
 use std::io::Write;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -304,8 +303,7 @@ fn keygen(path: &Path) {
 }
 
 fn script(path: &Path, body: &str) {
-    std::fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    perilune_testkit::write_script(path, &format!("#!/bin/sh\n{body}\n"));
 }
 
 /// Keys only, nothing forwarded, and the far side's home and runtime directory set for

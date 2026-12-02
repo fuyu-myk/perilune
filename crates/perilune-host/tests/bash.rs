@@ -4,7 +4,6 @@
 
 mod support;
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -19,17 +18,15 @@ fn sandboxed_bash(root: &Path, real: &Path) -> PathBuf {
     std::fs::create_dir_all(&home).unwrap();
     std::fs::create_dir_all(&bin).unwrap();
     let bash = bin.join("bash");
-    std::fs::write(
+    perilune_testkit::write_script(
         &bash,
-        format!(
+        &format!(
             "#!/bin/sh\nHOME='{}' HISTFILE='{}' exec '{}' \"$@\"\n",
             home.display(),
             home.join(".bash_history").display(),
             real.display()
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&bash, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     bash
 }
 

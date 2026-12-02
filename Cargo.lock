@@ -3856,6 +3856,7 @@ dependencies = [
  "perilune-render",
  "perilune-safety",
  "perilune-term",
+ "perilune-testkit",
  "perilune-trust",
  "png 0.18.1",
  "regex",
@@ -3904,6 +3905,7 @@ dependencies = [
  "perilune-proto",
  "perilune-safety",
  "perilune-term",
+ "perilune-testkit",
  "perilune-trust",
  "ratatui",
  "rustix 1.1.6",
@@ -3922,6 +3924,7 @@ dependencies = [
  "perilune-proto",
  "perilune-pty",
  "perilune-safety",
+ "perilune-testkit",
  "rustix 1.1.6",
  "serde_json",
  "tempfile",
@@ -4000,6 +4003,7 @@ dependencies = [
  "perilune-pty",
  "perilune-safety",
  "perilune-term",
+ "perilune-testkit",
  "rustix 1.1.6",
  "serde",
  "serde_json",
@@ -4046,6 +4050,7 @@ dependencies = [
  "perilune-bench",
  "perilune-config",
  "perilune-safety",
+ "perilune-testkit",
  "rustix 1.1.6",
  "serde",
  "serde_json",
@@ -4101,6 +4106,13 @@ dependencies = [
  "memchr",
  "perilune-bench",
  "png 0.18.1",
+]
+
+[[package]]
+name = "perilune-testkit"
+version = "0.1.6"
+dependencies = [
+ "tempfile",
 ]
 
 [[package]]

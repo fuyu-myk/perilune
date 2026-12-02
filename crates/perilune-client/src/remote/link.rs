@@ -515,9 +515,7 @@ mod tests {
     /// A wrapper set as `remote.ssh` that runs ssh without exec, so both hold the link.
     fn wrapper_settings(dir: &std::path::Path) -> SshSettings {
         let script = dir.join("ssh");
-        std::fs::write(&script, "#!/bin/sh\necho 'what it said' >&2\nsleep 60\n").unwrap();
-        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
-        std::fs::set_permissions(&script, mode).unwrap();
+        perilune_testkit::write_script(&script, "#!/bin/sh\necho 'what it said' >&2\nsleep 60\n");
         let config = perilune_config::RemoteConfig {
             ssh: script,
             ..perilune_config::RemoteConfig::default()

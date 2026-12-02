@@ -209,8 +209,7 @@ fn full_status_never_runs_the_repository_fsmonitor() {
     setup_git(&git, &root, &["init", "-q"]);
     let marker = dir.path().join("fsmonitor-ran");
     let hook = dir.path().join("fsmonitor.sh");
-    fs::write(&hook, format!("#!/bin/sh\ntouch '{}'\n", marker.display())).unwrap();
-    fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    perilune_testkit::write_script(&hook, &format!("#!/bin/sh\ntouch '{}'\n", marker.display()));
     setup_git(
         &git,
         &root,

@@ -180,9 +180,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         let script = |path: &Path, body: &str| {
-            std::fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
-            let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
-            std::fs::set_permissions(path, mode).unwrap();
+            perilune_testkit::write_script(path, &format!("#!/bin/sh\n{body}\n"));
         };
         std::fs::create_dir_all(root.join("hidden")).unwrap();
         script(&root.join("hidden/peri"), "echo \"ran $1\"");

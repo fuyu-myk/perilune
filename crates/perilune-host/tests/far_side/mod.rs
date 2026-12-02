@@ -1,7 +1,6 @@
 //! The far side of a fake ssh, set as `remote.ssh`, which runs on this machine with a home
 //! and runtime directory of its own.
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use perilune_client::{Connection, SshSettings, live_sessions};
@@ -76,8 +75,7 @@ impl Remote {
                 .trim_end()
         );
         let ssh = root.path().join("ssh");
-        std::fs::write(&ssh, script).unwrap();
-        std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        perilune_testkit::write_script(&ssh, &script);
         let config = Config::parse(
             &format!("[remote]\nssh = {:?}\n", ssh.display().to_string()),
             Path::new("config.toml"),
@@ -161,8 +159,7 @@ impl Remote {
         greeting.extend(encode(&("0.0.9", 0u16, 1u16)).unwrap());
         std::fs::write(&hello, greeting).unwrap();
         let peri = old.join("peri");
-        std::fs::write(&peri, format!("#!/bin/sh\ncat '{}'\n", hello.display())).unwrap();
-        std::fs::set_permissions(&peri, std::fs::Permissions::from_mode(0o755)).unwrap();
+        perilune_testkit::write_script(&peri, &format!("#!/bin/sh\ncat '{}'\n", hello.display()));
     }
 
     pub fn ssh_pid(&self) -> i32 {

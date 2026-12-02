@@ -356,7 +356,6 @@ mod tests {
     }
 
     fn project_with_rustc(dir: &std::path::Path) -> (Repo, std::ffi::OsString, PathBuf) {
-        use std::os::unix::fs::PermissionsExt;
         let root = dir.join("repo");
         std::fs::create_dir_all(root.join(".git")).unwrap();
         std::fs::write(root.join("Cargo.toml"), "").unwrap();
@@ -364,15 +363,13 @@ mod tests {
         std::fs::create_dir_all(&bin).unwrap();
         let ran = dir.join("ran");
         let rustc = bin.join("rustc");
-        std::fs::write(
+        perilune_testkit::write_script(
             &rustc,
-            format!(
+            &format!(
                 "#!/bin/sh\necho x >> '{}'\necho 'rustc 1.2.3 (abc)'\n",
                 ran.display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&rustc, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let repo = Repo {
             root: root.clone(),
             git_dir: root.join(".git"),

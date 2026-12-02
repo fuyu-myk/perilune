@@ -27,6 +27,7 @@ workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+perilune-testkit.workspace = true
 serde.workspace = true
 perilune-bench.workspace = true
 

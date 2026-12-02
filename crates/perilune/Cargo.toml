@@ -52,6 +52,7 @@ winresource = { version = "0.1", default-features = false }
 
 [dev-dependencies]
 tempfile.workspace = true
+perilune-testkit.workspace = true
 accesskit_consumer.workspace = true
 
 [lints]

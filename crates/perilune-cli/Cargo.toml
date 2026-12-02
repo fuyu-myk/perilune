@@ -38,6 +38,7 @@ unicode-width = "0.2"
 
 [dev-dependencies]
 tempfile.workspace = true
+perilune-testkit.workspace = true
 
 [lints]
 workspace = true

@@ -1,4 +1,3 @@
-use std::os::unix::fs::PermissionsExt;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -28,12 +27,10 @@ fn an_agent_running_outside_perilune_is_listed_with_its_directory() {
     let dir = tempfile::tempdir().unwrap();
     let work = dir.path().canonicalize().unwrap();
     let agent = work.join("fakeagent");
-    std::fs::write(
+    perilune_testkit::write_script(
         &agent,
         "#!/usr/bin/env python3\nimport time\ntime.sleep(30)\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let running = Killed(Command::new(&agent).current_dir(&work).spawn().unwrap());
 
     let config = AgentsConfig {

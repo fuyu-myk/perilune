@@ -637,15 +637,13 @@ fn a_session_fish_running_a_script_hands_its_children_no_key() {
     let bin = root.path().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     let fish = bin.join("fish");
-    std::fs::write(
+    perilune_testkit::write_script(
         &fish,
-        format!(
+        &format!(
             "#!/bin/sh\nexec '{}' -c 'echo mark-key-(env | grep -c PERILUNE_MARK_KEY); sleep 5'\n",
             real.display()
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&fish, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    );
     let Some(id) = start_shell(&paths, root.path(), fish) else {
         return;
     };

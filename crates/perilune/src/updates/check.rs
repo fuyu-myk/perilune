@@ -193,29 +193,12 @@ fn one_line(text: &str, max: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::io::Write;
-    use std::process::Stdio;
+    use perilune_testkit::write_script;
 
     use super::*;
 
     fn version(text: &str) -> Version {
         Version::parse(text).unwrap()
-    }
-
-    /// A child process writes it, so no test thread forking meanwhile holds it open for
-    /// writing as it runs (ETXTBSY).
-    fn write_script(path: &Path, text: &str) {
-        let mut writer = Command::new("/bin/sh")
-            .arg("-c")
-            .arg("cat > \"$0\" && chmod 755 \"$0\"")
-            .arg(path)
-            .stdin(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let mut stdin = writer.stdin.take().unwrap();
-        stdin.write_all(text.as_bytes()).unwrap();
-        drop(stdin);
-        assert!(writer.wait().unwrap().success());
     }
 
     #[test]

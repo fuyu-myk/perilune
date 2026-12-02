@@ -1,0 +1,15 @@
+[package]
+name = "perilune-testkit"
+description = "Helpers shared by Perilune's tests"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

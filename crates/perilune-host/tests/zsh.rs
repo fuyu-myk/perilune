@@ -196,15 +196,13 @@ fn the_first_prompt_ignores_how_the_startup_files_ended() {
     // Named zsh, so the session loads Perilune's plugin, which then hands over to dotdir.
     let zsh = root.path().join("bin").join("zsh");
     std::fs::create_dir_all(zsh.parent().unwrap()).unwrap();
-    std::fs::write(
+    perilune_testkit::write_script(
         &zsh,
-        format!(
+        &format!(
             "#!/bin/sh\nPERILUNE_ZDOTDIR='{}' exec /bin/zsh \"$@\"\n",
             dotdir.display()
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&zsh, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    );
     let Some(id) = start_shell(&paths, root.path(), zsh) else {
         return;
     };
