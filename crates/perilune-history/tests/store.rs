@@ -256,6 +256,32 @@ fn concurrent_writers_wait_for_each_other() {
 }
 
 #[test]
+fn shells_opening_a_new_database_at_once_all_record() {
+    // A layout's panes can run their first commands together on a fresh install.
+    for _ in 0..20 {
+        let fixture = fixture();
+        fs::create_dir_all(fixture.paths.history_db().parent().unwrap()).unwrap();
+        let db = fixture.paths.history_db();
+        let start = std::sync::Arc::new(std::sync::Barrier::new(8));
+        let writers: Vec<_> = (0..8)
+            .map(|writer| {
+                let (db, start) = (db.clone(), start.clone());
+                thread::spawn(move || {
+                    start.wait();
+                    let store = HistoryStore::open(&db).unwrap();
+                    record(&store, entry(&format!("first {writer}"), writer));
+                })
+            })
+            .collect();
+        for writer in writers {
+            writer.join().unwrap();
+        }
+        let store = HistoryStore::open(&db).unwrap();
+        assert_eq!(store.recent_unique(100).unwrap().len(), 8);
+    }
+}
+
+#[test]
 fn hidden_characters_are_revealed_for_display() {
     let fixture = fixture();
     let store = HistoryStore::open_in(&fixture.paths).unwrap();

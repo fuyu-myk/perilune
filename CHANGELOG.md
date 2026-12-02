@@ -2,6 +2,10 @@
 
 What changed in each release. A release's section here is also its notes on GitHub.
 
+## Unreleased
+
+- Shells that run their first commands together on a fresh install, as a layout's panes can, no longer print "database is locked": setting up the new history database waits its turn.
+
 ## 0.1.7 (2026-12-02)
 
 - Perilune answers DECRQSS for the current colours and attributes, scroll margins and cursor style, and the extended cursor report (`CSI ? 6 n`), which vim and some input libraries ask instead of falling back.

@@ -4,7 +4,7 @@ use std::io;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use perilune_config::{HistoryConfig, Paths, verify_private_file};
 use rusqlite::functions::FunctionFlags;
@@ -18,6 +18,8 @@ use crate::{Entry, Error, NewEntry, RecordOutcome, Result, should_save};
 const SCHEMA_VERSION: i64 = 1;
 /// Several shells record at once, so writers wait for each other instead of failing.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a shell setting up a new database waits before trying again.
+const SETUP_RETRY: Duration = Duration::from_millis(20);
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS entries (
@@ -66,19 +68,23 @@ impl HistoryStore {
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
         conn.busy_timeout(BUSY_TIMEOUT)?;
-        // Some network filesystems cannot do WAL; the rollback journal SQLite keeps instead
-        // is just as correct, only slower under contention.
-        conn.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get::<_, String>(0))?;
-        conn.pragma_update(None, "synchronous", "NORMAL")?;
-        conn.pragma_update(None, "secure_delete", true)?;
         conn.create_scalar_function(
             "fold_case",
             1,
             FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
             |ctx| Ok(ctx.get::<String>(0)?.to_lowercase()),
         )?;
-        migrate(&conn, path)?;
-        Ok(Self { conn })
+        // Shells meeting a new database at once, as a layout's panes can, find it busy at
+        // once, without the busy timeout's wait, so setting it up is tried again a while.
+        let deadline = Instant::now() + BUSY_TIMEOUT;
+        loop {
+            match set_up(&conn, path) {
+                Err(Error::Database(err)) if is_busy(&err) && Instant::now() < deadline => {
+                    std::thread::sleep(SETUP_RETRY);
+                }
+                done => return done.map(|()| Self { conn }),
+            }
+        }
     }
 
     /// Saves `entry` unless [`should_save`] rejects it, then drops the oldest entries
@@ -195,6 +201,24 @@ fn create_private_file(path: &Path) -> Result<()> {
             source,
         }),
     }
+}
+
+/// The journal and the tables, as a new database needs them and an existing one keeps them.
+fn set_up(conn: &Connection, path: &Path) -> Result<()> {
+    // Some network filesystems cannot do WAL; the rollback journal SQLite keeps instead
+    // is just as correct, only slower under contention.
+    conn.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get::<_, String>(0))?;
+    conn.pragma_update(None, "synchronous", "NORMAL")?;
+    conn.pragma_update(None, "secure_delete", true)?;
+    migrate(conn, path)
+}
+
+fn is_busy(err: &rusqlite::Error) -> bool {
+    matches!(
+        err,
+        rusqlite::Error::SqliteFailure(failure, _)
+            if matches!(failure.code, rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+    )
 }
 
 fn migrate(conn: &Connection, path: &Path) -> Result<()> {
