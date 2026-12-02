@@ -73,10 +73,16 @@ pub fn build_frame<L: EventListener>(
     }
 
     label(&mut cells, options, shown, term.columns());
+    // Reverse video turns the whole pane over, the padding around the grid with it.
+    let surface = if term.mode().contains(TermMode::REVERSE_VIDEO) {
+        NamedColor::Foreground
+    } else {
+        NamedColor::Background
+    };
     GridFrame {
         columns: term.columns() as u16,
         rows: term.screen_lines() as u16,
-        background: palette.resolve(Color::Named(NamedColor::Background), content.colors),
+        background: palette.resolve(Color::Named(surface), content.colors),
         opacity: options.opacity,
         padding: options.padding,
         cursor: cursor_frame(term, &content.cursor, shown, options, content.colors),
@@ -456,6 +462,13 @@ mod tests {
         assert_eq!(frame.cells.len(), 30, "blanks show the foreground colour");
         assert!(frame.cells[0].style.bg.is_some());
         assert!(frame.cells[1].style.bg.is_none());
+    }
+
+    #[test]
+    fn reverse_video_turns_the_padding_over_too() {
+        let palette = RenderPalette::from_theme(&Theme::default_dark());
+        assert_eq!(frame_for(b"x").background, palette.background);
+        assert_eq!(frame_for(b"\x1b[?5hx").background, palette.foreground);
     }
 
     #[test]
