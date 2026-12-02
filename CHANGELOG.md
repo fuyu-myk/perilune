@@ -2,7 +2,7 @@
 
 What changed in each release. A release's section here is also its notes on GitHub.
 
-## Unreleased
+## 0.1.7 (2026-12-02)
 
 - Perilune answers DECRQSS for the current colours and attributes, scroll margins and cursor style, and the extended cursor report (`CSI ? 6 n`), which vim and some input libraries ask instead of falling back.
 - The visual bell works: reverse-video mode (DECSCNM), which `flash` in xterm-256color's terminfo turns on for a moment, draws the screen inverted, so vim's `visualbell`, readline's visible bell and `tput flash` show.
