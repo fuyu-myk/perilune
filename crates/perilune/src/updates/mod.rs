@@ -43,7 +43,7 @@ impl Updates {
         Self {
             dir,
             state,
-            homebrew: installed_with_homebrew(&HOMEBREW_PREFIXES.map(Path::new)),
+            homebrew: running_from_homebrew(),
             ..Self::default()
         }
     }
@@ -124,11 +124,24 @@ impl Updates {
 /// Where Homebrew installs on Apple silicon and on Intel Macs.
 const HOMEBREW_PREFIXES: [&str; 2] = ["/opt/homebrew", "/usr/local"];
 
-/// Whether the Perilune cask is installed under one of `prefixes`.
-fn installed_with_homebrew(prefixes: &[&Path]) -> bool {
-    prefixes
-        .iter()
-        .any(|prefix| prefix.join("Caskroom/perilune").is_dir())
+/// Where the cask puts the app.
+const CASK_APP: &str = "/Applications/Perilune.app";
+
+/// Whether this copy is the one the Homebrew cask installed, so `brew upgrade` updates it.
+fn running_from_homebrew() -> bool {
+    std::env::current_exe()
+        .and_then(std::fs::canonicalize)
+        .is_ok_and(|exe| {
+            installed_with_homebrew(&HOMEBREW_PREFIXES.map(Path::new), &exe, Path::new(CASK_APP))
+        })
+}
+
+/// Whether `exe` runs from the cask's `app` while the cask is installed under a prefix.
+fn installed_with_homebrew(prefixes: &[&Path], exe: &Path, app: &Path) -> bool {
+    exe.starts_with(app)
+        && prefixes
+            .iter()
+            .any(|prefix| prefix.join("Caskroom/perilune").is_dir())
 }
 
 /// What the notice says of a newer version.
@@ -382,13 +395,20 @@ mod tests {
     }
 
     #[test]
-    fn a_cask_is_found_in_any_homebrew_prefix() {
+    fn only_the_casks_own_copy_is_told_to_use_homebrew() {
         let prefix = tempfile::tempdir().unwrap();
         let elsewhere = tempfile::tempdir().unwrap();
         let prefixes = [elsewhere.path(), prefix.path()];
-        assert!(!installed_with_homebrew(&prefixes));
+        let app = Path::new("/Applications/Perilune.app");
+        let cask_copy = app.join("Contents/MacOS/perilune");
+        assert!(!installed_with_homebrew(&prefixes, &cask_copy, app));
         std::fs::create_dir_all(prefix.path().join("Caskroom/perilune/0.1.7")).unwrap();
-        assert!(installed_with_homebrew(&prefixes));
+        assert!(installed_with_homebrew(&prefixes, &cask_copy, app));
+        let build = Path::new("/Users/someone/perilune/target/debug/perilune");
+        assert!(
+            !installed_with_homebrew(&prefixes, build, app),
+            "a build elsewhere"
+        );
     }
 
     #[test]
