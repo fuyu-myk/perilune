@@ -477,6 +477,8 @@ cargo +nightly fuzz run graphics fuzz/corpus/graphics fuzz/seeds/graphics
 
 `scripts/screenshots-macos.sh` retakes the screenshots above from a debug app in a sandbox whose home folder holds only a sample project, so nothing of your own machine shows.
 
+`scripts/smoke-programs-macos.sh` does the same with real programs: vim scrolling a split window, the app's answers to terminal queries, an alternate screen and reverse video.
+
 On macOS, `scripts/smoke-macos.sh` runs a debug app in a throwaway sandbox and drives it through splits, tabs, both sidebars, a full-screen program and the settings window, failing if the app quits or sessions don't come and go with their panes. It saves a screenshot of each step in `target/smoke`, and the terminal running it needs Screen Recording permission. Debug builds take these steps from the FIFO named by `PERILUNE_DRIVE`, one per line: an action id from the key bindings such as `split-right`, `page prompt`, or `scroll 0.5`.
 
 ## License

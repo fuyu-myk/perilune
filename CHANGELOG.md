@@ -4,6 +4,7 @@ What changed in each release. A release's section here is also its notes on GitH
 
 ## Unreleased
 
+- The visual bell flashes the padding around a pane's text too, not just the text.
 - Saving and restoring the cursor (DECSC and DECRC) keeps origin mode with it, as xterm does.
 - Tabs in a session's output stay tabs when you reattach, so text copied afterwards keeps them rather than spaces.
 - Installed with Homebrew, Perilune's notice of a newer release says to run `brew upgrade --cask perilune`.
