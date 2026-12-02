@@ -33,6 +33,7 @@ Perilune's rule is that nothing you did not type and did not approve runs code: 
 
 - **Agent forwarding.** If your ssh config sets `ForwardAgent` for a host, a remote tab forwards your agent there as `ssh` would, and anyone who is root on that host can use your keys while the tab is open. Perilune never asks for forwarding; set it only for hosts you trust.
 - **Linux linger.** Without `loginctl enable-linger`, systemd ends a host's sessions, and their programs, when you log out of it everywhere. Perilune warns once per host.
+- **Vendored terminal model.** The parser's terminal state comes from a copy of alacritty_terminal in `vendor/alacritty_terminal`, which `cargo deny` cannot check against the RustSEC database as it does published crates. Its upstream releases and advisories are watched by hand, as its `VENDORED.md` says.
 
 ## Out of scope
 

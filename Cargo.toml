@@ -1,8 +1,7 @@
 [workspace]
 resolver = "3"
-members = ["crates/*"]
-# Vendored code keeps its upstream style and lints; see its VENDORED.md.
-exclude = ["vendor/alacritty_terminal"]
+# The vendored crate keeps its own lints and style; see its VENDORED.md.
+members = ["crates/*", "vendor/alacritty_terminal"]
 
 [workspace.package]
 version = "0.1.6"

@@ -30,6 +30,8 @@ description = "Library for writing terminal emulators"
 homepage = "https://alacritty.org"
 readme = "README.md"
 license = "Apache-2.0"
+# Perilune's copy, never to be published under alacritty's name.
+publish = false
 repository = "https://github.com/alacritty/alacritty"
 resolver = "2"
 

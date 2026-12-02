@@ -127,6 +127,7 @@ dependencies = [
  "log",
  "regex-automata",
  "serde",
+ "serde_json",
  "unicode-width",
  "vte",
 ]
