@@ -2,6 +2,7 @@ name: Release
 
 # A tag such as v0.2.0 builds the macOS app and the Linux binaries and publishes them
 # with their checksums. The app is signed with the Developer ID and notarized by Apple.
+# The notes are the version's section of CHANGELOG.md; a tag without one fails at once.
 # Then it points the Homebrew cask in fuyu-myk/homebrew-tap at the new zip, with a token
 # in HOMEBREW_TAP_TOKEN that may write to that repository's contents.
 # Run by hand, it builds without publishing, and without the certificate it signs ad hoc.
@@ -21,6 +22,9 @@ jobs:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v7
+      - name: Check the release notes
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: scripts/release-notes.sh "${GITHUB_REF_NAME#v}" > /dev/null
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: stable
@@ -131,6 +135,7 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
           path: dist
@@ -141,7 +146,10 @@ jobs:
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes
+        run: |
+          scripts/release-notes.sh "${GITHUB_REF_NAME#v}" > "$RUNNER_TEMP/notes.md"
+          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" \
+            --notes-file "$RUNNER_TEMP/notes.md" --generate-notes
 
   homebrew:
     needs: publish

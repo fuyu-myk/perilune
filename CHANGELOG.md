@@ -1,0 +1,48 @@
+# Changelog
+
+What changed in each release. A release's section here is also its notes on GitHub.
+
+## 0.1.6 (2026-12-01)
+
+- Perilune checks GitHub once a day for a newer release and says when one is out, once per version, with a View Release button. Check for Updates… in the Perilune menu checks at once, and `check_for_updates = false` under `[app]`, or the switch in Settings > Shell, turns the daily check off. Nothing is downloaded or installed.
+- Perilune can be installed with Homebrew: `brew install --cask fuyu-myk/tap/perilune` installs the app and links `peri` onto your PATH.
+- `peri plugin list` no longer warns about the folder that holds shell hook markers, and no plugin can be installed or removed under its name, `hooks`.
+
+## 0.1.5 (2026-12-01)
+
+- The macOS app is signed with a Developer ID and notarized by Apple, so it opens like any other app.
+- On Linux, right-click menus for tabs and files are drawn in the window, and Orca and other AT-SPI screen readers can read Perilune's windows.
+- When a window goes, or loses its session to another, while its shell waits for an answer to a terminal query, the session host answers instead. Fish no longer ignores typing for 10 seconds after a stalled pane comes back.
+- Wasmtime, which runs plugins, is updated to 49.0.7 and url to 2.5.9 for security advisories.
+
+## 0.1.4 (2026-11-12)
+
+- On Linux, output that triggers watch is faster: a line is read only as far as it was written.
+- A remote session that no pane attached to is ended even when its host is slow to answer.
+
+## 0.1.3 (2026-11-11)
+
+- Panes no longer turn into remote panes when the Mac's network name changes: session hosts remember the machine names they started under. Sessions started by 0.1.2 or earlier keep the old behaviour until they are restarted.
+
+## 0.1.2 (2026-11-11)
+
+- Remote tabs: New Remote Tab, or `peri ssh HOST`, opens a tab whose session runs on another machine over ssh. It keeps running there when the tab closes, reconnects on its own when the link drops, and comes back after a relaunch.
+- Watching: Watch Session, or `peri view`, watches a session without taking it over, and its owner sees and manages its viewers.
+- VoiceOver reads tabs, panes, the palette, prompts, sidebars and notices, and says when a command finishes.
+- Triggers: `[[triggers]]` in config.toml colour, notify or mark the tab when output matches a regex.
+- Sixel images show at the cursor like the other image kinds.
+- Command blocks: each command's output folds to one row, Cmd-Shift-Up and Down select blocks, and hovering one offers copy, run again and fold.
+- Copy mode (Cmd-Shift-X) selects and copies from the scrollback with vi keys, and `/` and `?` search.
+- Broadcast input (Cmd-Shift-I) sends typing, pastes and dropped paths to every pane of the tab.
+- Layouts: TOML files of tabs and splits, opened with `peri layout` or the palette, whose panes may run on other machines.
+- Tabs keep names and join groups, as in Chrome, and both come back with the window.
+- bash sessions load Perilune's shell integration, and Secure Keyboard Entry keeps other apps from reading what you type.
+- New tabs and splits start in the home folder, and sessions opened from the Dock find tools set up in the login shell.
+
+## 0.1.1 (2026-11-09)
+
+- Startup, typing, reattach, prompt and throughput speed are checked against their targets on every push.
+
+## 0.1.0 (2026-11-09)
+
+- The first release. See the README for what Perilune does.
