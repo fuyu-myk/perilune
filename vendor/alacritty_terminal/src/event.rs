@@ -1,3 +1,5 @@
+// Changed for Perilune; see VENDORED.md.
+
 use std::borrow::Cow;
 use std::fmt::{self, Debug, Formatter};
 use std::process::ExitStatus;
@@ -39,6 +41,10 @@ pub enum Event {
     /// Write some text to the PTY.
     PtyWrite(String),
 
+    /// Request to report whether the background is dark or light (`CSI ? 996 n`), which
+    /// Perilune's screen sends.
+    ColorSchemeRequest,
+
     /// Request to write the text area size.
     TextAreaSizeRequest(Arc<dyn Fn(WindowSize) -> String + Sync + Send + 'static>),
 
@@ -65,6 +71,7 @@ impl Debug for Event {
             Event::ClipboardLoad(ty, _) => write!(f, "ClipboardLoad({ty:?})"),
             Event::TextAreaSizeRequest(_) => write!(f, "TextAreaSizeRequest"),
             Event::ColorRequest(index, _) => write!(f, "ColorRequest({index})"),
+            Event::ColorSchemeRequest => write!(f, "ColorSchemeRequest"),
             Event::PtyWrite(text) => write!(f, "PtyWrite({text})"),
             Event::Title(title) => write!(f, "Title({title})"),
             Event::CursorBlinkingChange => write!(f, "CursorBlinkingChange"),

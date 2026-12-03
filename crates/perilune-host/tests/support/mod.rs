@@ -187,6 +187,7 @@ impl VirtualTerminal {
                     g: 0x15,
                     b: 0x1f,
                 }),
+                Event::ColorSchemeRequest => perilune_term::color_scheme::report(true),
                 _ => continue,
             };
             self.sender.input(reply.as_bytes()).unwrap();

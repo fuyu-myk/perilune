@@ -277,6 +277,30 @@ mod tests {
     }
 
     #[test]
+    fn light_or_dark_is_answered_as_keys_even_to_a_host_that_takes_replies() {
+        let reader = reader(false);
+        reader.replies.set(true);
+        *reader.palette.write().unwrap() = RenderPalette::from_theme(&Theme::default_dark());
+        reader.feed(b"\x1b[?996n\x1b[c", None);
+        assert_eq!(
+            reader.answers(),
+            [
+                ClientMessage::Input(b"\x1b[?997;1n".to_vec()),
+                ClientMessage::Reply(b"\x1b[?62;4;22c".to_vec()),
+            ]
+        );
+        *reader.palette.write().unwrap() = RenderPalette::from_theme(&Theme::default_light());
+        reader.feed(b"\x1b[?996n", None);
+        assert_eq!(
+            reader.answers(),
+            [ClientMessage::Input(b"\x1b[?997;2n".to_vec())]
+        );
+        let viewer = self::reader(true);
+        viewer.feed(b"\x1b[?996n", None);
+        assert!(viewer.answers().is_empty(), "the owner's pane answers");
+    }
+
+    #[test]
     fn only_a_viewer_not_yet_let_in_is_refused_by_an_error() {
         assert!(reader(true).refused(false));
         assert!(!reader(true).refused(true), "a refused Run Again, say");

@@ -29,7 +29,7 @@ use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::term::Config;
 use alacritty_terminal::term::cell::{Cell, Flags};
-use alacritty_terminal::vte::ansi::{NamedColor, Processor, StdSyncHandler};
+use alacritty_terminal::vte::ansi::{Processor, StdSyncHandler};
 
 const MAX_TITLE_CHARS: usize = 256;
 
@@ -187,16 +187,9 @@ impl<L: EventListener + Clone> Screen<L> {
                     let reply = status::extended_cursor_report(&self.term);
                     self.listener.send_event(Event::PtyWrite(reply));
                 }
-                // Asked as the background colour, which the app and host answer, and the
-                // program may have set.
                 graphics::Piece::ColorSchemeQuery => {
                     self.lifted(feeds.as_deref_mut());
-                    self.listener.send_event(Event::ColorRequest(
-                        NamedColor::Background as usize,
-                        std::sync::Arc::new(|background| {
-                            color_scheme::report(color_scheme::is_dark(background))
-                        }),
-                    ));
+                    self.listener.send_event(Event::ColorSchemeRequest);
                 }
                 graphics::Piece::StatusRequest(request) => {
                     self.lifted(feeds.as_deref_mut());

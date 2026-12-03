@@ -456,9 +456,9 @@ impl Session {
         }
     }
 
-    /// Programs query the terminal. The owner answers, as a `Reply` while a viewer types;
-    /// with no owner, or one gone without answering, the host answers from its model.
-    /// Viewers never answer, so each query gets one reply.
+    /// Programs query the terminal. The owner answers, as a `Reply` while a viewer types
+    /// (light or dark aside); with no owner, or one gone without answering, the host
+    /// answers from its model. Viewers never answer, so each query gets one reply.
     fn handle_term_events(&mut self) {
         for event in self.listener.drain() {
             match event {
@@ -477,6 +477,7 @@ impl Session {
                         queries::queried_color(self.colors, self.screen.term().colors(), index);
                     self.answer_query(format(Rgb { r, g, b }).into_bytes());
                 }
+                TermEvent::ColorSchemeRequest => self.answer_color_scheme(),
                 TermEvent::TextAreaSizeRequest(format) => {
                     let reply = format(self.window_size());
                     self.answer_query(reply.into_bytes());

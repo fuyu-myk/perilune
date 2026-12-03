@@ -3,7 +3,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use alacritty_terminal::vte::ansi::{NamedColor, Rgb};
+use alacritty_terminal::vte::ansi::Rgb;
 
 use super::*;
 
@@ -26,9 +26,7 @@ impl EventListener for Background {
     fn send_event(&self, event: Event) {
         let reply = match event {
             Event::PtyWrite(text) => text,
-            Event::ColorRequest(index, format) if index == NamedColor::Background as usize => {
-                format(self.0)
-            }
+            Event::ColorSchemeRequest => color_scheme::report(color_scheme::is_dark(self.0)),
             _ => return,
         };
         self.1.lock().unwrap().push(reply);
@@ -76,6 +74,11 @@ fn light_and_dark_split_where_neovim_splits_them() {
     }));
     assert_eq!(color_scheme::report(true), "\x1b[?997;1n");
     assert_eq!(color_scheme::report(false), "\x1b[?997;2n");
+    assert!(color_scheme::is_report(b"\x1b[?997;2n"));
+    assert!(
+        !color_scheme::is_report(b"\x1b[?997;2n\x1b[?1;2c"),
+        "with more"
+    );
 }
 
 #[test]

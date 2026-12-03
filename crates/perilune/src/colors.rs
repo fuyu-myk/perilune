@@ -256,14 +256,6 @@ mod tests {
     }
 
     #[test]
-    fn light_or_dark_is_answered_from_the_theme() {
-        let light = RenderPalette::from_theme(&Theme::default_light());
-        let dark = RenderPalette::from_theme(&Theme::default_dark());
-        assert_eq!(answers(&light, b"\x1b[?996n"), ["\x1b[?997;2n"]);
-        assert_eq!(answers(&dark, b"\x1b[?996n"), ["\x1b[?997;1n"]);
-    }
-
-    #[test]
     fn programs_that_asked_hear_when_the_theme_turns_light_or_dark() {
         let dark = RenderPalette::from_theme(&Theme::default_dark());
         let light = RenderPalette::from_theme(&Theme::default_light());

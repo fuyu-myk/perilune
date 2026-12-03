@@ -16,3 +16,10 @@ pub fn is_dark(background: Rgb) -> bool {
 pub fn report(dark: bool) -> String {
     format!("\x1b[?997;{}n", if dark { 1 } else { 2 })
 }
+
+/// Whether `bytes` are such a report and nothing else.
+pub fn is_report(bytes: &[u8]) -> bool {
+    [true, false]
+        .into_iter()
+        .any(|dark| report(dark).as_bytes() == bytes)
+}

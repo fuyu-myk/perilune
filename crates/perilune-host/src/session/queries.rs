@@ -7,7 +7,8 @@ use std::time::{Duration, Instant};
 
 use perilune_proto::ClientMessage;
 use perilune_term::alacritty_terminal::term::color::Colors;
-use perilune_term::alacritty_terminal::vte::ansi::NamedColor;
+use perilune_term::alacritty_terminal::vte::ansi::{NamedColor, Rgb};
+use perilune_term::color_scheme;
 
 use super::Session;
 
@@ -34,28 +35,38 @@ pub(super) fn queried_color(colors: ([u8; 3], [u8; 3]), set: &Colors, index: usi
 
 /// The host's own answers to what the owner was asked and has not answered, oldest first.
 #[derive(Debug, Default)]
-pub(super) struct Unanswered(VecDeque<(Instant, Vec<u8>)>);
+pub(super) struct Unanswered {
+    kept: VecDeque<(Instant, Vec<u8>)>,
+    /// The owner answered by a reply, so its keys answer nothing the host kept.
+    by_replies: bool,
+}
 
 impl Unanswered {
     /// Keeps the newest, since the query a program waits on is the last it asked.
     fn keep(&mut self, answer: Vec<u8>, now: Instant) {
-        if self.0.len() == MAX_KEPT {
-            self.0.pop_front();
+        if self.kept.len() == MAX_KEPT {
+            self.kept.pop_front();
         }
-        self.0.push_back((now, answer));
+        self.kept.push_back((now, answer));
     }
 
-    fn answered_oldest(&mut self) {
-        self.0.pop_front();
+    fn replied(&mut self) {
+        self.by_replies = true;
+        self.kept.pop_front();
     }
 
-    fn clear(&mut self) {
-        self.0.clear();
+    /// Escapes from an owner that answers as keys, as `peri attach` passes on its
+    /// terminal's, settle everything asked so far.
+    fn typed_escapes(&mut self) {
+        if !self.by_replies {
+            self.kept.clear();
+        }
     }
 
-    /// Takes the answers still waited for, oldest first.
+    /// Takes the answers still waited for, oldest first, as the owner goes.
     fn take(&mut self, now: Instant) -> Vec<Vec<u8>> {
-        std::mem::take(&mut self.0)
+        self.by_replies = false;
+        std::mem::take(&mut self.kept)
             .into_iter()
             .filter(|(asked, _)| now.duration_since(*asked) < STILL_WAITED_FOR)
             .map(|(_, answer)| answer)
@@ -74,14 +85,35 @@ impl Session {
         }
     }
 
-    /// The app replies once to each query, in order. A client that answers as keys sends
-    /// escapes, which settle everything asked so far, so nothing is answered twice; plain
-    /// typing, as typed before a query arrived, settles nothing.
+    /// The app replies once to each query, in order, and once it has, its keys and what it
+    /// tells programs unasked settle nothing. A client that answers as keys sends escapes,
+    /// which settle everything asked so far, so nothing is answered twice; plain typing, as
+    /// typed before a query arrived, settles nothing, nor does light or dark, which the host
+    /// keeps no answer for.
     pub(super) fn owner_sent(&mut self, message: &ClientMessage) {
         match message {
-            ClientMessage::Reply(_) => self.unanswered.answered_oldest(),
-            ClientMessage::Input(bytes) if bytes.contains(&ESC) => self.unanswered.clear(),
+            ClientMessage::Reply(_) => self.unanswered.replied(),
+            ClientMessage::Input(bytes)
+                if bytes.contains(&ESC) && !color_scheme::is_report(bytes) =>
+            {
+                self.unanswered.typed_escapes()
+            }
             _ => {}
+        }
+    }
+
+    /// Light or dark, which the owner answers as keys rather than a reply, as hosts before
+    /// this one do not know the question; so the host answers only with no owner, or while
+    /// the owner's keys wait for a viewer that has control.
+    pub(super) fn answer_color_scheme(&mut self) {
+        if self.attached.is_none() || self.audience.lent() {
+            let [r, g, b] = queried_color(
+                self.colors,
+                self.screen.term().colors(),
+                NamedColor::Background as usize,
+            );
+            let dark = color_scheme::is_dark(Rgb { r, g, b });
+            self.write_pty(color_scheme::report(dark).into_bytes());
         }
     }
 
@@ -134,11 +166,6 @@ mod tests {
             [[1, 1, 1], [2, 2, 2], [1, 1, 1]]
         );
         assert_eq!(
-            answer(&mut screen, b"\x1b[?996n"),
-            [[2, 2, 2]],
-            "light or dark is told from the background"
-        );
-        assert_eq!(
             answer(&mut screen, b"\x1b]11;#0a0b0c\x07\x1b]11;?\x07"),
             [[10, 11, 12]]
         );
@@ -163,7 +190,7 @@ mod tests {
         let now = Instant::now();
         unanswered.keep(b"first".to_vec(), now);
         unanswered.keep(b"second".to_vec(), now);
-        unanswered.answered_oldest();
+        unanswered.replied();
         assert_eq!(unanswered.take(now), [b"second".to_vec()]);
     }
 
@@ -175,6 +202,33 @@ mod tests {
         unanswered.keep(b"fresh".to_vec(), asked + STILL_WAITED_FOR);
         let later = asked + STILL_WAITED_FOR + Duration::from_millis(1);
         assert_eq!(unanswered.take(later), [b"fresh".to_vec()]);
+    }
+
+    #[test]
+    fn escapes_typed_settle_everything_until_the_owner_replies() {
+        let mut unanswered = Unanswered::default();
+        let now = Instant::now();
+        unanswered.keep(b"first".to_vec(), now);
+        unanswered.typed_escapes();
+        assert!(unanswered.take(now).is_empty(), "answered as keys");
+
+        unanswered.keep(b"first".to_vec(), now);
+        unanswered.keep(b"second".to_vec(), now);
+        unanswered.replied();
+        unanswered.keep(b"third".to_vec(), now);
+        unanswered.typed_escapes();
+        assert_eq!(
+            unanswered.take(now),
+            [b"second".to_vec(), b"third".to_vec()],
+            "an owner that replies answers no other way"
+        );
+
+        unanswered.keep(b"fourth".to_vec(), now);
+        unanswered.typed_escapes();
+        assert!(
+            unanswered.take(now).is_empty(),
+            "the next owner starts over"
+        );
     }
 
     #[test]

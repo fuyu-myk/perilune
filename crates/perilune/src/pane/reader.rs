@@ -16,7 +16,7 @@ use perilune_term::alacritty_terminal::Term;
 use perilune_term::alacritty_terminal::event::{Event as TermEvent, WindowSize};
 use perilune_term::alacritty_terminal::term::TermMode;
 use perilune_term::alacritty_terminal::vte::ansi::Rgb;
-use perilune_term::{Marker, sanitize_title};
+use perilune_term::{Marker, color_scheme, sanitize_title};
 
 use super::reconnect::{Lost, Nudge, Way};
 use super::{Arrival, Origin, PaneId, PaneListener, PaneScreen};
@@ -568,24 +568,28 @@ impl Reader {
         });
     }
 
+    /// Reads the screen with the palette, locked in the order every reader takes them.
+    fn with_colors<T>(&self, read: impl FnOnce(&Term<PaneListener>, &RenderPalette) -> T) -> T {
+        let screen = self
+            .screen
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let palette = self
+            .palette
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        read(screen.term(), &palette)
+    }
+
     /// Tells a program that set mode 2031 whether the colours are light or dark, as they
     /// may have turned while no window was attached.
     fn tell_color_scheme(&self, sender: &SessionSender) {
         if self.viewer {
             return;
         }
-        let notice = {
-            let screen = self
-                .screen
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let palette = self
-                .palette
-                .read()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let term = screen.term();
-            crate::colors::color_scheme_on_attach(*term.mode(), term.colors(), &palette)
-        };
+        let notice = self.with_colors(|term, palette| {
+            crate::colors::color_scheme_on_attach(*term.mode(), term.colors(), palette)
+        });
         if let Some(notice) = notice
             && sender.input(notice.as_bytes()).is_err()
         {
@@ -594,30 +598,47 @@ impl Reader {
     }
 
     fn answer_terminal_events(&self, sender: &SessionSender) {
+        for answer in self.answers() {
+            // Keys go the way typing does, which a remote link counts.
+            let sent = match answer {
+                ClientMessage::Input(bytes) => sender.input(&bytes),
+                answer => sender.send(&answer),
+            };
+            if sent.is_err() {
+                return;
+            }
+        }
+    }
+
+    /// Acts on what the terminal raised, and returns the answers to what programs asked.
+    pub(super) fn answers(&self) -> Vec<ClientMessage> {
+        let mut answers = Vec::new();
         for event in self.listener.drain() {
-            let reply = match event {
-                TermEvent::PtyWrite(text) => Some(text),
+            let answer = match event {
+                TermEvent::PtyWrite(text) => Some(self.answer(text)),
                 TermEvent::ColorRequest(index, format) => {
-                    let screen = self
-                        .screen
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    let palette = self
-                        .palette
-                        .read()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    let [r, g, b] = palette.query(index, screen.term().colors());
-                    Some(format(Rgb { r, g, b }))
+                    let [r, g, b] =
+                        self.with_colors(|term, palette| palette.query(index, term.colors()));
+                    Some(self.answer(format(Rgb { r, g, b })))
+                }
+                // As keys, never a reply: hosts before this one do not know the question, so
+                // would take a reply for the answer to another. While a viewer has control
+                // the host answers in its place.
+                TermEvent::ColorSchemeRequest => {
+                    let dark = self.with_colors(|term, palette| palette.is_dark(term.colors()));
+                    Some(ClientMessage::Input(
+                        color_scheme::report(dark).into_bytes(),
+                    ))
                 }
                 TermEvent::TextAreaSizeRequest(format) => {
                     let size = self.current_size();
                     let (cell_width, cell_height) = size.cell_pixels();
-                    Some(format(WindowSize {
+                    Some(self.answer(format(WindowSize {
                         num_lines: size.rows,
                         num_cols: size.cols,
                         cell_width: cell_width as u16,
                         cell_height: cell_height as u16,
-                    }))
+                    })))
                 }
                 TermEvent::Title(title) => {
                     events::send(AppEvent::Title {
@@ -646,17 +667,8 @@ impl Reader {
                 }
                 _ => None,
             };
-            let Some(reply) = reply.filter(|_| !self.viewer) else {
-                continue;
-            };
-            // Keys go the way typing does, which a remote link counts.
-            let sent = match self.answer(reply) {
-                ClientMessage::Input(bytes) => sender.input(&bytes),
-                reply => sender.send(&reply),
-            };
-            if sent.is_err() {
-                return;
-            }
+            answers.extend(answer.filter(|_| !self.viewer));
         }
+        answers
     }
 }
