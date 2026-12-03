@@ -1,9 +1,11 @@
 //! Pages made only of plain rows.
 
-use iced::Element;
+use iced::widget::{button, row, text};
+use iced::{Element, Fill};
 
-use super::{Controls, Field, Value};
+use super::{Controls, Field, SettingsMessage, Value};
 use crate::app::Message;
+use crate::updates::Updates;
 
 pub fn appearance<'a>(controls: &Controls<'a>) -> Vec<Element<'a, Message>> {
     vec![
@@ -93,7 +95,7 @@ fn quick_terminal<'a>(controls: &Controls<'a>) -> Element<'a, Message> {
     controls.section("Quick terminal", rows)
 }
 
-pub fn shell<'a>(controls: &Controls<'a>) -> Vec<Element<'a, Message>> {
+pub fn shell<'a>(controls: &Controls<'a>, updates: &Updates) -> Vec<Element<'a, Message>> {
     vec![
         controls.section(
             "Sessions",
@@ -134,9 +136,25 @@ pub fn shell<'a>(controls: &Controls<'a>) -> Vec<Element<'a, Message>> {
         ),
         controls.section(
             "Updates",
-            vec![controls.switch("Check for updates once a day", Field::CheckForUpdates)],
+            vec![
+                controls.switch("Check for updates once a day", Field::CheckForUpdates),
+                check_now(updates),
+            ],
         ),
     ]
+}
+
+/// The version running or the last answer, beside a button that checks at once.
+fn check_now<'a>(updates: &Updates) -> Element<'a, Message> {
+    let checking = updates.checking();
+    let check = button(text(if checking { "Checking…" } else { "Check Now" }).size(13))
+        .padding([5, 12])
+        .style(button::secondary)
+        .on_press_maybe((!checking).then_some(Message::Settings(SettingsMessage::CheckNow)));
+    row![text(updates.status()).size(13).width(Fill), check]
+        .spacing(12)
+        .align_y(iced::Center)
+        .into()
 }
 
 pub fn safety<'a>(controls: &Controls<'a>) -> Vec<Element<'a, Message>> {

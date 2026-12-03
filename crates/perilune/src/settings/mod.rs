@@ -222,6 +222,8 @@ pub enum SettingsMessage {
     ShowFailure(bool),
     Fetch(fetch::FetchMessage),
     Format(prompt_format::FormatMessage),
+    /// Check for updates now, from the Updates section.
+    CheckNow,
     Close,
 }
 
@@ -437,6 +439,7 @@ impl App {
         let paths = self.paths.clone();
         let message = match message {
             SettingsMessage::Close => return self.close_settings(),
+            SettingsMessage::CheckNow => return self.check_for_updates(true),
             SettingsMessage::Fetch(message) => return self.on_fetch_page(message),
             SettingsMessage::Format(message) => return self.on_format_editor(message),
             message => message,
@@ -445,9 +448,10 @@ impl App {
             return Task::none();
         };
         let edits = match message {
-            SettingsMessage::Close | SettingsMessage::Fetch(_) | SettingsMessage::Format(_) => {
-                Vec::new()
-            }
+            SettingsMessage::Close
+            | SettingsMessage::CheckNow
+            | SettingsMessage::Fetch(_)
+            | SettingsMessage::Format(_) => Vec::new(),
             SettingsMessage::Page(page) => {
                 state.page = page;
                 if page == Page::Fetch && state.fetch.start_reading() {
@@ -506,7 +510,7 @@ pub fn window_view<'a>(app: &'a App, state: &'a SettingsState) -> Element<'a, Me
         Page::Window => pages::window(&controls),
         Page::Prompt => prompt::page(app, state, &controls),
         Page::Fetch => fetch::page(app, state, &controls),
-        Page::Shell => pages::shell(&controls),
+        Page::Shell => pages::shell(&controls, &app.updates),
         Page::Safety => pages::safety(&controls),
     };
     let mut body = Column::new().spacing(18).padding([0, 4]);

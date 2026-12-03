@@ -30,6 +30,8 @@ pub struct Updates {
     waiting: Option<Version>,
     /// This copy came from the Homebrew cask, so the notice says how to upgrade it.
     homebrew: bool,
+    /// What Settings shows: the last answer to someone asking, or news of a version.
+    answer: Option<String>,
 }
 
 impl Updates {
@@ -46,6 +48,17 @@ impl Updates {
             homebrew: running_from_homebrew(),
             ..Self::default()
         }
+    }
+
+    pub fn checking(&self) -> bool {
+        self.checking
+    }
+
+    /// What Settings says beside Check Now: the last answer, else the version running.
+    pub fn status(&self) -> String {
+        self.answer
+            .clone()
+            .unwrap_or_else(|| format!("You have Perilune {}.", Version::current()))
     }
 
     /// Whether a check should start. A request made while one runs is answered by it.
@@ -77,10 +90,14 @@ impl Updates {
                 if asked {
                     *notice = None;
                 }
+                self.answer = Some(announcement(latest, Version::current(), self.homebrew));
                 self.waiting = Some(latest);
                 self.show_waiting(notice);
             }
-            Outcome::Say(text) => *notice = Some(text.into()),
+            Outcome::Say(text) => {
+                self.answer = Some(text.clone());
+                *notice = Some(text.into());
+            }
             Outcome::Log(err) => eprintln!("perilune: checking for updates failed: {err}"),
             Outcome::Nothing => {}
         }
@@ -378,6 +395,49 @@ mod tests {
         assert!(
             says(&notice).starts_with("Perilune 999.0.0 is out."),
             "{notice:?}"
+        );
+    }
+
+    #[test]
+    fn settings_shows_what_an_asked_check_found() {
+        let mut updates = Updates::default();
+        let current = Version::current();
+        assert_eq!(updates.status(), format!("You have Perilune {current}."));
+        let mut notice = None;
+        assert!(updates.begin(true, true, NOW));
+        assert!(updates.checking());
+        updates.finish(Ok(current), true, NOW, &mut notice);
+        assert!(!updates.checking());
+        assert_eq!(
+            updates.status(),
+            format!("Perilune {current} is the latest version.")
+        );
+        assert!(updates.begin(true, true, NOW));
+        updates.finish(Err("offline".into()), true, NOW, &mut notice);
+        assert_eq!(updates.status(), "Could not check for updates: offline");
+        assert!(updates.begin(true, true, NOW));
+        updates.finish(Ok(version("999.0.0")), true, NOW, &mut notice);
+        assert_eq!(
+            updates.status(),
+            format!("Perilune 999.0.0 is out. You have {current}.")
+        );
+    }
+
+    #[test]
+    fn settings_hears_of_news_from_an_automatic_check_only() {
+        let mut updates = Updates::default();
+        let current = Version::current();
+        let mut notice = other();
+        assert!(updates.begin(false, true, NOW));
+        updates.finish(Ok(current), true, NOW, &mut notice);
+        assert_eq!(updates.status(), format!("You have Perilune {current}."));
+        assert!(updates.begin(false, true, NOW + check::CHECK_EVERY.as_secs()));
+        updates.finish(Ok(version("999.0.0")), true, NOW, &mut notice);
+        assert_eq!(says(&notice), "Something else.", "the news waits its turn");
+        assert!(
+            updates.status().starts_with("Perilune 999.0.0 is out."),
+            "{}",
+            updates.status()
         );
     }
 

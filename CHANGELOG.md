@@ -2,6 +2,10 @@
 
 What changed in each release. A release's section here is also its notes on GitHub.
 
+## Unreleased
+
+- Settings has a Check Now button beside the daily update check, under Shell, Updates. It shows the version you have, then what the check found.
+
 ## 0.1.8 (2026-12-02)
 
 - The visual bell flashes the padding around a pane's text too, not just the text.
