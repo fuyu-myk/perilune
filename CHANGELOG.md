@@ -2,6 +2,10 @@
 
 What changed in each release. A release's section here is also its notes on GitHub.
 
+## Unreleased
+
+- The palette lists `install-update` only once a check finds a newer version to install.
+
 ## 0.1.9 (2026-12-02)
 
 - Settings has a Check Now button beside the daily update check, under Shell, Updates. It shows the version you have, then what the check found.

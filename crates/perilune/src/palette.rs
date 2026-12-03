@@ -188,9 +188,12 @@ fn humanize(action: AppAction) -> String {
         .unwrap_or_default()
 }
 
-fn command_items(app: &App, window: window::Id) -> Vec<PaletteItem> {
-    let hidden = [AppAction::Unbound, AppAction::Palette];
-    let tab_jumps = [
+/// The actions the palette lists. Tabs are listed by title instead of number, and Update
+/// only once a check found a newer version to install.
+fn listed_actions(can_install: bool) -> impl Iterator<Item = AppAction> {
+    const HIDDEN: [AppAction; 11] = [
+        AppAction::Unbound,
+        AppAction::Palette,
         AppAction::Tab1,
         AppAction::Tab2,
         AppAction::Tab3,
@@ -201,13 +204,17 @@ fn command_items(app: &App, window: window::Id) -> Vec<PaletteItem> {
         AppAction::Tab8,
         AppAction::Tab9,
     ];
-    let mut items: Vec<PaletteItem> = AppAction::ALL
-        .iter()
-        .filter(|action| !hidden.contains(action) && !tab_jumps.contains(action))
+    AppAction::ALL.iter().copied().filter(move |action| {
+        !HIDDEN.contains(action) && (can_install || *action != AppAction::InstallUpdate)
+    })
+}
+
+fn command_items(app: &App, window: window::Id) -> Vec<PaletteItem> {
+    let mut items: Vec<PaletteItem> = listed_actions(app.updates.can_install())
         .map(|action| PaletteItem {
-            label: humanize(*action),
-            detail: shortcut_of(app, *action),
-            choice: Choice::Action(*action),
+            label: humanize(action),
+            detail: shortcut_of(app, action),
+            choice: Choice::Action(action),
         })
         .collect();
     if let Some(state) = app.windows.get(&window) {
@@ -507,6 +514,15 @@ mod tests {
             "a listed host is not offered twice"
         );
         assert_eq!(labels("a;b").len(), 2, "a hostile host is not offered");
+    }
+
+    #[test]
+    fn update_is_listed_only_once_a_check_found_one_to_install() {
+        let lists_update =
+            |can_install| listed_actions(can_install).any(|a| a == AppAction::InstallUpdate);
+        assert!(!lists_update(false));
+        assert!(lists_update(true));
+        assert!(listed_actions(false).any(|a| a == AppAction::CheckForUpdates));
     }
 
     #[test]
