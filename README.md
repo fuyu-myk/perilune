@@ -189,6 +189,14 @@ A session has one owner, the window or terminal attached to it, and any number o
 
 Viewers are read-only and see the owner's size: a smaller pane draws the screen with a smaller font, a larger one leaves margins, and `peri view` cuts it off or pads it. The owner's tab shows an eye with the number watching, a notification says when someone starts, and the tab's right-click menu or the palette hands control to one viewer, takes it back, or disconnects viewers. While a viewer has control its keys reach the session and the owner's do not; there is always one typist, and control returns to the owner when that viewer leaves. Viewer panes colour trigger matches but leave notifications and tab marks to the owner, and come back as viewers when Perilune restarts.
 
+## tmux
+
+tmux knows some terminals by name and treats the rest, Perilune included, as a plain `xterm-256color`, so it drops curly and coloured underlines on their way through. To keep them, add this to `~/.tmux.conf`:
+
+```
+set -as terminal-features ',xterm-256color:usstyle'
+```
+
 ## Shell integration
 
 Fish, zsh and bash sessions load Perilune's plugin automatically, without touching your shell config. It adds the prompt, Ctrl-R history, Ctrl-T files and Alt-C directories pickers, `z` for frecent directories, destructive-command previews on Enter, history with secret filtering, typo suggestions and Tab to accept the grey suggestion (both fish; → or Ctrl-F accept it too, Alt-→ takes one word of it, left Option-→ on a Mac, and `tab_accepts_suggestion = false` under `[keys]` turns Tab off) and these commands:
@@ -477,7 +485,7 @@ cargo +nightly fuzz run graphics fuzz/corpus/graphics fuzz/seeds/graphics
 
 `scripts/screenshots-macos.sh` retakes the screenshots above from a debug app in a sandbox whose home folder holds only a sample project, so nothing of your own machine shows.
 
-`scripts/smoke-programs-macos.sh` does the same with real programs: vim scrolling a split window, the app's answers to terminal queries, an alternate screen and reverse video.
+`scripts/smoke-programs-macos.sh` does the same with real programs: vim scrolling a split window, the app's answers to terminal queries, an alternate screen and reverse video, and tmux and Neovim when they are installed, writing beside the screenshots what each found out about the terminal.
 
 On macOS, `scripts/smoke-macos.sh` runs a debug app in a throwaway sandbox and drives it through splits, tabs, both sidebars, a full-screen program and the settings window, failing if the app quits or sessions don't come and go with their panes. It saves a screenshot of each step in `target/smoke`, and the terminal running it needs Screen Recording permission. Debug builds take these steps from the FIFO named by `PERILUNE_DRIVE`, one per line: an action id from the key bindings such as `split-right`, `page prompt`, or `scroll 0.5`. They also take `PERILUNE_BREW` as the `brew` that Update runs, so a stand-in script can try it without Homebrew.
 
