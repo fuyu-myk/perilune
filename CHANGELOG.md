@@ -8,6 +8,7 @@ What changed in each release. A release's section here is also its notes on GitH
 - Installed with Homebrew, the notice of a newer release has an Update button in place of View Release. It opens a new tab that runs `brew update` and then `brew upgrade --cask perilune`, so brew's progress and any question it asks show there; the next launch is the new version. Settings shows the same button once a check finds a newer version, and `install-update` in the palette does the same.
 - Programs that ask for the background colour, as Neovim does to choose between its light and dark colours, are told the background rather than the text colour, so Neovim on a light theme is light. Asking for the cursor colour, or for palette colours 11 and 12, gets the right answer too.
 - Opened from the Finder or the Dock on a Mac, Perilune gives its shells a UTF-8 `LANG` when none is set, from the language and region in System Settings, as Terminal.app does. Without one, tmux drew other scripts and emoji as underscores, and `ls` and `less` showed them as escapes. A `LANG` set in your shell's startup files still wins.
+- Curly underlines, which Neovim uses for spelling and diagnostics, are drawn as waves rather than straight lines.
 
 ## 0.1.8 (2026-12-02)
 

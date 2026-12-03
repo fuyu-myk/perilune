@@ -13,6 +13,7 @@ use crate::images::{ImageCache, quads};
 use crate::ligatures::Draw;
 use crate::primitive::TerminalPrimitive;
 
+mod curl;
 mod text;
 
 const KIND_RECT: u32 = 0;
@@ -462,8 +463,14 @@ impl GridPipeline {
                     offset += dash * 2.0;
                 }
             }
-            Underline::Single | Underline::Curly => {
+            Underline::Single => {
                 out.push(self.rect([x, underline_y, w, stroke], line_color, 1.0));
+            }
+            Underline::Curly => {
+                let bottom = y + metrics.height;
+                for rect in curl::undercurl(x, w, underline_y, bottom, stroke) {
+                    out.push(self.rect(rect, line_color, 1.0));
+                }
             }
         }
         if cell.style.strikethrough {
