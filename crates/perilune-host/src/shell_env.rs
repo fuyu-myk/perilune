@@ -66,6 +66,14 @@ pub fn shell_command(config: &HostConfig) -> Result<ShellCommand> {
         .env("PERILUNE_SESSION", id)
         .env("PERILUNE_SOCKET", config.paths.socket_path(id))
         .env("PERILUNE_ENV_FILE", config.paths.env_path(id));
+    #[cfg(target_os = "macos")]
+    if let Some(lang) = crate::locale::lang_for_shell(
+        |key| std::env::var_os(key),
+        Path::new(crate::locale::LOCALES),
+        crate::locale::system_locale,
+    ) {
+        command = command.env("LANG", lang);
+    }
     if let Some(peri) = sibling_binary("peri") {
         if let Some(path) = peri_on_path(&peri) {
             command = command.env("PATH", path);

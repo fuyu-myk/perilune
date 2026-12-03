@@ -8,6 +8,8 @@ mod agent_files;
 mod connection;
 mod files;
 mod local_names;
+#[cfg(target_os = "macos")]
+mod locale;
 mod notify;
 mod session;
 mod shell_env;
