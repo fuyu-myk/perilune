@@ -2,10 +2,10 @@
 
 What changed in each release. A release's section here is also its notes on GitHub.
 
-## Unreleased
+## 0.1.10 (2026-12-03)
 
+- Programs that ask to be told when the colours turn light or dark (mode 2031), as Neovim does, hear when the theme changes and again when Perilune reopens on them, so Neovim follows your Mac between light and dark without a restart. They can also ask which it is now.
 - The palette lists `install-update` only once a check finds a newer version to install.
-- Programs that ask to be told when the colours turn light or dark (mode 2031), as Neovim does, hear when the theme changes, so Neovim follows your Mac between light and dark while it runs. They can also ask which it is now.
 
 ## 0.1.9 (2026-12-02)
 
