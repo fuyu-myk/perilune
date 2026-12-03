@@ -6,6 +6,8 @@ use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use perilune_proto::ClientMessage;
+use perilune_term::alacritty_terminal::term::color::Colors;
+use perilune_term::alacritty_terminal::vte::ansi::NamedColor;
 
 use super::Session;
 
@@ -16,6 +18,19 @@ const MAX_KEPT: usize = 32;
 /// prompt after asking and only then waits, cannot be told from one that gave up.
 const STILL_WAITED_FOR: Duration = Duration::from_secs(10);
 const ESC: u8 = 0x1b;
+
+/// The host's answer to a colour query: one a program set, else, as it keeps no palette,
+/// the background to OSC 11 and the foreground to the rest.
+pub(super) fn queried_color(colors: ([u8; 3], [u8; 3]), set: &Colors, index: usize) -> [u8; 3] {
+    if let Some(rgb) = set[index] {
+        return [rgb.r, rgb.g, rgb.b];
+    }
+    if index == NamedColor::Background as usize {
+        colors.1
+    } else {
+        colors.0
+    }
+}
 
 /// The host's own answers to what the owner was asked and has not answered, oldest first.
 #[derive(Debug, Default)]
@@ -80,7 +95,49 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use perilune_term::alacritty_terminal::event::{Event as TermEvent, EventListener};
+    use perilune_term::alacritty_terminal::term::Config;
+    use perilune_term::{Screen, TermSize};
+
     use super::*;
+
+    #[derive(Clone, Default)]
+    struct Asked(Arc<Mutex<Vec<TermEvent>>>);
+
+    impl EventListener for Asked {
+        fn send_event(&self, event: TermEvent) {
+            self.0.lock().unwrap().push(event);
+        }
+    }
+
+    #[test]
+    fn a_set_colour_is_answered_else_the_background_to_osc_11_and_the_foreground_otherwise() {
+        let asked = Asked::default();
+        let mut screen = Screen::new(TermSize::new(20, 4), Config::default(), asked.clone());
+        let colors = ([1, 1, 1], [2, 2, 2]);
+        let answer = |screen: &mut Screen<Asked>, bytes: &[u8]| -> Vec<[u8; 3]> {
+            screen.feed(bytes, |_, _, _| {});
+            std::mem::take(&mut *asked.0.lock().unwrap())
+                .into_iter()
+                .filter_map(|event| match event {
+                    TermEvent::ColorRequest(index, _) => {
+                        Some(queried_color(colors, screen.term().colors(), index))
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(
+            answer(&mut screen, b"\x1b]10;?\x07\x1b]11;?\x07\x1b]12;?\x07"),
+            [[1, 1, 1], [2, 2, 2], [1, 1, 1]]
+        );
+        assert_eq!(
+            answer(&mut screen, b"\x1b]11;#0a0b0c\x07\x1b]11;?\x07"),
+            [[10, 11, 12]]
+        );
+    }
 
     #[test]
     fn answers_come_out_oldest_first_and_only_once() {

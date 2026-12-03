@@ -93,12 +93,13 @@ impl RenderPalette {
         }
     }
 
-    /// The color answered to OSC 10, 11 and 12 queries.
+    /// The color answered to an OSC 4, 10, 11 or 12 query: the parser asks for 0 to 255
+    /// by palette index and for the foreground, background and cursor by `NamedColor`.
     pub fn query(&self, index: usize, overrides: &Colors) -> Srgb {
         let named = match index {
-            11 => NamedColor::Background,
-            12 => NamedColor::Cursor,
             0..=255 => return self.resolve(Color::Indexed(index as u8), overrides),
+            _ if index == NamedColor::Background as usize => NamedColor::Background,
+            _ if index == NamedColor::Cursor as usize => NamedColor::Cursor,
             _ => NamedColor::Foreground,
         };
         self.resolve(Color::Named(named), overrides)
@@ -120,6 +121,13 @@ pub fn mix(a: Srgb, b: Srgb, amount: f32) -> Srgb {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use perilune_term::alacritty_terminal::event::{Event as TermEvent, EventListener};
+    use perilune_term::alacritty_terminal::term::Config;
+    use perilune_term::alacritty_terminal::vte::ansi::Rgb as VteRgb;
+    use perilune_term::{Screen, TermSize};
+
     use super::*;
 
     #[test]
@@ -142,10 +150,59 @@ mod tests {
             palette.resolve(Color::Named(NamedColor::Background), &overrides),
             [1, 2, 3]
         );
-        assert_eq!(palette.query(11, &overrides), [1, 2, 3]);
+        assert_eq!(
+            palette.query(NamedColor::Background as usize, &overrides),
+            [1, 2, 3]
+        );
         assert_eq!(
             palette.resolve(Color::Named(NamedColor::Foreground), &overrides),
             palette.foreground
+        );
+    }
+
+    /// Collects the colour queries a program sent.
+    #[derive(Clone, Default)]
+    struct Asked(Arc<Mutex<Vec<TermEvent>>>);
+
+    impl EventListener for Asked {
+        fn send_event(&self, event: TermEvent) {
+            self.0.lock().unwrap().push(event);
+        }
+    }
+
+    /// Asks through the real parser, so the indices it gives each query are the ones tried.
+    fn answers(palette: &RenderPalette, queries: &[u8]) -> Vec<String> {
+        let asked = Asked::default();
+        let mut screen = Screen::new(TermSize::new(20, 4), Config::default(), asked.clone());
+        screen.feed(queries, |_, _, _| {});
+        let events = std::mem::take(&mut *asked.0.lock().unwrap());
+        events
+            .into_iter()
+            .filter_map(|event| match event {
+                TermEvent::ColorRequest(index, format) => {
+                    let [r, g, b] = palette.query(index, screen.term().colors());
+                    Some(format(VteRgb { r, g, b }))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn colour_queries_answer_the_colour_asked_for() {
+        let palette = RenderPalette::from_theme(&Theme::default_light());
+        let hex = |[r, g, b]: Srgb| format!("rgb:{r:02x}{r:02x}/{g:02x}{g:02x}/{b:02x}{b:02x}");
+        assert_eq!(
+            answers(
+                &palette,
+                b"\x1b]10;?\x07\x1b]11;?\x07\x1b]12;?\x07\x1b]4;11;?\x07"
+            ),
+            [
+                format!("\x1b]10;{}\x07", hex(palette.foreground)),
+                format!("\x1b]11;{}\x07", hex(palette.background)),
+                format!("\x1b]12;{}\x07", hex(palette.cursor)),
+                format!("\x1b]4;11;{}\x07", hex(palette.indexed[11])),
+            ]
         );
     }
 }

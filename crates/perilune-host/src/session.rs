@@ -473,11 +473,8 @@ impl Session {
                 TermEvent::Bell => self.agents_after_bell(),
                 TermEvent::PtyWrite(text) => self.answer_query(text.into_bytes()),
                 TermEvent::ColorRequest(index, format) => {
-                    let [r, g, b] = if index == 11 {
-                        self.colors.1
-                    } else {
-                        self.colors.0
-                    };
+                    let [r, g, b] =
+                        queries::queried_color(self.colors, self.screen.term().colors(), index);
                     self.answer_query(format(Rgb { r, g, b }).into_bytes());
                 }
                 TermEvent::TextAreaSizeRequest(format) => {
