@@ -283,6 +283,7 @@ actions!(
         Settings = "settings",
         CheckForUpdates = "check-for-updates",
         ViewRelease = "view-release",
+        InstallUpdate = "install-update",
         Copy = "copy",
         Paste = "paste",
         CopyLastOutput = "copy-last-output",

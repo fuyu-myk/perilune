@@ -5,6 +5,7 @@ What changed in each release. A release's section here is also its notes on GitH
 ## Unreleased
 
 - Settings has a Check Now button beside the daily update check, under Shell, Updates. It shows the version you have, then what the check found.
+- Installed with Homebrew, the notice of a newer release has an Update button in place of View Release. It opens a new tab that runs `brew update` and then `brew upgrade --cask perilune`, so brew's progress and any question it asks show there; the next launch is the new version. Settings shows the same button once a check finds a newer version, and `install-update` in the palette does the same.
 
 ## 0.1.8 (2026-12-02)
 

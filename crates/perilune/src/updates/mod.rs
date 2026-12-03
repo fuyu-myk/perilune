@@ -5,11 +5,13 @@ pub mod check;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use iced::{Subscription, Task, time};
+use iced::{Subscription, Task, time, window};
 use perilune_config::{AppAction, Paths};
 
 use crate::app::{App, Message};
 use crate::dialog::Notice;
+use crate::lifecycle::Adopted;
+use crate::pane::Origin;
 use check::{CURL, CheckState, RELEASE_PAGE, Version};
 
 /// How often the app looks whether a day has passed since the last check, so a Mac that
@@ -28,8 +30,10 @@ pub struct Updates {
     asked: bool,
     /// A newer version still to be told of, once no other notice is showing.
     waiting: Option<Version>,
-    /// This copy came from the Homebrew cask, so the notice says how to upgrade it.
-    homebrew: bool,
+    /// The cask's `brew`, when this copy came from Homebrew, so Update runs it.
+    brew: Option<PathBuf>,
+    /// A newer version a check found, which Update installs.
+    found: Option<Version>,
     /// What Settings shows: the last answer to someone asking, or news of a version.
     answer: Option<String>,
 }
@@ -45,13 +49,18 @@ impl Updates {
         Self {
             dir,
             state,
-            homebrew: running_from_homebrew(),
+            brew: running_brew(),
             ..Self::default()
         }
     }
 
     pub fn checking(&self) -> bool {
         self.checking
+    }
+
+    /// Whether Update can install a newer version a check found.
+    pub fn can_install(&self) -> bool {
+        self.brew.is_some() && self.found.is_some()
     }
 
     /// What Settings says beside Check Now: the last answer, else the version running.
@@ -85,12 +94,19 @@ impl Updates {
         self.checking = false;
         let asked = std::mem::take(&mut self.asked);
         self.state.last_checked = Some(now);
+        // Settings shows what is known of the latest version, told of before or not.
+        if let Ok(latest) = &result {
+            let current = Version::current();
+            self.found = (*latest > current).then_some(*latest);
+            if let Some(latest) = self.found {
+                self.answer = Some(announcement(latest, current, self.brew.is_some()));
+            }
+        }
         match outcome(result, asked, on, &self.state, Version::current()) {
             Outcome::Announce(latest) => {
                 if asked {
                     *notice = None;
                 }
-                self.answer = Some(announcement(latest, Version::current(), self.homebrew));
                 self.waiting = Some(latest);
                 self.show_waiting(notice);
             }
@@ -121,9 +137,14 @@ impl Updates {
         let Some(latest) = self.waiting.take() else {
             return false;
         };
+        let action = if self.brew.is_some() {
+            ("Update", AppAction::InstallUpdate)
+        } else {
+            ("View Release", AppAction::ViewRelease)
+        };
         *notice = Some(Notice {
-            text: announcement(latest, Version::current(), self.homebrew),
-            action: Some(("View Release", AppAction::ViewRelease)),
+            text: announcement(latest, Version::current(), self.brew.is_some()),
+            action: Some(action),
         });
         self.state.announced = Some(latest.to_string());
         true
@@ -144,28 +165,43 @@ const HOMEBREW_PREFIXES: [&str; 2] = ["/opt/homebrew", "/usr/local"];
 /// Where the cask puts the app.
 const CASK_APP: &str = "/Applications/Perilune.app";
 
-/// Whether this copy is the one the Homebrew cask installed, so `brew upgrade` updates it.
-fn running_from_homebrew() -> bool {
-    std::env::current_exe()
+/// The `brew` that updates this copy, if the Homebrew cask installed it. Debug builds
+/// take `PERILUNE_BREW` instead, so a sandboxed app can try Update with a stand-in.
+fn running_brew() -> Option<PathBuf> {
+    if cfg!(debug_assertions)
+        && let Some(brew) = std::env::var_os("PERILUNE_BREW")
+    {
+        return Some(brew.into());
+    }
+    let exe = std::env::current_exe()
         .and_then(std::fs::canonicalize)
-        .is_ok_and(|exe| {
-            installed_with_homebrew(&HOMEBREW_PREFIXES.map(Path::new), &exe, Path::new(CASK_APP))
-        })
+        .ok()?;
+    cask_brew(&HOMEBREW_PREFIXES.map(Path::new), &exe, Path::new(CASK_APP))
 }
 
-/// Whether `exe` runs from the cask's `app` while the cask is installed under a prefix.
-fn installed_with_homebrew(prefixes: &[&Path], exe: &Path, app: &Path) -> bool {
-    exe.starts_with(app)
-        && prefixes
-            .iter()
-            .any(|prefix| prefix.join("Caskroom/perilune").is_dir())
+/// The `brew` of the prefix the cask is installed under, if `exe` runs from its `app`.
+fn cask_brew(prefixes: &[&Path], exe: &Path, app: &Path) -> Option<PathBuf> {
+    if !exe.starts_with(app) {
+        return None;
+    }
+    prefixes
+        .iter()
+        .find(|prefix| prefix.join("Caskroom/perilune").is_dir())
+        .map(|prefix| prefix.join("bin/brew"))
+}
+
+/// What Update types into its new tab. Updating first fetches the tap, which brew's own
+/// auto-update may have skipped for a day. The prefixes have no spaces to quote.
+fn upgrade_command(brew: &Path) -> String {
+    let brew = brew.display();
+    format!("{brew} update && {brew} upgrade --cask perilune")
 }
 
 /// What the notice says of a newer version.
 fn announcement(latest: Version, current: Version, homebrew: bool) -> String {
     let told = format!("Perilune {latest} is out. You have {current}.");
     if homebrew {
-        format!("{told} Run `brew upgrade --cask perilune` to update.")
+        format!("{told} Update installs it with brew in a new tab.")
     } else {
         told
     }
@@ -257,6 +293,43 @@ impl App {
             }
             _ => Task::none(),
         }
+    }
+
+    /// Updates a Homebrew copy in a new tab of `window`, or of a new window, where brew's
+    /// progress and any question it asks show. Other copies get the release page.
+    pub fn install_update(&mut self, window: Option<window::Id>) -> Task<Message> {
+        let Some(brew) = &self.updates.brew else {
+            self.view_release();
+            return Task::none();
+        };
+        let mut options = self.spawn_options(None);
+        options.typed_command = Some(upgrade_command(brew));
+        // Started once, so the buttons offering it go rather than start brew twice.
+        self.updates.found = None;
+        let offered = self.notice.as_ref().and_then(|notice| notice.action);
+        if offered.is_some_and(|(_, action)| action == AppAction::InstallUpdate) {
+            self.dismiss_notice();
+        }
+        // A window still opening has no tabs yet, and the pane queued for it would
+        // replace the new tab.
+        let window = window.filter(|window| {
+            self.windows
+                .get(window)
+                .is_some_and(|state| !state.tabs.is_empty())
+        });
+        let Some(window) = window else {
+            let pane = self.start_pane(Origin::New(Box::new(options)), None);
+            self.pending_adopt.push_back(Adopted::Pane(pane));
+            return self.open_window();
+        };
+        // A floating pane over the window would hide brew and take its keys.
+        self.close_floating(window);
+        let pane = self.spawn_pane(window, options);
+        if let Some(state) = self.windows.get_mut(&window) {
+            state.add_tab(pane);
+        }
+        self.save_layout();
+        window::gain_focus(window)
     }
 
     pub fn view_release(&mut self) {
@@ -442,7 +515,7 @@ mod tests {
     }
 
     #[test]
-    fn a_copy_from_homebrew_is_told_how_to_upgrade() {
+    fn a_copy_from_homebrew_is_told_what_update_runs() {
         let (latest, current) = (version("0.1.8"), version("0.1.7"));
         assert_eq!(
             announcement(latest, current, false),
@@ -450,25 +523,105 @@ mod tests {
         );
         assert_eq!(
             announcement(latest, current, true),
-            "Perilune 0.1.8 is out. You have 0.1.7. Run `brew upgrade --cask perilune` to update."
+            "Perilune 0.1.8 is out. You have 0.1.7. Update installs it with brew in a new tab."
+        );
+        assert_eq!(
+            upgrade_command(Path::new("/opt/homebrew/bin/brew")),
+            "/opt/homebrew/bin/brew update && /opt/homebrew/bin/brew upgrade --cask perilune"
         );
     }
 
     #[test]
-    fn only_the_casks_own_copy_is_told_to_use_homebrew() {
+    fn only_the_casks_own_copy_is_updated_with_its_brew() {
         let prefix = tempfile::tempdir().unwrap();
         let elsewhere = tempfile::tempdir().unwrap();
         let prefixes = [elsewhere.path(), prefix.path()];
         let app = Path::new("/Applications/Perilune.app");
         let cask_copy = app.join("Contents/MacOS/perilune");
-        assert!(!installed_with_homebrew(&prefixes, &cask_copy, app));
+        assert_eq!(cask_brew(&prefixes, &cask_copy, app), None);
         std::fs::create_dir_all(prefix.path().join("Caskroom/perilune/0.1.7")).unwrap();
-        assert!(installed_with_homebrew(&prefixes, &cask_copy, app));
-        let build = Path::new("/Users/someone/perilune/target/debug/perilune");
-        assert!(
-            !installed_with_homebrew(&prefixes, build, app),
-            "a build elsewhere"
+        assert_eq!(
+            cask_brew(&prefixes, &cask_copy, app),
+            Some(prefix.path().join("bin/brew"))
         );
+        let build = Path::new("/Users/someone/perilune/target/debug/perilune");
+        assert_eq!(cask_brew(&prefixes, build, app), None, "a build elsewhere");
+    }
+
+    #[test]
+    fn news_offers_update_to_a_homebrew_copy_and_the_release_page_to_others() {
+        let found = |brew: Option<PathBuf>| {
+            let mut updates = Updates {
+                brew,
+                ..Updates::default()
+            };
+            assert!(!updates.can_install(), "nothing found yet");
+            let mut notice = None;
+            assert!(updates.begin(true, true, NOW));
+            updates.finish(Ok(version("999.0.0")), true, NOW, &mut notice);
+            (
+                updates.can_install(),
+                notice.and_then(|notice| notice.action),
+            )
+        };
+        assert_eq!(
+            found(None),
+            (false, Some(("View Release", AppAction::ViewRelease)))
+        );
+        assert_eq!(
+            found(Some("/opt/homebrew/bin/brew".into())),
+            (true, Some(("Update", AppAction::InstallUpdate)))
+        );
+    }
+
+    #[test]
+    fn news_told_of_before_still_shows_in_settings() {
+        let mut updates = Updates {
+            brew: Some("/opt/homebrew/bin/brew".into()),
+            state: told_of("999.0.0"),
+            ..Updates::default()
+        };
+        let mut notice = None;
+        assert!(updates.begin(false, true, NOW + check::CHECK_EVERY.as_secs()));
+        updates.finish(Ok(version("999.0.0")), true, NOW, &mut notice);
+        assert_eq!(notice, None, "told of once already");
+        assert!(updates.can_install());
+        assert!(
+            updates.status().starts_with("Perilune 999.0.0 is out."),
+            "{}",
+            updates.status()
+        );
+    }
+
+    #[test]
+    fn a_withdrawn_release_takes_update_away() {
+        let mut updates = Updates {
+            brew: Some("/opt/homebrew/bin/brew".into()),
+            ..Updates::default()
+        };
+        let mut notice = None;
+        assert!(updates.begin(true, true, NOW));
+        updates.finish(Ok(version("999.0.0")), true, NOW, &mut notice);
+        assert!(updates.can_install());
+        assert!(updates.begin(true, true, NOW));
+        updates.finish(Err("offline".into()), true, NOW, &mut notice);
+        assert!(updates.can_install(), "a failed check knows no better");
+        assert!(updates.begin(true, true, NOW));
+        updates.finish(Ok(Version::current()), true, NOW, &mut notice);
+        assert!(!updates.can_install());
+        assert!(updates.status().ends_with("is the latest version."));
+    }
+
+    #[test]
+    fn being_up_to_date_offers_no_update() {
+        let mut updates = Updates {
+            brew: Some("/opt/homebrew/bin/brew".into()),
+            ..Updates::default()
+        };
+        let mut notice = None;
+        assert!(updates.begin(true, true, NOW));
+        updates.finish(Ok(Version::current()), true, NOW, &mut notice);
+        assert!(!updates.can_install());
     }
 
     #[test]

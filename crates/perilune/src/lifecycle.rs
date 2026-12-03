@@ -428,6 +428,14 @@ impl App {
         }
     }
 
+    /// The terminal window last in front, which menu items act on. A hidden quick terminal
+    /// is out of sight, so it is not one.
+    pub(crate) fn front_window(&self) -> Option<window::Id> {
+        self.last_focused
+            .filter(|window| self.windows.contains_key(window) && !self.quick.hidden(*window))
+            .or_else(|| self.regular_windows().next())
+    }
+
     /// Menu items act on the terminal window last in front, even while settings has focus.
     pub(crate) fn on_menu(&mut self, id: &str) -> Task<Message> {
         if let Some(op) = crate::files::actions::MenuOp::from_id(id) {
@@ -451,16 +459,12 @@ impl App {
         {
             return self.close_settings();
         }
-        // A hidden quick terminal is out of sight, so it is no target.
-        let target = self
-            .last_focused
-            .filter(|window| self.windows.contains_key(window) && !self.quick.hidden(*window))
-            .or_else(|| self.regular_windows().next());
-        match (target, action) {
+        match (self.front_window(), action) {
             (Some(window), _) => self.perform(window, action),
             (None, perilune_config::AppAction::Settings) => self.open_settings(),
             // The answer shows once a window opens.
             (None, perilune_config::AppAction::CheckForUpdates) => self.check_for_updates(true),
+            (None, perilune_config::AppAction::InstallUpdate) => self.install_update(None),
             (None, perilune_config::AppAction::NewWindow) => self.open_window(),
             (None, perilune_config::AppAction::Quit) => self.quit(),
             (None, _) => Task::none(),

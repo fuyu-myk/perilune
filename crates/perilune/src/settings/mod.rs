@@ -224,6 +224,8 @@ pub enum SettingsMessage {
     Format(prompt_format::FormatMessage),
     /// Check for updates now, from the Updates section.
     CheckNow,
+    /// Install the newer version a check found, from the Updates section.
+    InstallUpdate,
     Close,
 }
 
@@ -440,6 +442,7 @@ impl App {
         let message = match message {
             SettingsMessage::Close => return self.close_settings(),
             SettingsMessage::CheckNow => return self.check_for_updates(true),
+            SettingsMessage::InstallUpdate => return self.install_update(self.front_window()),
             SettingsMessage::Fetch(message) => return self.on_fetch_page(message),
             SettingsMessage::Format(message) => return self.on_format_editor(message),
             message => message,
@@ -450,6 +453,7 @@ impl App {
         let edits = match message {
             SettingsMessage::Close
             | SettingsMessage::CheckNow
+            | SettingsMessage::InstallUpdate
             | SettingsMessage::Fetch(_)
             | SettingsMessage::Format(_) => Vec::new(),
             SettingsMessage::Page(page) => {

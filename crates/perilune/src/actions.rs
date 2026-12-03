@@ -268,6 +268,7 @@ impl App {
             Quit => return self.quit(),
             CheckForUpdates => return self.check_for_updates(true),
             ViewRelease => self.view_release(),
+            InstallUpdate => return self.install_update(Some(window)),
             Unbound => {}
         }
         Task::none()

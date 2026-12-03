@@ -144,14 +144,21 @@ pub fn shell<'a>(controls: &Controls<'a>, updates: &Updates) -> Vec<Element<'a, 
     ]
 }
 
-/// The version running or the last answer, beside a button that checks at once.
+/// The version running or the last answer, beside a button that checks at once, and one
+/// that installs a newer version found.
 fn check_now<'a>(updates: &Updates) -> Element<'a, Message> {
     let checking = updates.checking();
     let check = button(text(if checking { "Checking…" } else { "Check Now" }).size(13))
         .padding([5, 12])
         .style(button::secondary)
         .on_press_maybe((!checking).then_some(Message::Settings(SettingsMessage::CheckNow)));
+    let install = updates.can_install().then(|| {
+        button(text("Update").size(13))
+            .padding([5, 12])
+            .on_press(Message::Settings(SettingsMessage::InstallUpdate))
+    });
     row![text(updates.status()).size(13).width(Fill), check]
+        .push(install)
         .spacing(12)
         .align_y(iced::Center)
         .into()
