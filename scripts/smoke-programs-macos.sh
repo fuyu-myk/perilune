@@ -2,7 +2,9 @@
 # Runs real programs in a debug Perilune in a throwaway sandbox, as scripts/smoke-macos.sh
 # does for the app itself: vim scrolling a split window inside a scroll region, the app's
 # answers to terminal queries, the mode 47 alternate screen, reverse video with a flash,
-# and, when installed, tmux and Neovim, driven through their own sockets. Each tab's session
+# and, when installed, tmux and Neovim, driven through their own sockets; Neovim must follow
+# the theme from light to dark while it runs, and back to light when the app reopens on it.
+# Each tab's session
 # runs one prepared script, then becomes a shell; a screenshot is taken while each runs, to
 # compare with what the step says it should show. What tmux and Neovim learned of the
 # terminal is written beside the screenshots.
@@ -51,7 +53,12 @@ fi
 exec /bin/zsh -f "\$@"
 SH
 chmod +x "$root/bin/zsh"
-printf '[session]\nshell = "%s"\n' "$root/bin/zsh" > "$root/config.toml"
+# Light, so the step that turns it dark sees Neovim follow.
+config() {
+    printf '[session]\nshell = "%s"\n[theme]\nmode = "%s"\n' "$root/bin/zsh" "$1" \
+        > "$root/config.toml"
+}
+config light
 printf '{"version":1,"windows":[{"tabs":[{"kind":"pane","session":null,"cwd":"%s"}],"active":0}]}' \
     "$root/work" > "$root/data/layout.json"
 
@@ -125,14 +132,28 @@ await() {
     done
 }
 
-target/debug/perilune > "$root/app.log" 2>&1 &
-app=$!
-waited=0
-until [ -n "$("$root/window-id" "$app" Perilune)" ]; do
-    waited=$((waited + 1))
-    [ "$waited" -le 60 ] || fail "no window appeared"
-    sleep 0.25
-done
+launch() {
+    target/debug/perilune >> "$root/app.log" 2>&1 &
+    app=$!
+    waited=0
+    until [ -n "$("$root/window-id" "$app" Perilune)" ]; do
+        waited=$((waited + 1))
+        [ "$waited" -le 60 ] || fail "no window appeared"
+        sleep 0.25
+    done
+}
+
+# Waits up to 10 s for Neovim's background to become $1.
+background_turns() {
+    waited=0
+    until [ "$(nv --remote-expr '&background')" = "$1" ]; do
+        waited=$((waited + 1))
+        [ "$waited" -le 40 ] || fail "nvim's background stayed $(nv --remote-expr '&background') $2"
+        sleep 0.25
+    done
+}
+
+launch
 sleep 3
 alive "launch"
 
@@ -302,7 +323,22 @@ height = 2, border = 'rounded'})<CR>"
     nv --remote-send 'Go'
     sleep 1.5
     shot nvim-lua-float-insert
-    nv --remote-send '<Esc>:qa!<CR>'
+    nv --remote-send '<Esc>'
+    [ "$(nv --remote-expr '&background')" = light ] || fail "nvim did not start light"
+    # Neovim set mode 2031, so it hears the theme turn and asks for the background again.
+    config dark
+    background_turns dark "after the theme turned dark"
+    sleep 1
+    shot nvim-dark-theme
+    # It turns light while no window is attached; the window that reattaches says so.
+    kill "$app"
+    wait "$app" 2>/dev/null || true
+    config light
+    launch
+    background_turns light "after reopening on a light theme"
+    sleep 1
+    shot nvim-reattached-light
+    nv --remote-send ':qa!<CR>'
     sleep 1.5
     alive "nvim quit"
     shot nvim-gone

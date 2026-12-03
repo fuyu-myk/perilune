@@ -5,6 +5,7 @@ What changed in each release. A release's section here is also its notes on GitH
 ## Unreleased
 
 - The palette lists `install-update` only once a check finds a newer version to install.
+- Programs that ask to be told when the colours turn light or dark (mode 2031), as Neovim does, hear when the theme changes, so Neovim follows your Mac between light and dark while it runs. They can also ask which it is now.
 
 ## 0.1.9 (2026-12-02)
 

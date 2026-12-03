@@ -281,6 +281,7 @@ impl Reader {
                     watched.forget();
                     self.show(sender, &bytes, None)
                 }
+                Ok(Some(HostMessage::SnapshotDone)) => self.tell_color_scheme(sender),
                 Ok(Some(HostMessage::CommandFinished(record))) => {
                     events::send(AppEvent::CommandFinished {
                         pane: self.id,
@@ -565,6 +566,31 @@ impl Reader {
                 }
             }
         });
+    }
+
+    /// Tells a program that set mode 2031 whether the colours are light or dark, as they
+    /// may have turned while no window was attached.
+    fn tell_color_scheme(&self, sender: &SessionSender) {
+        if self.viewer {
+            return;
+        }
+        let notice = {
+            let screen = self
+                .screen
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let palette = self
+                .palette
+                .read()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let term = screen.term();
+            crate::colors::color_scheme_on_attach(*term.mode(), term.colors(), &palette)
+        };
+        if let Some(notice) = notice
+            && sender.input(notice.as_bytes()).is_err()
+        {
+            eprintln!("perilune: could not tell a program whether the theme is light or dark");
+        }
     }
 
     fn answer_terminal_events(&self, sender: &SessionSender) {

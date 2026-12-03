@@ -2,8 +2,10 @@
 
 use perilune_config::{ColorRef, Rgb, Theme, Variant};
 use perilune_render::Srgb;
+use perilune_term::alacritty_terminal::term::TermMode;
 use perilune_term::alacritty_terminal::term::color::Colors;
-use perilune_term::alacritty_terminal::vte::ansi::{Color, NamedColor};
+use perilune_term::alacritty_terminal::vte::ansi::{Color, NamedColor, Rgb as VteRgb};
+use perilune_term::color_scheme;
 
 const DIM_FACTOR: f32 = 0.66;
 
@@ -104,6 +106,54 @@ impl RenderPalette {
         };
         self.resolve(Color::Named(named), overrides)
     }
+
+    /// Whether the background, the program's own if it set one, is dark.
+    pub fn is_dark(&self, overrides: &Colors) -> bool {
+        let [r, g, b] = self.query(NamedColor::Background as usize, overrides);
+        color_scheme::is_dark(VteRgb { r, g, b })
+    }
+}
+
+/// The notice for a program that set mode 2031 when a new palette turns its colours from
+/// dark to light or back.
+pub fn color_scheme_notice(
+    mode: TermMode,
+    overrides: &Colors,
+    before: &RenderPalette,
+    after: &RenderPalette,
+) -> Option<String> {
+    let now = after.is_dark(overrides);
+    (mode.contains(TermMode::COLOR_SCHEME_UPDATES) && now != before.is_dark(overrides))
+        .then(|| color_scheme::report(now))
+}
+
+/// What tells a program that set mode 2031 whether the colours are light or dark, for a
+/// window that attaches, as they may have turned while none was.
+pub fn color_scheme_on_attach(
+    mode: TermMode,
+    overrides: &Colors,
+    palette: &RenderPalette,
+) -> Option<String> {
+    mode.contains(TermMode::COLOR_SCHEME_UPDATES)
+        .then(|| color_scheme::report(palette.is_dark(overrides)))
+}
+
+impl crate::app::App {
+    /// Tells programs that set mode 2031 the new palette turned their colours from dark to
+    /// light or back. Sent once the panes answer from it, as Neovim then asks for the
+    /// background again.
+    pub(crate) fn tell_color_scheme(&self, before: &RenderPalette) {
+        for pane in self.panes.values() {
+            let notice = {
+                let screen = pane.screen();
+                let term = screen.term();
+                color_scheme_notice(*term.mode(), term.colors(), before, &self.palette)
+            };
+            if let Some(notice) = notice {
+                pane.send(notice.as_bytes());
+            }
+        }
+    }
 }
 
 pub fn dim(color: Srgb) -> Srgb {
@@ -125,7 +175,6 @@ mod tests {
 
     use perilune_term::alacritty_terminal::event::{Event as TermEvent, EventListener};
     use perilune_term::alacritty_terminal::term::Config;
-    use perilune_term::alacritty_terminal::vte::ansi::Rgb as VteRgb;
     use perilune_term::{Screen, TermSize};
 
     use super::*;
@@ -203,6 +252,61 @@ mod tests {
                 format!("\x1b]12;{}\x07", hex(palette.cursor)),
                 format!("\x1b]4;11;{}\x07", hex(palette.indexed[11])),
             ]
+        );
+    }
+
+    #[test]
+    fn light_or_dark_is_answered_from_the_theme() {
+        let light = RenderPalette::from_theme(&Theme::default_light());
+        let dark = RenderPalette::from_theme(&Theme::default_dark());
+        assert_eq!(answers(&light, b"\x1b[?996n"), ["\x1b[?997;2n"]);
+        assert_eq!(answers(&dark, b"\x1b[?996n"), ["\x1b[?997;1n"]);
+    }
+
+    #[test]
+    fn programs_that_asked_hear_when_the_theme_turns_light_or_dark() {
+        let dark = RenderPalette::from_theme(&Theme::default_dark());
+        let light = RenderPalette::from_theme(&Theme::default_light());
+        let theirs = Colors::default();
+        let asked = TermMode::COLOR_SCHEME_UPDATES;
+        assert_eq!(
+            color_scheme_notice(asked, &theirs, &dark, &light).as_deref(),
+            Some("\x1b[?997;2n")
+        );
+        assert_eq!(
+            color_scheme_notice(asked, &theirs, &light, &dark).as_deref(),
+            Some("\x1b[?997;1n")
+        );
+        assert_eq!(
+            color_scheme_notice(asked, &theirs, &dark, &dark),
+            None,
+            "no change"
+        );
+        assert_eq!(
+            color_scheme_notice(TermMode::empty(), &theirs, &dark, &light),
+            None,
+            "not asked"
+        );
+        let mut own = Colors::default();
+        own[NamedColor::Background] = Some(VteRgb { r: 0, g: 0, b: 0 });
+        assert_eq!(
+            color_scheme_notice(asked, &own, &dark, &light),
+            None,
+            "a background the program set stays dark"
+        );
+    }
+
+    #[test]
+    fn a_window_that_attaches_tells_programs_that_asked_light_or_dark() {
+        let light = RenderPalette::from_theme(&Theme::default_light());
+        let theirs = Colors::default();
+        assert_eq!(
+            color_scheme_on_attach(TermMode::COLOR_SCHEME_UPDATES, &theirs, &light).as_deref(),
+            Some("\x1b[?997;2n")
+        );
+        assert_eq!(
+            color_scheme_on_attach(TermMode::empty(), &theirs, &light),
+            None
         );
     }
 }

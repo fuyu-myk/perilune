@@ -25,6 +25,9 @@ model where it lives, rather than around it. Each file changed here says so at i
   cursor save mode 1048 work, and DECRQM reports 47 and 1047; only 1049 did before.
 - `src/term/mod.rs`: reverse video for the whole screen (DECSCNM, mode 5) is kept as
   `TermMode::REVERSE_VIDEO`, reported by DECRQM and cleared by a reset; Perilune draws it.
+- `src/term/mod.rs`: mode 2031, which asks to be told when the colours turn from dark to light
+  or back, is kept as `TermMode::COLOR_SCHEME_UPDATES` and reported by DECRQM; Perilune
+  sends the notices.
 - `src/term/mod.rs`: `inactive_grid()` and `scroll_region()` read the screen not in use and the
   scrolling region without changing anything; a region set past the bottom of the screen is
   ignored, as xterm ignores it, rather than left empty; and a cursor restored above the region

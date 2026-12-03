@@ -40,6 +40,8 @@ const ALTERNATE_SCREEN: u16 = 47;
 const ALTERNATE_SCREEN_CLEARED: u16 = 1047;
 /// Saves the cursor when set and restores it when reset, as DECSC and DECRC do.
 const SAVE_CURSOR: u16 = 1048;
+/// Asks to be told when the terminal's colours turn from dark to light or back.
+const COLOR_SCHEME_UPDATES: u16 = 2031;
 
 /// Minimum number of columns.
 ///
@@ -90,6 +92,8 @@ bitflags! {
         const REPORT_ASSOCIATED_TEXT  = 1 << 22;
         /// DECSCNM: the whole screen drawn in reverse video, as a visual bell flashes it.
         const REVERSE_VIDEO           = 1 << 23;
+        /// Mode 2031: the program is told when the colours turn from dark to light or back.
+        const COLOR_SCHEME_UPDATES    = 1 << 24;
         const MOUSE_MODE              = Self::MOUSE_REPORT_CLICK.bits() | Self::MOUSE_MOTION.bits() | Self::MOUSE_DRAG.bits();
         const KITTY_KEYBOARD_PROTOCOL = Self::DISAMBIGUATE_ESC_CODES.bits()
                                       | Self::REPORT_EVENT_TYPES.bits()
@@ -2041,6 +2045,7 @@ impl<T: EventListener> Handler for Term<T> {
                         self.mode.insert(TermMode::REVERSE_VIDEO);
                         self.mark_fully_damaged();
                     },
+                    COLOR_SCHEME_UPDATES => self.mode.insert(TermMode::COLOR_SCHEME_UPDATES),
                     _ => debug!("Ignoring unknown mode {mode} in set_private_mode"),
                 }
                 return;
@@ -2113,6 +2118,7 @@ impl<T: EventListener> Handler for Term<T> {
                         self.mode.remove(TermMode::REVERSE_VIDEO);
                         self.mark_fully_damaged();
                     },
+                    COLOR_SCHEME_UPDATES => self.mode.remove(TermMode::COLOR_SCHEME_UPDATES),
                     _ => debug!("Ignoring unknown mode {mode} in unset_private_mode"),
                 }
                 return;
@@ -2205,6 +2211,9 @@ impl<T: EventListener> Handler for Term<T> {
             },
             PrivateMode::Unknown(REVERSE_VIDEO) => {
                 self.mode.contains(TermMode::REVERSE_VIDEO).into()
+            },
+            PrivateMode::Unknown(COLOR_SCHEME_UPDATES) => {
+                self.mode.contains(TermMode::COLOR_SCHEME_UPDATES).into()
             },
             PrivateMode::Unknown(_) => ModeState::NotSupported,
         };

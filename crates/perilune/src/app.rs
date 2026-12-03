@@ -702,11 +702,13 @@ impl App {
     pub fn apply_theme(&mut self) {
         match self.config.theme_for(self.system_variant, &self.paths) {
             Ok(theme) => {
-                self.palette = RenderPalette::from_theme(&theme);
+                let before =
+                    std::mem::replace(&mut self.palette, RenderPalette::from_theme(&theme));
                 self.file_icons = crate::files::icons::Icons::new(&self.palette);
                 if let Ok(mut shared) = self.shared_palette.write() {
                     *shared = self.palette.clone();
                 }
+                self.tell_color_scheme(&before);
                 self.iced_theme = crate::chrome::iced_theme(&theme);
                 self.theme = theme;
             }

@@ -134,6 +134,11 @@ mod tests {
             [[1, 1, 1], [2, 2, 2], [1, 1, 1]]
         );
         assert_eq!(
+            answer(&mut screen, b"\x1b[?996n"),
+            [[2, 2, 2]],
+            "light or dark is told from the background"
+        );
+        assert_eq!(
             answer(&mut screen, b"\x1b]11;#0a0b0c\x07\x1b]11;?\x07"),
             [[10, 11, 12]]
         );

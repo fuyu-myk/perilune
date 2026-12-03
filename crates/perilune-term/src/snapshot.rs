@@ -322,7 +322,7 @@ fn place(out: &mut String, line: i32, column: usize, rows_above: usize) {
 fn state_tail<L>(term: &Term<L>, region: Option<ScrollRegion>) -> String {
     let mut out = String::new();
     let mode = *term.mode();
-    let toggles: [(TermMode, &str, &str); 15] = [
+    let toggles: [(TermMode, &str, &str); 16] = [
         (TermMode::APP_CURSOR, "\x1b[?1h", ""),
         (TermMode::REVERSE_VIDEO, "\x1b[?5h", ""),
         (TermMode::APP_KEYPAD, "\x1b=", ""),
@@ -333,6 +333,7 @@ fn state_tail<L>(term: &Term<L>, region: Option<ScrollRegion>) -> String {
         (TermMode::SGR_MOUSE, "\x1b[?1006h", ""),
         (TermMode::BRACKETED_PASTE, "\x1b[?2004h", ""),
         (TermMode::FOCUS_IN_OUT, "\x1b[?1004h", ""),
+        (TermMode::COLOR_SCHEME_UPDATES, "\x1b[?2031h", ""),
         (TermMode::INSERT, "\x1b[4h", ""),
         (TermMode::LINE_FEED_NEW_LINE, "\x1b[20h", ""),
         (TermMode::ALTERNATE_SCROLL, "", "\x1b[?1007l"),

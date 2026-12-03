@@ -45,6 +45,8 @@ pub enum Piece {
     VersionQuery,
     /// DECXCPR, `CSI ? 6 n`, which asks where the cursor is and on which page.
     ExtendedCursorQuery,
+    /// `CSI ? 996 n`, which asks whether the terminal is light or dark.
+    ColorSchemeQuery,
     /// Everything after `ESC P $ q`, up to the terminator: the setting DECRQSS asks for.
     StatusRequest(Vec<u8>),
     /// XTSMGRAPHICS, `CSI ? item ; action ; value S`, which asks about images.
@@ -165,6 +167,7 @@ fn control_sequence(rest: &[u8]) -> Found {
             Found::Lifted(Piece::VersionQuery, len)
         }
         (Some(b'?'), b'n') if params == b"6" => Found::Lifted(Piece::ExtendedCursorQuery, len),
+        (Some(b'?'), b'n') if params == b"996" => Found::Lifted(Piece::ColorSchemeQuery, len),
         (Some(b'?'), b'S') => {
             let mut values = params.split(|byte| *byte == b';').map(first_value);
             match (values.next(), values.next()) {
@@ -482,6 +485,7 @@ mod tests {
                     Piece::DeviceAttributes => "attributes?".to_owned(),
                     Piece::VersionQuery => "version?".to_owned(),
                     Piece::ExtendedCursorQuery => "cursor-page?".to_owned(),
+                    Piece::ColorSchemeQuery => "scheme?".to_owned(),
                     Piece::StatusRequest(body) => {
                         format!("status:{}", String::from_utf8_lossy(&body))
                     }

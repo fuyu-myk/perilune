@@ -7,6 +7,7 @@ use super::*;
 mod cursor;
 mod extent;
 mod modes;
+mod scheme;
 mod sixel;
 
 /// Collects what the screen would write back to the program.
