@@ -22,7 +22,7 @@ const STATUS_REQUEST: &[u8] = b"\x1bP$q";
 const MAX_STATUS_REQUEST: usize = 32;
 /// DECID, an old way to ask for the device attributes.
 const IDENTIFY: &[u8] = b"\x1bZ";
-/// Longer Sixel introducers are left to the parser.
+/// Longer Sixel introducers, and control sequences other than SGR, are left to the parser.
 const MAX_INTRODUCER: usize = 24;
 /// Longer control sequences are left to the parser. Room for an SGR that sets every
 /// attribute and three colours.
@@ -151,6 +151,10 @@ fn control_sequence(rest: &[u8]) -> Found {
         };
     };
     let end = start + offset;
+    // Only an SGR, which may hold an overline, is read past the window kept for the rest.
+    if end >= MAX_INTRODUCER && rest[end] != b'm' {
+        return Found::Other;
+    }
     let params = &rest[start..end];
     let len = end + 1;
     let first = || {
@@ -522,6 +526,18 @@ mod tests {
                 "rewritten:\x1b[1m\x1b[?53053h",
                 "text:c"
             ]
+        );
+    }
+
+    #[test]
+    fn only_an_sgr_is_read_past_the_introducer_window() {
+        let values = ["2"; 33].join(";");
+        let long = format!("\x1b[{values}r");
+        assert!(long.len() <= MAX_CONTROL_SEQUENCE);
+        assert_eq!(
+            run(&[long.as_bytes()]),
+            [format!("text:{long}")],
+            "the parser ignores a region of 33 values, so it is not kept"
         );
     }
 
