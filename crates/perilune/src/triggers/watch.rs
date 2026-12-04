@@ -515,6 +515,8 @@ mod tests {
     #[test]
     fn short_lines_in_a_wide_pane_are_all_checked() {
         let mut watched = Watched::new(250, 50, 1000, &[reporting("FAIL")]);
+        // The bytes are what count here; a busy machine must not run out the clock.
+        watched.state.limit = Some(Duration::from_secs(60));
         for chunk in 0..200 {
             let lines = (0..150).map(|n| match n {
                 40 => "FAIL x\r\n".to_owned(),
