@@ -44,6 +44,8 @@ pub struct VirtualTerminal {
     paths: Paths,
     id: SessionId,
     detached: bool,
+    /// Every byte of output since `record_output`, for tests that look at the sequences.
+    recorded: Option<Vec<u8>>,
 }
 
 /// Sessions outlive their clients by design, so a failing test must end its own.
@@ -125,6 +127,7 @@ impl VirtualTerminal {
             paths: paths.clone(),
             id,
             detached: false,
+            recorded: None,
         }
     }
 
@@ -165,6 +168,9 @@ impl VirtualTerminal {
             }
             _ => return false,
         };
+        if let Some(recorded) = &mut self.recorded {
+            recorded.extend_from_slice(&bytes);
+        }
         let markers = &mut self.markers;
         self.screen
             .feed(&bytes, |_, _, marker| markers.extend(marker.cloned()));
@@ -348,6 +354,16 @@ impl VirtualTerminal {
     pub fn assert_mark_key_hidden(&mut self) {
         self.type_line("echo mark-key-$(env | grep -c PERILUNE_MARK_KEY)");
         self.wait_for("mark-key-0\n");
+    }
+
+    /// Keeps every byte of output from now on.
+    pub fn record_output(&mut self) {
+        self.recorded = Some(Vec::new());
+    }
+
+    /// The output since `record_output`.
+    pub fn recorded(&self) -> &[u8] {
+        self.recorded.as_deref().unwrap_or_default()
     }
 
     pub fn type_line(&mut self, line: &str) {
