@@ -182,6 +182,11 @@ pub fn safety<'a>(controls: &Controls<'a>) -> Vec<Element<'a, Message>> {
                     Field::Osc52,
                     &["ask", "allow", "deny"],
                 ),
+                controls.choice(
+                    "Programs reading the clipboard",
+                    Field::Osc52Read,
+                    &["ask", "allow", "deny"],
+                ),
             ],
         ),
     ]

@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use iced::{Task, window};
 use perilune_client::{Connection, SessionSender, live_sessions};
-use perilune_config::{ClipboardWrites, CloseBehavior};
+use perilune_config::{ClipboardAccess, CloseBehavior};
 use perilune_proto::{ClientMessage, SessionId};
 
 use crate::app::{App, Message};
@@ -293,6 +293,9 @@ impl App {
                 }
             }
             AppEvent::ClipboardWrite { pane, text } => return self.on_clipboard_write(pane, text),
+            AppEvent::ClipboardRead { pane, answer } => {
+                return self.on_clipboard_read(pane, answer);
+            }
             AppEvent::Bell(pane) => return self.attention_for(pane),
             // A remote pane's request names a session on its own host.
             AppEvent::OpenSession { pane, session } => {
@@ -395,13 +398,13 @@ impl App {
             return Task::none();
         };
         match (policy, state.clipboard) {
-            (ClipboardWrites::Allow, _) | (ClipboardWrites::Ask, ClipboardPermission::Allowed) => {
+            (ClipboardAccess::Allow, _) | (ClipboardAccess::Ask, ClipboardPermission::Allowed) => {
                 iced::clipboard::write(text)
             }
-            (ClipboardWrites::Deny, _) | (ClipboardWrites::Ask, ClipboardPermission::Denied) => {
+            (ClipboardAccess::Deny, _) | (ClipboardAccess::Ask, ClipboardPermission::Denied) => {
                 Task::none()
             }
-            (ClipboardWrites::Ask, ClipboardPermission::Ask) => {
+            (ClipboardAccess::Ask, ClipboardPermission::Ask) => {
                 if let Some(window) = self.visible_window_of(pane)
                     && !self.overlays.contains_key(&window)
                 {
@@ -414,7 +417,7 @@ impl App {
     }
 
     /// The window showing this pane right now, so a prompt is never about something out of view.
-    fn visible_window_of(&self, pane: PaneId) -> Option<window::Id> {
+    pub(crate) fn visible_window_of(&self, pane: PaneId) -> Option<window::Id> {
         let (window, tab) = crate::workspace::find_window(self.windows.iter(), pane)?;
         (self.windows.get(&window)?.active == tab).then_some(window)
     }

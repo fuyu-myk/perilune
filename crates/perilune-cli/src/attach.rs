@@ -56,6 +56,7 @@ pub fn attach_id(paths: &Paths, id: SessionId, scrollback: bool) -> Result<ExitC
     let (sender, mut receiver) = connection.attach(request)?;
     let guard = TerminalGuard::enter()?;
     spawn_input_relay(sender.clone(), detach_key, || true);
+    let answers = sender.clone();
     spawn_signal_relay(sender)?;
 
     let mut stdout = io::stdout().lock();
@@ -65,6 +66,12 @@ pub fn attach_id(paths: &Paths, id: SessionId, scrollback: bool) -> Result<ExitC
             Ok(Some(HostMessage::Snapshot(bytes) | HostMessage::Output(bytes))) => {
                 stdout.write_all(&filter.filter(&bytes))?;
                 stdout.flush()?;
+                // Reads kept from this terminal's clipboard are answered as empty; one that
+                // cannot be sent means the link is gone.
+                let refused = filter.take_refused();
+                if !refused.iter().all(|answer| answers.input(answer).is_ok()) {
+                    break Outcome::Detached;
+                }
             }
             Ok(Some(HostMessage::Exited(status))) => {
                 break Outcome::Exited(status.code.unwrap_or(1));

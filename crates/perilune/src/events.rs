@@ -54,6 +54,11 @@ pub enum AppEvent {
         pane: PaneId,
         text: String,
     },
+    /// A program asked for the clipboard (OSC 52); `answer` makes its reply from the text.
+    ClipboardRead {
+        pane: PaneId,
+        answer: crate::clipboard_read::ClipboardAnswer,
+    },
     Bell(PaneId),
     CommandFinished {
         pane: PaneId,
@@ -150,6 +155,7 @@ impl fmt::Debug for AppEvent {
             Self::Title { pane, .. } => write!(f, "Title({pane})"),
             Self::WorkingDirectory { pane, .. } => write!(f, "WorkingDirectory({pane})"),
             Self::ClipboardWrite { pane, .. } => write!(f, "ClipboardWrite({pane})"),
+            Self::ClipboardRead { pane, .. } => write!(f, "ClipboardRead({pane})"),
             Self::Bell(pane) => write!(f, "Bell({pane})"),
             Self::CommandFinished { pane, .. } => write!(f, "CommandFinished({pane})"),
             Self::LastOutput { pane, .. } => write!(f, "LastOutput({pane})"),

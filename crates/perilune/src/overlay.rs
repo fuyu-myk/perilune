@@ -23,6 +23,11 @@ pub enum Overlay {
         pane: PaneId,
         text: String,
     },
+    /// A program asks to read the clipboard.
+    ClipboardRead {
+        pane: PaneId,
+        answer: crate::clipboard_read::ClipboardAnswer,
+    },
     ConfirmEnd {
         pane: PaneId,
         job: String,
@@ -64,6 +69,7 @@ impl Overlay {
                 other,
                 Overlay::Search(_)
                     | Overlay::Clipboard { .. }
+                    | Overlay::ClipboardRead { .. }
                     | Overlay::Trash {
                         outside_home: true,
                         ..
@@ -165,6 +171,9 @@ impl App {
                 }
                 iced::clipboard::write(text)
             }
+            Some(Overlay::ClipboardRead { pane, answer }) => {
+                self.allow_clipboard_read(pane, answer)
+            }
             Some(Overlay::ConfirmEnd { pane, .. }) => self.close_pane(pane, Closing::End),
             Some(Overlay::Trash { paths, .. }) => self.trash_paths(window, paths),
             Some(Overlay::Open { paths, .. }) => {
@@ -245,6 +254,9 @@ impl App {
                 if let Some(pane) = self.panes.get_mut(&pane) {
                     pane.clipboard = ClipboardPermission::Denied;
                 }
+            }
+            Some(Overlay::ClipboardRead { pane, answer }) => {
+                self.refuse_clipboard_read(pane, answer)
             }
             // The group's name is saved once its panel closes.
             Some(Overlay::GroupPanel(_)) => self.save_layout(),

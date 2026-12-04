@@ -12,9 +12,9 @@ use std::sync::Arc;
 use super::extract::MAX_SEQUENCE;
 use super::{After, Graphics, Outcome, Placement, Room, Size, decode};
 
-/// The reply to primary device attributes: a VT220-class terminal with Sixel (4) and
-/// ANSI colour (22).
-pub const DEVICE_ATTRIBUTES: &str = "\x1b[?62;4;22c";
+/// The reply to primary device attributes: a VT220-class terminal with Sixel (4), ANSI
+/// colour (22) and the clipboard by OSC 52 (52), which Neovim looks for over ssh.
+pub const DEVICE_ATTRIBUTES: &str = "\x1b[?62;4;22;52c";
 
 /// Colour registers an image has, as many as xterm's maximum.
 const REGISTERS: usize = 1024;

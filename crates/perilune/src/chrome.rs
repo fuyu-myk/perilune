@@ -514,6 +514,15 @@ pub(crate) fn overlay_dialog(app: &App, window: window::Id, overlay: &Overlay) -
                 hint: "Allowing lasts for this session · Esc denies",
             }
         }
+        Overlay::ClipboardRead { .. } => Dialog {
+            title: "Allow reading the clipboard?".to_owned(),
+            detail: "A program in this pane wants to read what is on your clipboard.".to_owned(),
+            preview: None,
+            confirm: "Allow",
+            tone: Tone::Accent,
+            cancel: "Deny",
+            hint: "Allowing lasts for this session · Esc denies",
+        },
         Overlay::ConfirmEnd { job, .. } => Dialog {
             title: "End this session?".to_owned(),
             detail: format!("{job} is still running and will be stopped."),

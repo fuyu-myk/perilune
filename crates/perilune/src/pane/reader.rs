@@ -57,7 +57,7 @@ pub(super) struct Reader {
     pub(super) viewer: bool,
     /// The host told this connection about viewers, so it takes answers to queries as
     /// replies, which count even while a viewer types.
-    pub(super) replies: Cell<bool>,
+    pub(super) replies: Arc<AtomicBool>,
     /// What a viewer pane tells its session, so it is known again when it reconnects.
     pub(super) token: u64,
     /// The names the session's host says its machine went by, which its shell may still
@@ -163,7 +163,7 @@ impl Reader {
                     .watch(perilune_client::Timings::default(), wakes);
             }
             let since = Instant::now();
-            self.replies.set(false);
+            self.replies.store(false, Ordering::Release);
             self.screen
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -322,7 +322,7 @@ impl Reader {
                     self.take_size(size);
                 }
                 Ok(Some(HostMessage::Viewers(viewers))) => {
-                    self.replies.set(true);
+                    self.replies.store(true, Ordering::Release);
                     events::send(AppEvent::Watch(self.id, WatchNews::Viewers(viewers)));
                 }
                 Ok(Some(HostMessage::Control(held))) => {
@@ -521,7 +521,7 @@ impl Reader {
     /// An answer to a query: a reply where the host takes them, which counts even while a
     /// viewer types, and keys otherwise.
     pub(super) fn answer(&self, reply: String) -> ClientMessage {
-        if self.replies.get() {
+        if self.replies.load(Ordering::Acquire) {
             ClientMessage::Reply(reply.into_bytes())
         } else {
             ClientMessage::Input(reply.into_bytes())
@@ -653,6 +653,13 @@ impl Reader {
                     events::send(AppEvent::Title {
                         pane: self.id,
                         title: None,
+                    });
+                    None
+                }
+                TermEvent::ClipboardLoad(_, answer) if !self.viewer => {
+                    events::send(AppEvent::ClipboardRead {
+                        pane: self.id,
+                        answer,
                     });
                     None
                 }

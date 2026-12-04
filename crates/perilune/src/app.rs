@@ -52,6 +52,8 @@ pub enum Message {
     TypeText(PaneId, String),
     Composing(PaneId, bool),
     Paste(PaneId, Option<String>),
+    /// The answer to a program's read of the clipboard.
+    ClipboardAnswer(PaneId, String),
     Overlay(window::Id, crate::overlay::OverlayMessage),
     Settings(crate::settings::SettingsMessage),
     TitlebarHeight(window::Id, f32),
@@ -498,6 +500,7 @@ impl App {
                 Task::none()
             }
             Message::Paste(pane, text) => self.on_paste(pane, text),
+            Message::ClipboardAnswer(pane, text) => self.on_clipboard_answer(pane, text),
             Message::Overlay(window, message) => self.on_overlay(window, message),
             Message::Settings(message) => self.on_settings(message),
             Message::LastOutput(_, Ok(Some(text))) => iced::clipboard::write(text),
@@ -555,7 +558,7 @@ impl App {
                 blinking: self.config.app.cursor.blink,
             },
             kitty_keyboard: true,
-            osc52: Osc52::OnlyCopy,
+            osc52: Osc52::CopyPaste,
             ..TermConfig::default()
         }
     }

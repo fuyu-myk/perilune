@@ -20,7 +20,7 @@ A native terminal for macOS and Linux whose panes are persistent sessions. Close
 - **Sessions that outlive windows.** Each session is its own small host process that owns one PTY. Closing detaches; `peri` reaches the same sessions from any other terminal or over SSH.
 - **Tabs and splits drawn natively**, on a GPU grid renderer with font fallback, emoji, wide characters, selection, scrollback search, clickable links and images over the Kitty graphics protocol, iTerm2's inline images or Sixel.
 - **A fast prompt that never blocks typing.** Directory, git, exit status, duration, clock and user@host over SSH on a two-line layout; slow git status is computed in the background and repaints in place.
-- **Safety by default.** Destructive commands are previewed before they run, risky pastes need confirmation, secrets stay out of history, untrusted repositories and project files never run code, and programs cannot read your clipboard.
+- **Safety by default.** Destructive commands are previewed before they run, risky pastes need confirmation, secrets stay out of history, untrusted repositories and project files never run code, and programs ask before they read or write your clipboard.
 - **One declarative config** for the app, prompt, theme and keys, with a settings screen that edits the same file, hot reload, eight built-in themes and sandboxed WASM plugins.
 
 ## Install

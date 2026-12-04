@@ -1,5 +1,6 @@
-//! Output relayed to another terminal, minus requests to read that terminal's clipboard.
-//! Answered, such a request would arrive as input to the program that asked.
+//! Output relayed to another terminal, minus requests to read that terminal's clipboard,
+//! which would let a program read it without Perilune asking. Each is answered as an
+//! empty clipboard instead, so the program does not wait.
 
 const PREFIX: &[u8] = b"\x1b]52;";
 const MAX_PENDING: usize = 64 * 1024;
@@ -9,6 +10,7 @@ const ESC: u8 = 0x1b;
 #[derive(Debug, Default)]
 pub struct ClipboardReadFilter {
     pending: Vec<u8>,
+    refused: Vec<Vec<u8>>,
 }
 
 impl ClipboardReadFilter {
@@ -43,15 +45,34 @@ impl ClipboardReadFilter {
                 break;
             };
             let payload = &rest[PREFIX.len()..PREFIX.len() + payload_len];
-            let reads_clipboard =
-                payload.splitn(2, |byte| *byte == b';').nth(1) == Some(b"?".as_slice());
-            if !reads_clipboard {
+            let mut fields = payload.splitn(2, |byte| *byte == b';');
+            let selection = fields.next().unwrap_or_default();
+            if fields.next() == Some(b"?".as_slice()) {
+                let ended_by_bell = rest[PREFIX.len() + payload_len] == BEL;
+                self.refused.push(empty_answer(selection, ended_by_bell));
+            } else {
                 out.extend_from_slice(&rest[..PREFIX.len() + sequence_len]);
             }
             index += PREFIX.len() + sequence_len;
         }
         out
     }
+}
+
+impl ClipboardReadFilter {
+    /// The answers to the reads taken out since last asked, to send the program.
+    pub fn take_refused(&mut self) -> Vec<Vec<u8>> {
+        std::mem::take(&mut self.refused)
+    }
+}
+
+/// An empty clipboard for `selection`, ended as the read was.
+fn empty_answer(selection: &[u8], ended_by_bell: bool) -> Vec<u8> {
+    let mut answer = PREFIX.to_vec();
+    answer.extend_from_slice(selection);
+    answer.push(b';');
+    answer.extend_from_slice(if ended_by_bell { b"\x07" } else { b"\x1b\\" });
+    answer
 }
 
 /// Length of the payload and of payload plus terminator, once one has arrived.
@@ -88,6 +109,20 @@ mod tests {
     fn clipboard_reads_are_dropped_and_writes_kept() {
         assert_eq!(run(&[b"a\x1b]52;c;?\x07b"]), b"ab");
         assert_eq!(run(&[b"a\x1b]52;c;aGk=\x1b\\b"]), b"a\x1b]52;c;aGk=\x1b\\b");
+    }
+
+    #[test]
+    fn each_read_taken_out_is_answered_empty_ended_as_it_was() {
+        let mut filter = ClipboardReadFilter::default();
+        assert_eq!(
+            filter.filter(b"\x1b]52;c;?\x07\x1b]52;c;aGk=\x07\x1b]52;p;?\x1b\\"),
+            b"\x1b]52;c;aGk=\x07"
+        );
+        assert_eq!(
+            filter.take_refused(),
+            [b"\x1b]52;c;\x07".to_vec(), b"\x1b]52;p;\x1b\\".to_vec()]
+        );
+        assert!(filter.take_refused().is_empty());
     }
 
     #[test]

@@ -8,6 +8,7 @@ mod app;
 mod binaries;
 mod blocks;
 mod chrome;
+mod clipboard_read;
 mod colors;
 mod copy_mode;
 mod dialog;

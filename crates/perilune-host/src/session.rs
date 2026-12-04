@@ -12,7 +12,7 @@ use perilune_proto::{
 };
 use perilune_pty::{Pty, PtySize};
 use perilune_term::alacritty_terminal::event::{Event as TermEvent, EventListener, WindowSize};
-use perilune_term::alacritty_terminal::term::Config as TermConfig;
+use perilune_term::alacritty_terminal::term::{Config as TermConfig, Osc52};
 use perilune_term::alacritty_terminal::vte::ansi::Rgb;
 use perilune_term::{
     Marker, OutputCapture, Screen, SnapshotOptions, TermSize, host_modes, sanitize_title,
@@ -259,6 +259,7 @@ impl Session {
         let term_config = TermConfig {
             scrolling_history: config.scrollback,
             kitty_keyboard: true,
+            osc52: Osc52::CopyPaste,
             ..TermConfig::default()
         };
         let size = TermSize::new(config.size.cols.into(), config.size.rows.into());
@@ -482,6 +483,8 @@ impl Session {
                 }
                 TermEvent::ColorSchemeRequest => self.answer_color_scheme(),
                 TermEvent::SizeReportRequest => self.report_size(self.size),
+                // The host has no clipboard: with no owner to ask, it is empty.
+                TermEvent::ClipboardLoad(_, format) => self.answer_query(format("").into_bytes()),
                 TermEvent::TextAreaSizeRequest(format) => {
                     let reply = format(self.window_size());
                     self.answer_query(reply.into_bytes());

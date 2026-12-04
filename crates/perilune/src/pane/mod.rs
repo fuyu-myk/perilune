@@ -12,7 +12,9 @@ use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 
 use perilune_client::{SessionSender, SpawnOptions};
 use perilune_config::Paths;
-use perilune_proto::{HostAlias, ProxyRequest, SessionId, SessionInfo, SessionName, WinSize};
+use perilune_proto::{
+    ClientMessage, HostAlias, ProxyRequest, SessionId, SessionInfo, SessionName, WinSize,
+};
 use perilune_safety::text::strip;
 use perilune_term::alacritty_terminal::event::{Event as TermEvent, EventListener};
 use perilune_term::alacritty_terminal::grid::Dimensions;
@@ -117,6 +119,8 @@ pub struct Pane {
     attaching: Option<SessionId>,
     pub size: WinSize,
     pub clipboard: ClipboardPermission,
+    /// Whether programs in this pane may read the clipboard, once asked.
+    pub clipboard_read: ClipboardPermission,
     pub scroll_remainder: f32,
     pub selection_anchor: Option<SelectionAnchor>,
     pub copy: crate::copy_mode::CopyState,
@@ -129,6 +133,8 @@ pub struct Pane {
     /// The alternate screen is up, as full-screen programs use.
     tui: Arc<AtomicBool>,
     reported_size: Arc<Mutex<WinSize>>,
+    /// Whether the host takes answers to queries as replies, as the reader learns it.
+    replies: Arc<AtomicBool>,
     triggers: SharedRules,
     highlights: Mutex<HighlightCache>,
     /// Lines that matched triggers, until the app takes them.
@@ -204,6 +210,7 @@ impl Pane {
             Origin::New(_) | Origin::Attach(_) | Origin::Remote(_) => None,
         };
         let reported_size = Arc::new(Mutex::new(size));
+        let replies = Arc::new(AtomicBool::new(false));
         let running = Arc::new(AtomicBool::new(false));
         let tui = Arc::new(AtomicBool::new(false));
         let hits = Arc::new(Mutex::new(Vec::new()));
@@ -227,7 +234,7 @@ impl Pane {
             hits: Arc::clone(&hits),
             login_path: options.login_path,
             viewer: watching.is_some(),
-            replies: Cell::default(),
+            replies: Arc::clone(&replies),
             token: watching.as_ref().map_or(0, |watching| watching.token),
             local_names: RefCell::default(),
         };
@@ -251,6 +258,7 @@ impl Pane {
             tui,
             size,
             clipboard: ClipboardPermission::Ask,
+            clipboard_read: ClipboardPermission::Ask,
             scroll_remainder: 0.0,
             selection_anchor: None,
             copy: crate::copy_mode::CopyState::default(),
@@ -258,6 +266,7 @@ impl Pane {
             new_session,
             released,
             reported_size,
+            replies,
             triggers: options.triggers,
             highlights: Mutex::default(),
             hits,
@@ -354,6 +363,22 @@ impl Pane {
                 self.held().hold(bytes, Moment::now());
             }
             None => {}
+        }
+    }
+
+    /// Answers what the pane's program asked, as the screen answers its queries: a reply
+    /// once the host takes them, else keys. Nothing goes while reconnecting.
+    pub fn answer(&self, bytes: Vec<u8>) {
+        let Some(sender) = &self.sender else {
+            return;
+        };
+        let sent = if self.replies.load(Ordering::Acquire) {
+            sender.send(&ClientMessage::Reply(bytes))
+        } else {
+            sender.input(&bytes)
+        };
+        if sent.is_err() {
+            eprintln!("perilune: could not answer the session");
         }
     }
 

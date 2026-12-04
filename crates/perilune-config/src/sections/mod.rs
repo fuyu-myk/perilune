@@ -402,7 +402,7 @@ impl Default for PasteConfig {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
-pub enum ClipboardWrites {
+pub enum ClipboardAccess {
     /// Ask once per session.
     Ask,
     Allow,
@@ -412,14 +412,18 @@ pub enum ClipboardWrites {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, default)]
 pub struct ClipboardConfig {
-    /// What to do when a program writes to the clipboard with OSC 52. Reading is never allowed.
-    pub osc52: ClipboardWrites,
+    /// What to do when a program writes to the clipboard with OSC 52.
+    pub osc52: ClipboardAccess,
+    /// What to do when a program reads the clipboard with OSC 52. A read not allowed is
+    /// answered as an empty clipboard, so the program does not wait.
+    pub osc52_read: ClipboardAccess,
 }
 
 impl Default for ClipboardConfig {
     fn default() -> Self {
         Self {
-            osc52: ClipboardWrites::Ask,
+            osc52: ClipboardAccess::Ask,
+            osc52_read: ClipboardAccess::Ask,
         }
     }
 }

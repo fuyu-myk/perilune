@@ -197,7 +197,7 @@ mod tests {
             login_path: crate::login_path::LoginPath::inherited(),
             remote: false,
             viewer,
-            replies: Cell::default(),
+            replies: Arc::default(),
             token: 7,
             local_names: std::cell::RefCell::default(),
         }
@@ -272,21 +272,21 @@ mod tests {
         let reader = reader(false);
         let answer = || reader.answer("\x1b[?1;2c".to_owned());
         assert_eq!(answer(), ClientMessage::Input(b"\x1b[?1;2c".to_vec()));
-        reader.replies.set(true);
+        reader.replies.store(true, Ordering::Relaxed);
         assert_eq!(answer(), ClientMessage::Reply(b"\x1b[?1;2c".to_vec()));
     }
 
     #[test]
     fn light_or_dark_is_answered_as_keys_even_to_a_host_that_takes_replies() {
         let reader = reader(false);
-        reader.replies.set(true);
+        reader.replies.store(true, Ordering::Relaxed);
         *reader.palette.write().unwrap() = RenderPalette::from_theme(&Theme::default_dark());
         reader.feed(b"\x1b[?996n\x1b[c", None);
         assert_eq!(
             reader.answers(),
             [
                 ClientMessage::Input(b"\x1b[?997;1n".to_vec()),
-                ClientMessage::Reply(b"\x1b[?62;4;22c".to_vec()),
+                ClientMessage::Reply(b"\x1b[?62;4;22;52c".to_vec()),
             ]
         );
         *reader.palette.write().unwrap() = RenderPalette::from_theme(&Theme::default_light());
@@ -303,7 +303,7 @@ mod tests {
     #[test]
     fn modes_the_host_must_know_are_answered_as_unknown_for_the_host_to_confirm() {
         let reader = reader(false);
-        reader.replies.set(true);
+        reader.replies.store(true, Ordering::Relaxed);
         reader.feed(b"\x1b[?2048$p\x1b[?2048h\x1b[?2048$p\x1b[?2031$p", None);
         assert_eq!(
             reader.answers(),

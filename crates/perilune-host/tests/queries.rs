@@ -214,3 +214,57 @@ fn light_or_dark_is_answered_once_while_a_viewer_has_control() {
     owner.send(&ClientMessage::Reply(b"\x1b[?1;2c".to_vec()));
     viewer.read_until("schemes=1;attributes=no;");
 }
+
+/// Asks for the clipboard after `go`, then prints what came back, escapes left out.
+const READS_CLIPBOARD: &str = r#"stty -icanon -echo; IFS= read -r line; printf '\033]52;c;?\033\\'; seen=''
+while IFS= read -r -t 1 -n 1 ch; do seen="$seen$ch"; done
+printf 'got=%s;\n' "$(printf %s "$seen" | tr -d '\033')"
+sleep 30"#;
+
+fn asks_clipboard(message: &HostMessage) -> bool {
+    matches!(message, HostMessage::Output(bytes) if bytes.windows(6).any(|window| window == b"52;c;?"))
+}
+
+#[test]
+fn a_clipboard_read_with_no_owner_is_answered_empty_by_the_host() {
+    let mut sandbox = Sandbox::new();
+    let id = running(&mut sandbox, READS_CLIPBOARD);
+    let viewer = sandbox.viewer(id, "peri view");
+    sandbox.type_in(id, b"go\n");
+    viewer.read_until("got=]52;c;\\;");
+}
+
+#[test]
+fn a_clipboard_read_gets_the_owners_reply_alone() {
+    let mut sandbox = Sandbox::new();
+    let id = running(&mut sandbox, READS_CLIPBOARD);
+    let owner = sandbox.owner(id);
+    let viewer = sandbox.viewer(id, "peri view");
+    sandbox.type_in(id, b"go\n");
+    owner.wait_for("the read", |message| asks_clipboard(&message).then_some(()));
+    owner.send(&ClientMessage::Reply(b"\x1b]52;c;aGk=\x1b\\".to_vec()));
+    heard(&owner);
+    drop(owner);
+    viewer.read_until("got=]52;c;aGk=\\;");
+}
+
+#[test]
+fn a_clipboard_read_its_owner_never_answered_is_answered_empty_once_it_goes() {
+    let mut sandbox = Sandbox::new();
+    let id = running(&mut sandbox, READS_CLIPBOARD);
+    let mut owner = raw_owner(&sandbox, id, Some(AttachRole::Owner));
+    let viewer = sandbox.viewer(id, "peri view");
+    viewer.wait_for("the snapshot", |message| {
+        matches!(message, HostMessage::SnapshotDone).then_some(())
+    });
+    sandbox.type_in(id, b"go\n");
+    loop {
+        match read_frame::<_, HostMessage>(&mut owner) {
+            Ok(Some(message)) if asks_clipboard(&message) => break,
+            Ok(Some(_)) => {}
+            other => panic!("never saw the read: {other:?}"),
+        }
+    }
+    drop(owner);
+    viewer.read_until("got=]52;c;\\;");
+}
