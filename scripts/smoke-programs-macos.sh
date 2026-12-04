@@ -4,12 +4,13 @@
 # answers to terminal queries, the mode 47 alternate screen, reverse video with a flash,
 # and, when installed, tmux and Neovim, driven through their own sockets; Neovim must follow
 # the theme from light to dark while it runs, and back to light when the app reopens on it,
-# and its paste must not wait on a clipboard read the config refuses. Last come overlined
-# text, emoji written without and with mode 2027, and the prompt a clipboard read raises.
-# Each tab's session
-# runs one prepared script, then becomes a shell; a screenshot is taken while each runs, to
-# compare with what the step says it should show. What tmux and Neovim learned of the
-# terminal is written beside the screenshots.
+# and its paste must not wait on a clipboard read the config refuses; side by side, it
+# scrolls one window between left and right margins. Then come overlined text, emoji
+# written without and with mode 2027, the prompt a clipboard read raises, and margins and a
+# saved cursor the app reopens on. Each tab's session runs one prepared script, then becomes
+# a shell; a screenshot is taken while each runs, to compare with what the step says it
+# should show. What tmux and Neovim learned of the terminal is written beside the
+# screenshots.
 #
 # Usage: scripts/smoke-programs-macos.sh [output folder, default target/smoke-programs]
 # The terminal running it needs Screen Recording permission for the screenshots.
@@ -112,7 +113,12 @@ shot() {
     id=$("$root/window-id" "$app" "${2:-Perilune}")
     [ -n "$id" ] || fail "no window to capture for $1"
     shots=$((shots + 1))
-    screencapture -x -o -l "$id" "$out/$(printf '%02d' "$shots")-$1.png"
+    file="$out/$(printf '%02d' "$shots")-$1.png"
+    screencapture -x -o -l "$id" "$file"
+    # Stage Manager keeps a window that did not come forward small in its strip.
+    width=$(sips -g pixelWidth "$file" | awk '/pixelWidth/ { print $2 }')
+    [ "$width" -ge 400 ] ||
+        echo "smoke: $1 shows the window in Stage Manager's strip; bring it forward" >&2
 }
 
 # Queues a script for the next tab's session.
@@ -317,6 +323,12 @@ SH
     nv --remote-send '30<C-E>'
     sleep 1
     shot nvim-after-30-ctrl-e
+    # Side by side, only the left window's columns move, between margins (mode 69).
+    nv --remote-send ':only | vsplit | wincmd h<CR>'
+    nv --remote-send '30<C-E>'
+    sleep 1
+    shot nvim-vsplit-after-30-ctrl-e
+    nv --remote-send ':only | split<CR>'
     nv --remote-send '<C-W>j:edit '"$root"'/work/sample.lua<CR>'
     nv --remote-send ':hi Error gui=undercurl guisp=Red | match Error /greeting/<CR>'
     nv --remote-send ":lua local b = vim.api.nvim_create_buf(false, true) \
@@ -377,6 +389,35 @@ step new-tab 1.5
 shot overline-and-clusters
 sleep 2
 shot clipboard-read-asks
+
+# 7. Rows of digits, margins around columns 10 to 30 of rows 3 to 10, and a cursor saved
+# after row 2. Three line feeds move those columns up before the app reopens and three
+# after, then ESC 8 writes X where the cursor was saved.
+cat > "$root/work/margins.sh" <<'SH'
+i=1
+while [ $i -le 12 ]; do
+    r=$(printf %02d $i)
+    printf '%s\n' "$r$r$r$r$r$r$r$r$r$r$r$r$r$r$r$r$r$r$r$r"
+    i=$((i + 1))
+done
+printf '\033[2;41H\0337\033[?69h\033[3;10r\033[10;30s\033[10;10H\n\n\n'
+while [ ! -e "$1" ]; do sleep 0.2; done
+printf '\n\n\n\0338X\033[?69l\033[r\033[14;1H'
+sleep 30
+SH
+queue 7-reopen <<SH
+sh '$root/work/margins.sh' '$root/reopened'
+SH
+step new-tab 1.5
+shot margins-before-reopening
+kill "$app"
+wait "$app" 2>/dev/null || true
+launch
+sleep 2
+touch "$root/reopened"
+sleep 1.5
+alive "reopening on margins"
+shot margins-after-reopening
 
 kill "$app"
 wait "$app" 2>/dev/null || true
