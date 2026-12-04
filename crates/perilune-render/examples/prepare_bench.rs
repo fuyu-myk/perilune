@@ -25,6 +25,7 @@ fn style(fg: [u8; 3]) -> CellStyle {
         underline: Underline::None,
         underline_color: None,
         strikethrough: false,
+        overline: false,
         wide: false,
     }
 }

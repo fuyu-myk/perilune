@@ -25,6 +25,7 @@ pub struct CellStyle {
     pub underline: Underline,
     pub underline_color: Option<Srgb>,
     pub strikethrough: bool,
+    pub overline: bool,
     pub wide: bool,
 }
 

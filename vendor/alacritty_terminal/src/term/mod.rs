@@ -42,6 +42,9 @@ const ALTERNATE_SCREEN_CLEARED: u16 = 1047;
 const SAVE_CURSOR: u16 = 1048;
 /// Asks to be told when the terminal's colours turn from dark to light or back.
 const COLOR_SCHEME_UPDATES: u16 = 2031;
+/// Perilune's own mode for overline: the parser drops SGR 53 and 55, so Perilune's screen
+/// feeds this, set for 53 and reset for 55, in their place.
+pub const OVERLINE: u16 = 53053;
 
 /// Minimum number of columns.
 ///
@@ -2046,6 +2049,7 @@ impl<T: EventListener> Handler for Term<T> {
                         self.mark_fully_damaged();
                     },
                     COLOR_SCHEME_UPDATES => self.mode.insert(TermMode::COLOR_SCHEME_UPDATES),
+                    OVERLINE => self.grid.cursor.template.flags.insert(Flags::OVERLINE),
                     _ => debug!("Ignoring unknown mode {mode} in set_private_mode"),
                 }
                 return;
@@ -2119,6 +2123,7 @@ impl<T: EventListener> Handler for Term<T> {
                         self.mark_fully_damaged();
                     },
                     COLOR_SCHEME_UPDATES => self.mode.remove(TermMode::COLOR_SCHEME_UPDATES),
+                    OVERLINE => self.grid.cursor.template.flags.remove(Flags::OVERLINE),
                     _ => debug!("Ignoring unknown mode {mode} in unset_private_mode"),
                 }
                 return;

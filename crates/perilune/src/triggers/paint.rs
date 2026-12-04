@@ -191,6 +191,7 @@ impl Painter<'_> {
                 underline: Underline::None,
                 underline_color: None,
                 strikethrough: false,
+                overline: false,
                 wide: false,
             },
         })

@@ -128,7 +128,8 @@ impl Drawing<'_> {
             let shade = Shade { reverse, surface };
             let style = style_of(cell, palette, self.colors, selected, matched, shade);
             let blank = cell.c == ' ' || cell.c == '\0';
-            let decorated = style.underline != Underline::None || style.strikethrough;
+            let decorated =
+                style.underline != Underline::None || style.strikethrough || style.overline;
             if blank && style.bg.is_none() && !decorated && cell.zerowidth().is_none() {
                 continue;
             }
@@ -170,6 +171,7 @@ fn summary(
         underline: Underline::None,
         underline_color: None,
         strikethrough: false,
+        overline: false,
         wide: false,
     };
     cells.extend(
@@ -205,6 +207,7 @@ pub(crate) fn label(
         underline: Underline::None,
         underline_color: None,
         strikethrough: false,
+        overline: false,
         wide: false,
     };
     for (start, text) in options.hint_labels {
@@ -371,6 +374,7 @@ fn style_of(
             .underline_color()
             .map(|color| palette.resolve(color, overrides)),
         strikethrough: flags.contains(Flags::STRIKEOUT),
+        overline: flags.contains(Flags::OVERLINE),
         wide: flags.contains(Flags::WIDE_CHAR),
     }
 }
@@ -465,6 +469,20 @@ mod tests {
         let text: String = frame.cells.iter().map(|cell| cell.ch).collect();
         assert_eq!(text, "hi");
         assert_eq!(frame.cursor.unwrap().column, 2);
+    }
+
+    #[test]
+    fn overlined_cells_are_drawn_with_their_line_even_when_blank() {
+        let frame = frame_for(b"a\x1b[53mb \x1b[55mc");
+        let overlined: Vec<(char, bool)> = frame
+            .cells
+            .iter()
+            .map(|cell| (cell.ch, cell.style.overline))
+            .collect();
+        assert_eq!(
+            overlined,
+            [('a', false), ('b', true), (' ', true), ('c', false)]
+        );
     }
 
     #[test]

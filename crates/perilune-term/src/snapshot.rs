@@ -199,7 +199,7 @@ fn is_blank(cell: &Cell) -> bool {
         && cell.bg == Color::Named(NamedColor::Background)
         && !cell
             .flags
-            .intersects(Flags::INVERSE | Flags::ALL_UNDERLINES | Flags::STRIKEOUT)
+            .intersects(Flags::INVERSE | Flags::ALL_UNDERLINES | Flags::STRIKEOUT | Flags::OVERLINE)
         && cell.hyperlink().is_none()
         && cell.zerowidth().is_none()
 }
@@ -250,6 +250,7 @@ pub(crate) fn sgr_params(cell: &Cell) -> String {
         (Flags::INVERSE, ";7"),
         (Flags::HIDDEN, ";8"),
         (Flags::STRIKEOUT, ";9"),
+        (Flags::OVERLINE, ";53"),
     ] {
         if flags.contains(flag) {
             params.push_str(code);

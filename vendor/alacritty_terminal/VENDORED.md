@@ -28,6 +28,9 @@ model where it lives, rather than around it. Each file changed here says so at i
 - `src/term/mod.rs`: mode 2031, which asks to be told when the colours turn from dark to light
   or back, is kept as `TermMode::COLOR_SCHEME_UPDATES` and reported by DECRQM; Perilune
   sends the notices.
+- `src/term/cell.rs`, `src/term/mod.rs`: overline is kept as `Flags::OVERLINE`, set and reset by
+  Perilune's own private mode `OVERLINE` (53053), which Perilune's screen feeds in place of
+  SGR 53 and 55, since vte drops them.
 - `src/event.rs`: `Event::ColorSchemeRequest`, which Perilune's screen sends for `CSI ? 996 n`.
 - `src/term/mod.rs`: `inactive_grid()` and `scroll_region()` read the screen not in use and the
   scrolling region without changing anything; a region set past the bottom of the screen is

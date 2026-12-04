@@ -7,6 +7,7 @@ mod filter;
 mod graphics;
 mod line_feeds;
 mod markers;
+mod overline;
 mod snapshot;
 mod status;
 mod tab_tree;
@@ -210,6 +211,9 @@ impl<L: EventListener + Clone> Screen<L> {
                     self.track_scroll_region(top, bottom);
                 }
                 graphics::Piece::Reset => self.scroll_region = None,
+                graphics::Piece::Rewritten(bytes) => {
+                    self.advance_watching(&bytes, feeds.as_deref_mut())
+                }
             }
         }
     }

@@ -22,8 +22,11 @@ const STATUS_REQUEST: &[u8] = b"\x1bP$q";
 const MAX_STATUS_REQUEST: usize = 32;
 /// DECID, an old way to ask for the device attributes.
 const IDENTIFY: &[u8] = b"\x1bZ";
-/// Longer control sequences and Sixel introducers are left to the parser.
+/// Longer Sixel introducers are left to the parser.
 const MAX_INTRODUCER: usize = 24;
+/// Longer control sequences are left to the parser. Room for an SGR that sets every
+/// attribute and three colours.
+const MAX_CONTROL_SEQUENCE: usize = 128;
 /// One escape may carry a whole image; longer ones are dropped.
 pub(super) const MAX_SEQUENCE: usize = 48 * 1024 * 1024;
 
@@ -62,6 +65,9 @@ pub enum Piece {
     },
     /// Follows the text holding `ESC c`, which resets the terminal.
     Reset,
+    /// A sequence the parser would misread, as the bytes it should read in its place: for
+    /// now an SGR holding overline, which the parser drops.
+    Rewritten(Vec<u8>),
 }
 
 /// What an escape at the start of some bytes is, as far as the extractor cares.
@@ -128,7 +134,7 @@ fn sixel(rest: &[u8]) -> Found {
 
 /// Matches `ESC [`, an optional `?` or `>`, then digits, `;` and `:` up to the final byte.
 fn control_sequence(rest: &[u8]) -> Found {
-    let window = &rest[..rest.len().min(MAX_INTRODUCER)];
+    let window = &rest[..rest.len().min(MAX_CONTROL_SEQUENCE)];
     let prefix = window
         .get(2)
         .copied()
@@ -138,7 +144,7 @@ fn control_sequence(rest: &[u8]) -> Found {
         .iter()
         .position(|byte| !matches!(byte, b'0'..=b'9' | b';' | b':'))
     else {
-        return if rest.len() < MAX_INTRODUCER {
+        return if rest.len() < MAX_CONTROL_SEQUENCE {
             Found::Partial
         } else {
             Found::Other
@@ -168,6 +174,10 @@ fn control_sequence(rest: &[u8]) -> Found {
         }
         (Some(b'?'), b'n') if params == b"6" => Found::Lifted(Piece::ExtendedCursorQuery, len),
         (Some(b'?'), b'n') if params == b"996" => Found::Lifted(Piece::ColorSchemeQuery, len),
+        (None, b'm') => match crate::overline::rewrite(params) {
+            Some(bytes) => Found::Lifted(Piece::Rewritten(bytes), len),
+            None => Found::Other,
+        },
         (Some(b'?'), b'S') => {
             let mut values = params.split(|byte| *byte == b';').map(first_value);
             match (values.next(), values.next()) {
@@ -494,10 +504,25 @@ mod tests {
                     }
                     Piece::ScrollRegion { top, bottom } => format!("region:{top}:{bottom:?}"),
                     Piece::Reset => "reset".to_owned(),
+                    Piece::Rewritten(bytes) => {
+                        format!("rewritten:{}", String::from_utf8_lossy(&bytes))
+                    }
                 });
             }
         }
         out
+    }
+
+    #[test]
+    fn an_sgr_with_overline_is_rewritten_and_others_are_left_alone() {
+        assert_eq!(
+            run(&[b"a\x1b[1;31mb\x1b[1;5", b"3mc"]),
+            [
+                "text:a\x1b[1;31mb",
+                "rewritten:\x1b[1m\x1b[?53053h",
+                "text:c"
+            ]
+        );
     }
 
     #[test]

@@ -477,6 +477,9 @@ impl GridPipeline {
             let strike_y = (y + metrics.baseline * 0.62).round();
             out.push(self.rect([x, strike_y, w, stroke], fg, 1.0));
         }
+        if cell.style.overline {
+            out.push(self.rect([x, y, w, stroke], fg, 1.0));
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
