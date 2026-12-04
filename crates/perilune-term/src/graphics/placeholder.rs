@@ -62,7 +62,8 @@ pub fn read(cell: &Cell, previous: Option<Slot>) -> Option<Slot> {
 }
 
 /// Escape sequences that draw an image's placeholders at the cursor, one line per row,
-/// leaving the cursor just after the last cell.
+/// leaving the cursor just after the last cell. `start_column` is the cursor's column as
+/// CHA counts it.
 pub fn draw(image: u32, columns: u16, rows: u16, start_column: usize, foreground: &str) -> String {
     let [high, r, g, b] = image.to_be_bytes();
     let high = diacritic(u16::from(high)).unwrap_or(DIACRITICS[0]);

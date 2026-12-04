@@ -51,6 +51,18 @@ fn an_image_goes_at_the_cursor_which_ends_on_its_last_row_where_it_started() {
 }
 
 #[test]
+fn an_image_in_origin_mode_lines_up_under_its_first_column_between_margins() {
+    let mut screen = screen(20, 6);
+    screen.set_cell_size(10, 20);
+    screen.feed(b"\x1b[?6h\x1b[?69h\x1b[5;15s\x1b[1;1H", |_, _, _| {});
+    screen.feed(&sixel(10, 40), |_, _, _| {});
+    let slots = first_slots(&screen);
+    assert!(slots.len() > 1, "{slots:?}");
+    assert!(slots.iter().all(|&(_, column)| column == 4), "{slots:?}");
+    assert_eq!(cursor(&screen).1, 4);
+}
+
+#[test]
 fn an_image_reaching_past_the_last_row_scrolls_the_screen() {
     let mut screen = screen(20, 4);
     screen.set_cell_size(10, 20);

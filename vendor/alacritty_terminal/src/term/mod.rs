@@ -889,8 +889,9 @@ impl<T> Term<T> {
         T: EventListener,
     {
         // Setting 132 column font makes no sense, but run the other side effects.
-        // Clear scrolling region.
+        // Clear scrolling region and margins.
         self.set_scrolling_region(1, None);
+        self.margins = None;
 
         // Clear grid.
         self.grid.reset_region(..);
@@ -1092,8 +1093,8 @@ impl<T> Term<T> {
 
         trace!("Wrapping input");
 
-        // Only a row that runs to the edge wraps on; text wrapping at a right margin does not.
-        if self.grid.cursor.point.column == self.last_column() {
+        // Only a row that runs to the edge and goes on from the first column wraps on.
+        if self.wraps_on() {
             self.grid.cursor_cell().flags.insert(Flags::WRAPLINE);
         }
 
@@ -1147,11 +1148,11 @@ impl<T> Term<T> {
         cursor_cell.extra = extra;
     }
 
-    /// Fills the cell a wide character does not fit in before it goes to the next line. At
-    /// the edge it marks the row as going on; at a right margin it is a blank.
+    /// Fills the cell a wide character does not fit in before it goes to the next line. Where
+    /// the row wraps on it is marked as such; at a margin it is a blank.
     fn write_leading_spacer(&mut self) {
-        let edge = self.grid.cursor.point.column == self.last_column();
-        self.grid.cursor.template.flags.set(Flags::LEADING_WIDE_CHAR_SPACER, edge);
+        let wraps_on = self.wraps_on();
+        self.grid.cursor.template.flags.set(Flags::LEADING_WIDE_CHAR_SPACER, wraps_on);
         self.write_at_cursor(' ');
         self.grid.cursor.template.flags.remove(Flags::LEADING_WIDE_CHAR_SPACER);
     }
@@ -1302,16 +1303,9 @@ impl<T: EventListener> Handler for Term<T> {
             self.wrapline();
         }
 
-        // If in insert mode, first shift cells to the right, as far as the right margin.
-        let end = self.right_limit().0 + 1;
-        if self.mode.contains(TermMode::INSERT) && self.grid.cursor.point.column + width < end {
-            let line = self.grid.cursor.point.line;
-            let col = self.grid.cursor.point.column;
-            let row = &mut self.grid[line][..];
-
-            for col in (col.0..(end - width)).rev() {
-                row.swap(col + width, col);
-            }
+        // If in insert mode, first shift cells to the right, as ICH does.
+        if self.mode.contains(TermMode::INSERT) {
+            self.insert_blank(width);
         }
 
         if width == 1 {
@@ -1360,6 +1354,7 @@ impl<T: EventListener> Handler for Term<T> {
             }
         }
 
+        self.margins = None;
         self.mark_fully_damaged();
     }
 
@@ -1421,6 +1416,11 @@ impl<T: EventListener> Handler for Term<T> {
 
         let line = cursor.point.line;
         self.damage.damage_line(line.0 as usize, 0, self.columns() - 1);
+
+        // Clear a wide character the cursor, the cells pushed out or the margin cut in two.
+        for column in [source.0, end - count, end] {
+            self.split_wide_before(line, column);
+        }
 
         let row = &mut self.grid[line][..];
 
@@ -1791,6 +1791,11 @@ impl<T: EventListener> Handler for Term<T> {
 
         let line = cursor.point.line;
         self.damage.damage_line(line.0 as usize, 0, self.columns() - 1);
+
+        // Clear a wide character the cursor, the cells deleted or the margin cut in two.
+        for column in [start, start + count, end] {
+            self.split_wide_before(line, column);
+        }
         let row = &mut self.grid[line][..];
 
         for column in start..end - count {
@@ -1818,7 +1823,10 @@ impl<T: EventListener> Handler for Term<T> {
                 break;
             }
 
-            for i in (limit.0..(col.0)).rev() {
+            // With no tab stop before it, the cursor goes as far as it may.
+            let from = col.0;
+            col = limit;
+            for i in (limit.0..from).rev() {
                 if self.tabs[index::Column(i)] {
                     col = index::Column(i);
                     break;

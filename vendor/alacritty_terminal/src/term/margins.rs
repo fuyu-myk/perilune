@@ -131,19 +131,30 @@ impl<T> Term<T> {
         }
     }
 
-    /// Blanks each wide character a margin cuts in two, so neither half moves alone.
+    /// Whether text wrapping from the cursor goes on from the next row's first column, so
+    /// the row is marked as going on.
+    pub(super) fn wraps_on(&self) -> bool {
+        self.grid.cursor.point.column == self.last_column() && self.left_margin() == Column(0)
+    }
+
+    /// Blanks a wide character with one half each side of `column`'s left edge, so neither
+    /// half moves alone.
+    pub(super) fn split_wide_before(&mut self, line: Line, column: usize) {
+        if column == 0 || column >= self.columns() {
+            return;
+        }
+        let row = &mut self.grid[line];
+        if row[Column(column)].flags.contains(Flags::WIDE_CHAR_SPACER) {
+            blank(&mut row[Column(column - 1)]);
+            blank(&mut row[Column(column)]);
+        }
+    }
+
+    /// Blanks each wide character a margin cuts in two.
     fn split_wide_at_margins(&mut self, margins: Margins, region: &Range<Line>) {
-        let last = self.last_column();
         for line in region.start.0..region.end.0 {
-            let row = &mut self.grid[Line(line)];
-            if margins.left.0 > 0 && row[margins.left].flags.contains(Flags::WIDE_CHAR_SPACER) {
-                blank(&mut row[margins.left - 1]);
-                blank(&mut row[margins.left]);
-            }
-            if margins.right < last && row[margins.right].flags.contains(Flags::WIDE_CHAR) {
-                blank(&mut row[margins.right]);
-                blank(&mut row[margins.right + 1]);
-            }
+            self.split_wide_before(Line(line), margins.left.0);
+            self.split_wide_before(Line(line), margins.right.0 + 1);
         }
     }
 

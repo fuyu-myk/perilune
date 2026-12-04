@@ -215,6 +215,49 @@ fn a_wide_character_cut_by_a_margin_is_cleared_as_the_text_between_scrolls() {
 }
 
 #[test]
+fn a_wide_character_cut_by_inserting_or_deleting_characters_is_cleared() {
+    // Deleting pulls its first half away from the second, past the right margin.
+    let deleted = fed(10, 1, &format!("abcde中gh{ON}\x1b[3;6s\x1b[1;3H\x1b[P"));
+    assert_eq!(text_of(&deleted), ["abde   gh"]);
+    let from_second_half = fed(10, 1, &format!("a中defgh{ON}\x1b[3;6s\x1b[1;3H\x1b[P"));
+    assert_eq!(text_of(&from_second_half), ["a def gh"]);
+    // Inserting pushes its second half out past the right margin.
+    let inserted = fed(10, 1, &format!("abc中fgh{ON}\x1b[3;6s\x1b[1;3H\x1b[2@"));
+    assert_eq!(text_of(&inserted), ["ab  c gh"]);
+}
+
+#[test]
+fn writing_outside_the_margins_in_insert_mode_pushes_nothing() {
+    let screen = fed(10, 1, &format!("abcdefghij{ON}\x1b[4;7s\x1b[4h\x1b[1;2HX"));
+    assert_eq!(text_of(&screen), ["aXcdefghij"]);
+}
+
+#[test]
+fn a_back_tab_with_no_stop_before_it_goes_to_the_left_margin_or_the_edge() {
+    let origin = fed(20, 1, &format!("\x1b[?6h{ON}\x1b[3;20s\x1b[3G\x1b[Z"));
+    assert_eq!(cursor(&origin), (0, 2));
+    let cleared = fed(20, 1, "\x1b[3g\x1b[1;6H\x1b[Z");
+    assert_eq!(cursor(&cleared), (0, 0));
+}
+
+#[test]
+fn text_wrapping_to_a_left_margin_past_the_first_column_reads_back_the_same() {
+    let mut original = fed(6, 2, &format!("{ON}\x1b[2;6sabc中文"));
+    assert_eq!(text_of(&original), ["abc中", " 文"]);
+    let copy = round_trip(&mut original, SnapshotOptions { scrollback: false });
+    assert_eq!(text_of(&copy), text_of(&original));
+}
+
+#[test]
+fn screen_alignment_or_a_column_mode_change_clears_the_margins() {
+    for clear in ["\x1b#8", "\x1b[?3h"] {
+        let screen = fed(10, 3, &format!("{ON}\x1b[3;6s{clear}"));
+        assert_eq!(screen.term().margins(), None, "{clear:?}");
+        assert!(screen.term().mode().contains(TermMode::LEFT_RIGHT_MARGINS));
+    }
+}
+
+#[test]
 fn mode_69_and_the_margins_are_reported() {
     assert_eq!(
         replies(&format!(

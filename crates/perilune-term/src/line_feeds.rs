@@ -202,12 +202,16 @@ impl<L: EventListener> Handler for Watched<'_, L> {
             self.term.input(c);
             return;
         }
+        let waited = cursor.input_needs_wrap;
         let from = self.spot();
         self.term.input(c);
         // Wrapping at a margin may leave the cursor on the same row and column, with the
-        // text between the margins scrolled, so a character that may have wrapped counts.
+        // text between the margins scrolled, so a character that may have wrapped counts:
+        // one waiting to, or one that may be wide.
         if margins.is_some() {
-            self.went_on_from(from);
+            if waited || !c.is_ascii() {
+                self.went_on_from(from);
+            }
             return;
         }
         // Wrapping takes the cursor back to the start of a row; a mark that combines with
@@ -509,6 +513,14 @@ mod tests {
             &[b"\x1b[?69h\x1b[2;4s\x1b[2;4H", "\u{4E2D}".as_bytes()],
         );
         assert_eq!((seen.scrolled, seen.rearranged), (0, 1));
+    }
+
+    #[test]
+    fn a_character_at_the_right_margin_rearranges_only_when_it_wraps() {
+        let written = watched(6, 3, &[b"\x1b[?69h\x1b[2;4s\x1b[3;4Hx"]);
+        assert_eq!((written.scrolled, written.rearranged), (0, 0));
+        let wrapped = watched(6, 3, &[b"\x1b[?69h\x1b[2;4s\x1b[3;4Hxy"]);
+        assert_eq!((wrapped.scrolled, wrapped.rearranged), (0, 1));
     }
 
     #[test]

@@ -29,8 +29,8 @@ use alacritty_terminal::Term;
 use alacritty_terminal::event::{Event, EventListener};
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Column, Line};
-use alacritty_terminal::term::Config;
 use alacritty_terminal::term::cell::{Cell, Flags};
+use alacritty_terminal::term::{Config, TermMode};
 use alacritty_terminal::vte::ansi::{Processor, StdSyncHandler};
 
 const MAX_TITLE_CHARS: usize = 256;
@@ -303,7 +303,13 @@ impl<L: EventListener + Clone> Screen<L> {
         let saved =
             (place.cursor == graphics::After::Stay).then(|| self.term.grid().cursor.clone());
         let foreground = sgr_foreground(self.term.grid().cursor.template.fg);
-        let start = self.term.grid().cursor.point.column.0;
+        // Rows after the first go back to its column, which origin mode counts from the left
+        // margin.
+        let left = match self.term.margins() {
+            Some(margins) if self.term.mode().contains(TermMode::ORIGIN) => margins.left.0,
+            _ => 0,
+        };
+        let start = self.term.grid().cursor.point.column.0.saturating_sub(left);
         let cells =
             graphics::placeholder::draw(place.image, place.columns, place.rows, start, &foreground);
         self.advance(cells.as_bytes());

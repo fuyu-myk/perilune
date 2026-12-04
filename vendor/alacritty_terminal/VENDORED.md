@@ -56,9 +56,16 @@ model where it lives, rather than around it. Each file changed here says so at i
   them, a line feed, reverse index, SU or SD at the region's edge scrolls only the columns
   between them, and IL, DL, ICH and DCH work only between them; CR goes to the left margin
   from it or right of it, and origin mode addresses columns from it, CUP, CHA, HPA, VPA and
-  cursor reports alike. A row wraps on only where it reaches the edge.
+  cursor reports alike. In insert mode a character written outside them pushes nothing, and
+  DECALN and DECCOLM clear them. A row wraps on only where it reaches the edge and the text
+  goes on from the first column.
 - `src/term/mod.rs`: DCH deleting more characters than there are from the cursor on blanks
   only from the cursor, rather than also cells before it.
+- `src/term/mod.rs`, `src/term/margins.rs`: ICH, DCH and insert mode clear a wide character
+  they would cut in two, at the cursor, the cells moved out or the right margin, rather than
+  move one half; insert mode shifts cells as ICH does.
+- `src/term/mod.rs`: CBT with no tab stop before the cursor goes to the edge, or to the left
+  margin in origin mode, rather than staying.
 - `Cargo.toml`: `resolver` is left out, as the workspace's applies to a member.
 
 ## Updating
