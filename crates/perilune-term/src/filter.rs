@@ -45,11 +45,16 @@ impl ClipboardReadFilter {
                 break;
             };
             let payload = &rest[PREFIX.len()..PREFIX.len() + payload_len];
-            let mut fields = payload.splitn(2, |byte| *byte == b';');
+            let mut fields = payload.split(|byte| *byte == b';');
             let selection = fields.next().unwrap_or_default();
-            if fields.next() == Some(b"?".as_slice()) {
+            let data = fields.next();
+            // Kept from the other terminal whenever it could take it for a read; answered
+            // only where Perilune's own screen reads one.
+            if data.is_some_and(|data| data.starts_with(b"?")) {
                 let ended_by_bell = rest[PREFIX.len() + payload_len] == BEL;
-                self.refused.push(empty_answer(selection, ended_by_bell));
+                if data == Some(b"?".as_slice()) {
+                    self.refused.extend(empty_answer(selection, ended_by_bell));
+                }
             } else {
                 out.extend_from_slice(&rest[..PREFIX.len() + sequence_len]);
             }
@@ -66,13 +71,20 @@ impl ClipboardReadFilter {
     }
 }
 
-/// An empty clipboard for `selection`, ended as the read was.
-fn empty_answer(selection: &[u8], ended_by_bell: bool) -> Vec<u8> {
+/// An empty clipboard, ended as the read was, for a read Perilune's own screen answers:
+/// one whose selection starts with `c`, `p` or `s`, or is empty, meaning `c`. Nothing the
+/// program wrote is repeated back, as the answer is typed into the session.
+fn empty_answer(selection: &[u8], ended_by_bell: bool) -> Option<Vec<u8>> {
+    let selection = match selection.first() {
+        None => b'c',
+        Some(&byte @ (b'c' | b'p' | b's')) => byte,
+        Some(_) => return None,
+    };
     let mut answer = PREFIX.to_vec();
-    answer.extend_from_slice(selection);
+    answer.push(selection);
     answer.push(b';');
     answer.extend_from_slice(if ended_by_bell { b"\x07" } else { b"\x1b\\" });
-    answer
+    Some(answer)
 }
 
 /// Length of the payload and of payload plus terminator, once one has arrived.
@@ -109,6 +121,30 @@ mod tests {
     fn clipboard_reads_are_dropped_and_writes_kept() {
         assert_eq!(run(&[b"a\x1b]52;c;?\x07b"]), b"ab");
         assert_eq!(run(&[b"a\x1b]52;c;aGk=\x1b\\b"]), b"a\x1b]52;c;aGk=\x1b\\b");
+    }
+
+    #[test]
+    fn a_read_is_answered_only_for_a_selection_perilune_answers() {
+        let mut filter = ClipboardReadFilter::default();
+        let taken =
+            filter.filter(b"\x1b]52;\rtouch /tmp/pwned\r;?\x07\x1b]52;;?\x07\x1b]52;sc;?\x1b\\x");
+        assert_eq!(taken, b"x", "none goes on");
+        assert_eq!(
+            filter.take_refused(),
+            [b"\x1b]52;c;\x07".to_vec(), b"\x1b]52;s;\x1b\\".to_vec()],
+            "the selection named is never repeated back"
+        );
+    }
+
+    #[test]
+    fn anything_a_terminal_could_take_for_a_read_stays_here() {
+        let mut filter = ClipboardReadFilter::default();
+        assert_eq!(filter.filter(b"\x1b]52;c;?;x\x07\x1b]52;c;?x\x07y"), b"y");
+        assert_eq!(
+            filter.take_refused(),
+            [b"\x1b]52;c;\x07".to_vec()],
+            "only what the parser reads as a read is answered"
+        );
     }
 
     #[test]
