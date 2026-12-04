@@ -13,6 +13,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD as Base64;
 use bitflags::bitflags;
 use log::{debug, trace};
+use unicode_segmentation::GraphemeCursor;
 use unicode_width::UnicodeWidthChar;
 
 use crate::event::{Event, EventListener};
@@ -45,6 +46,9 @@ const COLOR_SCHEME_UPDATES: u16 = 2031;
 /// Asks for the size in band, `CSI 48 ; rows ; columns ; height ; width t`, now and on
 /// every resize.
 const IN_BAND_RESIZE: u16 = 2048;
+/// Writes each grapheme cluster to one cell, as wide as its first character, or two cells
+/// for an emoji presentation or a flag.
+const GRAPHEME_CLUSTERS: u16 = 2027;
 /// Perilune's own mode for overline: the parser drops SGR 53 and 55, so Perilune's screen
 /// feeds this, set for 53 and reset for 55, in their place.
 pub const OVERLINE: u16 = 53053;
@@ -102,6 +106,8 @@ bitflags! {
         const COLOR_SCHEME_UPDATES    = 1 << 24;
         /// Mode 2048: the program is told the size in band whenever it changes.
         const IN_BAND_RESIZE          = 1 << 25;
+        /// Mode 2027: a grapheme cluster takes one cell, or two when wide.
+        const GRAPHEME_CLUSTERS       = 1 << 26;
         const MOUSE_MODE              = Self::MOUSE_REPORT_CLICK.bits() | Self::MOUSE_MOTION.bits() | Self::MOUSE_DRAG.bits();
         const KITTY_KEYBOARD_PROTOCOL = Self::DISAMBIGUATE_ESC_CODES.bits()
                                       | Self::REPORT_EVENT_TYPES.bits()
@@ -1113,6 +1119,78 @@ impl<T> Term<T> {
         cursor_cell.extra = extra;
     }
 
+    /// Mode 2027: joins `c` to the grapheme cluster in the cell before the cursor when it
+    /// does not start a new one. Returns whether it did.
+    fn join_cluster(&mut self, c: char) -> bool
+    where
+        T: EventListener,
+    {
+        if c.is_ascii() {
+            return false;
+        }
+        let Some(point) = self.cluster_point() else {
+            return false;
+        };
+        let cell = &mut self.grid[point.line][point.column];
+        if !continues_cluster(cell, c) {
+            return false;
+        }
+        let widens = !cell.flags.contains(Flags::WIDE_CHAR) && widens_cluster(cell.c, c);
+        cell.push_zerowidth(c);
+        if widens {
+            self.widen_cluster();
+        }
+        true
+    }
+
+    /// The cell before the cursor, where the last character written went.
+    fn cluster_point(&self) -> Option<Point> {
+        let mut point = self.grid.cursor.point;
+        if !self.grid.cursor.input_needs_wrap {
+            point.column = Column(point.column.checked_sub(1)?);
+        }
+        if self.grid[point.line][point.column].flags.contains(Flags::WIDE_CHAR_SPACER) {
+            point.column = Column(point.column.checked_sub(1)?);
+        }
+        Some(point)
+    }
+
+    /// Makes the narrow cluster before the cursor two cells wide, moving it to the next line
+    /// when it ends this one, as a wide character that does not fit goes.
+    fn widen_cluster(&mut self)
+    where
+        T: EventListener,
+    {
+        if self.grid.cursor.input_needs_wrap {
+            if !self.mode.contains(TermMode::LINE_WRAP) {
+                return;
+            }
+            let cluster = self.grid.cursor_cell().clone();
+            self.grid.cursor.template.flags.insert(Flags::LEADING_WIDE_CHAR_SPACER);
+            self.write_at_cursor(' ');
+            self.grid.cursor.template.flags.remove(Flags::LEADING_WIDE_CHAR_SPACER);
+            self.wrapline();
+            // Clears a wide character the cluster lands on.
+            self.write_at_cursor(' ');
+            *self.grid.cursor_cell() = cluster;
+            self.grid.cursor.point.column += 1;
+        }
+
+        // The cell after the cluster becomes its spacer.
+        self.grid.cursor.template.flags.insert(Flags::WIDE_CHAR_SPACER);
+        self.write_at_cursor(' ');
+        self.grid.cursor.template.flags.remove(Flags::WIDE_CHAR_SPACER);
+        let line = self.grid.cursor.point.line;
+        let column = self.grid.cursor.point.column - 1;
+        self.grid[line][column].flags.insert(Flags::WIDE_CHAR);
+
+        if self.grid.cursor.point.column + 1 < self.columns() {
+            self.grid.cursor.point.column += 1;
+        } else {
+            self.grid.cursor.input_needs_wrap = true;
+        }
+    }
+
     #[inline]
     fn damage_cursor(&mut self) {
         // The normal cursor coordinates are always in viewport.
@@ -1156,6 +1234,10 @@ impl<T: EventListener> Handler for Term<T> {
     /// A character to be displayed.
     #[inline(never)]
     fn input(&mut self, c: char) {
+        if self.mode.contains(TermMode::GRAPHEME_CLUSTERS) && self.join_cluster(c) {
+            return;
+        }
+
         // Number of cells the char will occupy.
         let width = match c.width() {
             Some(width) => width,
@@ -2058,6 +2140,7 @@ impl<T: EventListener> Handler for Term<T> {
                         self.mode.insert(TermMode::IN_BAND_RESIZE);
                         self.event_proxy.send_event(Event::SizeReportRequest);
                     },
+                    GRAPHEME_CLUSTERS => self.mode.insert(TermMode::GRAPHEME_CLUSTERS),
                     OVERLINE => self.grid.cursor.template.flags.insert(Flags::OVERLINE),
                     _ => debug!("Ignoring unknown mode {mode} in set_private_mode"),
                 }
@@ -2133,6 +2216,7 @@ impl<T: EventListener> Handler for Term<T> {
                     },
                     COLOR_SCHEME_UPDATES => self.mode.remove(TermMode::COLOR_SCHEME_UPDATES),
                     IN_BAND_RESIZE => self.mode.remove(TermMode::IN_BAND_RESIZE),
+                    GRAPHEME_CLUSTERS => self.mode.remove(TermMode::GRAPHEME_CLUSTERS),
                     OVERLINE => self.grid.cursor.template.flags.remove(Flags::OVERLINE),
                     _ => debug!("Ignoring unknown mode {mode} in unset_private_mode"),
                 }
@@ -2232,6 +2316,9 @@ impl<T: EventListener> Handler for Term<T> {
             },
             PrivateMode::Unknown(IN_BAND_RESIZE) => {
                 self.mode.contains(TermMode::IN_BAND_RESIZE).into()
+            },
+            PrivateMode::Unknown(GRAPHEME_CLUSTERS) => {
+                self.mode.contains(TermMode::GRAPHEME_CLUSTERS).into()
             },
             PrivateMode::Unknown(_) => ModeState::NotSupported,
         };
@@ -2458,6 +2545,22 @@ fn version_number(mut version: &str) -> usize {
     }
 
     version_number
+}
+
+/// Whether `c` continues the grapheme cluster in `cell` rather than starting another.
+fn continues_cluster(cell: &Cell, c: char) -> bool {
+    let mut text = String::from(cell.c);
+    text.extend(cell.zerowidth().unwrap_or_default());
+    let joined = text.len();
+    text.push(c);
+    matches!(GraphemeCursor::new(joined, text.len(), true).is_boundary(&text, 0), Ok(false))
+}
+
+/// Whether `c` makes the narrow cluster starting with `first` two cells wide: an emoji
+/// presentation selector does, as does the second regional indicator of a flag.
+fn widens_cluster(first: char, c: char) -> bool {
+    let regional = |c: char| ('\u{1F1E6}'..='\u{1F1FF}').contains(&c);
+    c == '\u{FE0F}' || (regional(first) && regional(c))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -35,6 +35,11 @@ model where it lives, rather than around it. Each file changed here says so at i
 - `src/term/mod.rs`, `src/event.rs`: mode 2048, which asks for the size in band, is kept as
   `TermMode::IN_BAND_RESIZE` and reported by DECRQM; setting it sends
   `Event::SizeReportRequest`, and Perilune's session host sends the reports.
+- `src/term/mod.rs`, `Cargo.toml`: mode 2027 is kept as `TermMode::GRAPHEME_CLUSTERS` and
+  reported by DECRQM. While set, a character that continues the grapheme cluster before the
+  cursor, by unicode-segmentation's reading of UAX 29, joins its cell, and an emoji
+  presentation selector or a flag's second regional indicator widens a narrow cluster to two
+  cells, moving it to the next line when it ends this one.
 - `src/term/mod.rs`: `inactive_grid()` and `scroll_region()` read the screen not in use and the
   scrolling region without changing anything; a region set past the bottom of the screen is
   ignored, as xterm ignores it, rather than left empty; and a cursor restored above the region

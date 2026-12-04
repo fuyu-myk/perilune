@@ -4,6 +4,7 @@ use alacritty_terminal::term::cell::Flags;
 
 use super::*;
 
+mod clusters;
 mod cursor;
 mod extent;
 mod modes;

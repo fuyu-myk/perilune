@@ -304,12 +304,16 @@ mod tests {
     fn modes_the_host_must_know_are_answered_as_unknown_for_the_host_to_confirm() {
         let reader = reader(false);
         reader.replies.store(true, Ordering::Relaxed);
-        reader.feed(b"\x1b[?2048$p\x1b[?2048h\x1b[?2048$p\x1b[?2031$p", None);
+        reader.feed(
+            b"\x1b[?2048$p\x1b[?2048h\x1b[?2048$p\x1b[?2027$p\x1b[?2031$p",
+            None,
+        );
         assert_eq!(
             reader.answers(),
             [
                 ClientMessage::Reply(b"\x1b[?2048;0$y".to_vec()),
                 ClientMessage::Reply(b"\x1b[?2048;0$y".to_vec()),
+                ClientMessage::Reply(b"\x1b[?2027;0$y".to_vec()),
                 ClientMessage::Reply(b"\x1b[?2031;2$y".to_vec()),
             ],
             "setting 2048 asks the window for nothing"

@@ -8,6 +8,13 @@ use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::term::TermMode;
 use alacritty_terminal::term::cell::{Cell, Flags};
 use alacritty_terminal::vte::ansi::{Color, CursorShape, CursorStyle, NamedColor};
+use unicode_width::UnicodeWidthChar;
+
+/// Mode 2027, which cells are written with only while they need it: each joined cluster
+/// reads back the same with it, and each cell written without it reads back the same
+/// without.
+const CLUSTERS_ON: &str = "\x1b[?2027h";
+const CLUSTERS_OFF: &str = "\x1b[?2027l";
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SnapshotOptions {
@@ -89,6 +96,11 @@ fn positioned_screen(grid: &Grid<Cell>) -> String {
 pub fn viewport<L>(term: &Term<L>, columns: usize, rows: usize) -> Vec<u8> {
     let grid = term.grid();
     let mut out = String::from("\x1b[?25l\x1b[0m");
+    // The viewer follows the program's own mode 2027, set again once the cells are written.
+    let clusters = term.mode().contains(TermMode::GRAPHEME_CLUSTERS);
+    if clusters {
+        out.push_str(CLUSTERS_OFF);
+    }
     for line in 0..rows {
         out.push_str(&format!("\x1b[{};1H\x1b[2K", line + 1));
         if line < grid.screen_lines() {
@@ -96,6 +108,9 @@ pub fn viewport<L>(term: &Term<L>, columns: usize, rows: usize) -> Vec<u8> {
             write_clipped_row(&mut out, grid, Line(line as i32), &mut pen, columns);
             finish(&mut out, &mut pen);
         }
+    }
+    if clusters {
+        out.push_str(CLUSTERS_ON);
     }
     let point = grid.cursor.point;
     let inside =
@@ -184,6 +199,10 @@ fn write_cell(out: &mut String, cell: &Cell, pen: &mut Pen) {
         wanted.write_transition(out, pen);
         *pen = wanted;
     }
+    let clustered = is_clustered(cell);
+    if clustered {
+        out.push_str(CLUSTERS_ON);
+    }
     out.push(if cell.c == '\0' || cell.c.is_control() {
         ' '
     } else {
@@ -192,6 +211,26 @@ fn write_cell(out: &mut String, cell: &Cell, pen: &mut Pen) {
     if let Some(extra) = cell.zerowidth() {
         out.extend(extra.iter());
     }
+    if clustered {
+        out.push_str(CLUSTERS_OFF);
+    }
+}
+
+/// Whether mode 2027 joined this cell's cluster in a way writing it without the mode would
+/// not: it holds a character that takes up space, or is wider than its first character.
+fn is_clustered(cell: &Cell) -> bool {
+    let Some(extra) = cell.zerowidth() else {
+        return false;
+    };
+    let width = if cell.flags.contains(Flags::WIDE_CHAR) {
+        2
+    } else {
+        1
+    };
+    extra
+        .iter()
+        .any(|c| c.width().is_some_and(|width| width > 0))
+        || cell.c.width().is_some_and(|first| first != width)
 }
 
 fn is_blank(cell: &Cell) -> bool {
@@ -387,6 +426,10 @@ fn state_tail<L>(term: &Term<L>, region: Option<ScrollRegion>) -> String {
     }
     let template = Pen::of(&cursor.template);
     out.push_str(&format!("\x1b[0{}m", template.sgr));
+    // Last, as the cell under a cursor waiting to wrap is written above without it.
+    if mode.contains(TermMode::GRAPHEME_CLUSTERS) {
+        out.push_str(CLUSTERS_ON);
+    }
     out
 }
 
@@ -484,5 +527,22 @@ mod tests {
         let mut viewer = screen(4, 2);
         viewer.feed(&viewport(owner.term(), 4, 2), |_, _, _| {});
         assert!(!viewer.term().mode().contains(TermMode::SHOW_CURSOR));
+    }
+
+    #[test]
+    fn a_viewer_sees_flags_joined_only_where_the_program_joined_them() {
+        let flag = "\u{1F1FA}\u{1F1F8}";
+        let mut owner = screen(10, 2);
+        owner.feed(format!("{flag} \x1b[?2027h{flag}").as_bytes(), |_, _, _| {});
+        let mut viewer = screen(5, 2);
+        viewer.feed(b"\x1b[?2027h", |_, _, _| {});
+        viewer.feed(&viewport(owner.term(), 5, 2), |_, _, _| {});
+        let row = &viewer.term().grid()[Line(0)];
+        let cells: Vec<_> = (0..4).map(|column| &row[Column(column)]).collect();
+        assert_eq!(cells[0].c, '\u{1F1FA}');
+        assert_eq!(cells[1].c, '\u{1F1F8}');
+        assert_eq!(cells[3].zerowidth(), Some(&['\u{1F1F8}'][..]));
+        assert!(cells[3].flags.contains(Flags::WIDE_CHAR));
+        assert!(viewer.term().mode().contains(TermMode::GRAPHEME_CLUSTERS));
     }
 }
