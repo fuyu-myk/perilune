@@ -313,6 +313,29 @@ fn margins_come_back_on_reattach() {
 }
 
 #[test]
+fn a_cursor_restored_outside_the_region_in_origin_mode_comes_back_there() {
+    // Saved in origin mode before the region and margins were set around it.
+    let saved = format!("{FILLED}\x1b[?6h\x1b[3;6H\x1b7{ON}\x1b[2;4s\x1b[1;2r\x1b8");
+    for written in ["", "z"] {
+        let mut original = fed(6, 3, &format!("{saved}{written}"));
+        assert_eq!(cursor(&original), (2, 5));
+        let mut copy = round_trip(&mut original, SnapshotOptions { scrollback: false });
+        let state = |screen: &Screen<VoidListener>| {
+            let cursor = &screen.term().grid().cursor;
+            let mode = *screen.term().mode();
+            (
+                cursor.point,
+                cursor.input_needs_wrap,
+                mode.contains(TermMode::ORIGIN),
+            )
+        };
+        assert_eq!(state(&copy), state(&original), "{written:?}");
+        both([&mut original, &mut copy], b"w\x1b[1;1Hy");
+        assert_eq!(text_of(&copy), text_of(&original), "{written:?}");
+    }
+}
+
+#[test]
 fn a_snapshot_reads_back_the_same_where_margins_were_left_on() {
     let mut original = fed(6, 3, FILLED);
     let bytes = original.snapshot(SnapshotOptions { scrollback: false });

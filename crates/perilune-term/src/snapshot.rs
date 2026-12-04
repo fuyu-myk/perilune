@@ -366,6 +366,41 @@ fn cursor_position(out: &mut String, grid: &Grid<Cell>, origin: Origin) {
     place(out, point.line.0, point.column.0, origin);
 }
 
+/// Places the cursor; where it waits to wrap, writes the cell under it again so it waits.
+fn place_cursor(out: &mut String, grid: &Grid<Cell>, origin: Origin) {
+    let cursor = &grid.cursor;
+    if !cursor.input_needs_wrap {
+        cursor_position(out, grid, origin);
+        return;
+    }
+    let mut point = cursor.point;
+    if grid[point.line][point.column]
+        .flags
+        .contains(Flags::WIDE_CHAR_SPACER)
+        && point.column.0 > 0
+    {
+        point.column -= 1;
+    }
+    place(out, point.line.0, point.column.0, origin);
+    let mut pen = Pen::default();
+    write_cell(out, &grid[point.line][point.column], &mut pen);
+    finish(out, &mut pen);
+}
+
+/// Whether the cursor is inside the scroll region and the margins, where origin mode can
+/// address it.
+fn addressable<L>(term: &Term<L>, region: Option<ScrollRegion>) -> bool {
+    let point = term.grid().cursor.point;
+    let rows = region.is_none_or(|region| {
+        usize::try_from(point.line.0)
+            .is_ok_and(|line| (region.top - 1..region.bottom).contains(&line))
+    });
+    let columns = term
+        .margins()
+        .is_none_or(|margins| (margins.left..=margins.right).contains(&point.column));
+    rows && columns
+}
+
 fn place(out: &mut String, line: i32, column: usize, origin: Origin) {
     let row = (line + 1 - origin.rows as i32).max(1);
     let column = (column + 1).saturating_sub(origin.columns).max(1);
@@ -422,44 +457,40 @@ fn state_tail<L>(term: &Term<L>, region: Option<ScrollRegion>) -> String {
     }
     write_cursor_style(&mut out, term.cursor_style());
 
+    let origin = mode.contains(TermMode::ORIGIN);
+    // Origin mode keeps the cursor between the region and margins, so one a program restored
+    // outside them is placed and saved before they are set, then restored.
+    let outside = origin && !addressable(term, region);
+    if outside {
+        out.push_str("\x1b[r\x1b[?6h");
+        place_cursor(&mut out, term.grid(), Origin::default());
+        out.push_str("\x1b7");
+    }
     // These and the margins move the cursor home, so they come before it is placed.
     match region {
         Some(ScrollRegion { top, bottom }) => out.push_str(&format!("\x1b[{top};{bottom}r")),
         None => out.push_str("\x1b[r"),
     }
-    let origin = mode.contains(TermMode::ORIGIN);
     out.push_str(if origin { "\x1b[?6h" } else { "\x1b[?6l" });
     restore_margins(&mut out, term);
-    // In origin mode the cursor is addressed from the top of the region and the left margin.
-    let origin = Origin {
-        rows: match region {
-            Some(region) if origin => region.top - 1,
-            _ => 0,
-        },
-        columns: match term.margins() {
-            Some(margins) if origin => margins.left.0,
-            _ => 0,
-        },
-    };
-    let grid = term.grid();
-    let cursor = &grid.cursor;
-    if cursor.input_needs_wrap {
-        let mut point = cursor.point;
-        if grid[point.line][point.column]
-            .flags
-            .contains(Flags::WIDE_CHAR_SPACER)
-            && point.column.0 > 0
-        {
-            point.column -= 1;
-        }
-        place(&mut out, point.line.0, point.column.0, origin);
-        let mut pen = Pen::default();
-        write_cell(&mut out, &grid[point.line][point.column], &mut pen);
-        finish(&mut out, &mut pen);
+    if outside {
+        out.push_str("\x1b8");
     } else {
-        cursor_position(&mut out, grid, origin);
+        // In origin mode the cursor is addressed from the top of the region and the left
+        // margin.
+        let offsets = Origin {
+            rows: match region {
+                Some(region) if origin => region.top - 1,
+                _ => 0,
+            },
+            columns: match term.margins() {
+                Some(margins) if origin => margins.left.0,
+                _ => 0,
+            },
+        };
+        place_cursor(&mut out, term.grid(), offsets);
     }
-    let template = Pen::of(&cursor.template);
+    let template = Pen::of(&term.grid().cursor.template);
     out.push_str(&format!("\x1b[0{}m", template.sgr));
     // Last, as the cell under a cursor waiting to wrap is written above without it.
     if mode.contains(TermMode::GRAPHEME_CLUSTERS) {

@@ -15,12 +15,7 @@ pub(crate) fn rewrite(params: &[u8]) -> Option<Vec<u8>> {
     if !groups.any(|group| matches!(single(group), Some(53 | 55))) {
         return None;
     }
-    let values = params
-        .iter()
-        .filter(|byte| matches!(byte, b';' | b':'))
-        .count()
-        + 1;
-    if values > MAX_VALUES {
+    if parser_ignores(params) {
         return None;
     }
     let groups: Vec<&[u8]> = params.split(|byte| *byte == b';').collect();
@@ -47,6 +42,17 @@ pub(crate) fn rewrite(params: &[u8]) -> Option<Vec<u8>> {
     }
     flush(&mut out, &mut segment);
     found.then_some(out)
+}
+
+/// Whether the parser ignores a control sequence with these parameters, for holding too
+/// many values.
+pub(crate) fn parser_ignores(params: &[u8]) -> bool {
+    let values = params
+        .iter()
+        .filter(|byte| matches!(byte, b';' | b':'))
+        .count()
+        + 1;
+    values > MAX_VALUES
 }
 
 /// A parameter's value when it has no sub-parameters; empty is 0, as the parser reads it.
