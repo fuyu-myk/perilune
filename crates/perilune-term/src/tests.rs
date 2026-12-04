@@ -10,6 +10,7 @@ mod extent;
 mod margins;
 mod modes;
 mod overline;
+mod saved_cursor;
 mod scheme;
 mod sixel;
 

@@ -3,11 +3,13 @@
 
 use alacritty_terminal::Term;
 use alacritty_terminal::event::EventListener;
-use alacritty_terminal::grid::{Dimensions, Grid};
+use alacritty_terminal::grid::{Charsets, Cursor, Dimensions, Grid};
 use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::term::TermMode;
 use alacritty_terminal::term::cell::{Cell, Flags};
-use alacritty_terminal::vte::ansi::{Color, CursorShape, CursorStyle, NamedColor};
+use alacritty_terminal::vte::ansi::{
+    CharsetIndex, Color, CursorShape, CursorStyle, NamedColor, StandardCharset,
+};
 use unicode_width::UnicodeWidthChar;
 
 /// Mode 2027, which cells are written with only while they need it: each joined cluster
@@ -48,8 +50,9 @@ pub fn snapshot<L: EventListener>(
     if term.mode().contains(TermMode::ALT_SCREEN) {
         let primary = term.inactive_grid();
         flowing_lines(&mut out, primary, options.scrollback);
-        cursor_position(&mut out, primary, Origin::default());
-        out.push_str("\x1b[?1049h");
+        keep_saved_cursor(&mut out, primary);
+        // Mode 1047 takes the cursor along and saves none, so each screen keeps its own.
+        keep_cursor(&mut out, primary, &primary.cursor, false, "\x1b[?1047h");
         out.push_str(&positioned_screen(term.grid()));
         out.push_str(&state_tail(term, region));
     } else {
@@ -361,16 +364,10 @@ struct Origin {
     columns: usize,
 }
 
-fn cursor_position(out: &mut String, grid: &Grid<Cell>, origin: Origin) {
-    let point = grid.cursor.point;
-    place(out, point.line.0, point.column.0, origin);
-}
-
-/// Places the cursor; where it waits to wrap, writes the cell under it again so it waits.
-fn place_cursor(out: &mut String, grid: &Grid<Cell>, origin: Origin) {
-    let cursor = &grid.cursor;
+/// Places `cursor`; where it waits to wrap, writes the cell under it again so it waits.
+fn place_cursor(out: &mut String, grid: &Grid<Cell>, cursor: &Cursor<Cell>, origin: Origin) {
     if !cursor.input_needs_wrap {
-        cursor_position(out, grid, origin);
+        place(out, cursor.point.line.0, cursor.point.column.0, origin);
         return;
     }
     let mut point = cursor.point;
@@ -425,6 +422,15 @@ fn restore_margins<L>(out: &mut String, term: &Term<L>) {
 fn state_tail<L>(term: &Term<L>, region: Option<ScrollRegion>) -> String {
     let mut out = String::new();
     let mode = *term.mode();
+    let origin = mode.contains(TermMode::ORIGIN);
+    // Origin mode keeps the cursor between the region and margins, so one a program restored
+    // outside them is placed and saved before they are set, then restored. That takes the
+    // place of the program's saved cursor.
+    let outside = origin && !addressable(term, region);
+    // First, while autowrap is on and insert mode off for writing the cell under it again.
+    if !outside {
+        keep_saved_cursor(&mut out, term.grid());
+    }
     let toggles: [(TermMode, &str, &str); 17] = [
         (TermMode::APP_CURSOR, "\x1b[?1h", ""),
         (TermMode::REVERSE_VIDEO, "\x1b[?5h", ""),
@@ -457,13 +463,14 @@ fn state_tail<L>(term: &Term<L>, region: Option<ScrollRegion>) -> String {
     }
     write_cursor_style(&mut out, term.cursor_style());
 
-    let origin = mode.contains(TermMode::ORIGIN);
-    // Origin mode keeps the cursor between the region and margins, so one a program restored
-    // outside them is placed and saved before they are set, then restored.
-    let outside = origin && !addressable(term, region);
     if outside {
         out.push_str("\x1b[r\x1b[?6h");
-        place_cursor(&mut out, term.grid(), Origin::default());
+        place_cursor(
+            &mut out,
+            term.grid(),
+            &term.grid().cursor,
+            Origin::default(),
+        );
         out.push_str("\x1b7");
     }
     // These and the margins move the cursor home, so they come before it is placed.
@@ -488,15 +495,75 @@ fn state_tail<L>(term: &Term<L>, region: Option<ScrollRegion>) -> String {
                 _ => 0,
             },
         };
-        place_cursor(&mut out, term.grid(), offsets);
+        place_cursor(&mut out, term.grid(), &term.grid().cursor, offsets);
     }
     let template = Pen::of(&term.grid().cursor.template);
     out.push_str(&format!("\x1b[0{}m", template.sgr));
+    designate(&mut out, &Charsets::default(), &term.grid().cursor.charsets);
     // Last, as the cell under a cursor waiting to wrap is written above without it.
     if mode.contains(TermMode::GRAPHEME_CLUSTERS) {
         out.push_str(CLUSTERS_ON);
     }
     out
+}
+
+/// The cursor a program saved with ESC 7, unless it saved none.
+fn keep_saved_cursor(out: &mut String, grid: &Grid<Cell>) {
+    let saved = &grid.saved_cursor;
+    if *saved != Cursor::default() {
+        keep_cursor(out, grid, saved, saved.origin, "\x1b7");
+    }
+}
+
+/// Recreates `cursor` for `keep`, ESC 7 or a switch of screens, to keep: at its place, in
+/// its colours and character sets, and in origin mode as `origin` says. Pen, character sets
+/// and origin mode are reset after. Needs a region and margins that span the screen.
+fn keep_cursor(
+    out: &mut String,
+    grid: &Grid<Cell>,
+    cursor: &Cursor<Cell>,
+    origin: bool,
+    keep: &str,
+) {
+    if origin {
+        out.push_str("\x1b[?6h");
+    }
+    // It waits to wrap again only at the edge, as no right margin is set yet.
+    let at_edge = cursor.point.column == grid.last_column();
+    let placed = Cursor {
+        input_needs_wrap: cursor.input_needs_wrap && at_edge,
+        ..cursor.clone()
+    };
+    place_cursor(out, grid, &placed, Origin::default());
+    let mut pen = Pen::of(&cursor.template);
+    pen.write_transition(out, &Pen::default());
+    let ascii = Charsets::default();
+    designate(out, &ascii, &cursor.charsets);
+    out.push_str(keep);
+    designate(out, &cursor.charsets, &ascii);
+    finish(out, &mut pen);
+    if origin {
+        out.push_str("\x1b[?6l");
+    }
+}
+
+/// Designates as in `to` each of G0 to G3 that differs from `from`.
+fn designate(out: &mut String, from: &Charsets, to: &Charsets) {
+    let slots = [
+        (CharsetIndex::G0, '('),
+        (CharsetIndex::G1, ')'),
+        (CharsetIndex::G2, '*'),
+        (CharsetIndex::G3, '+'),
+    ];
+    for (index, slot) in slots {
+        if from[index] != to[index] {
+            let charset = match to[index] {
+                StandardCharset::Ascii => 'B',
+                StandardCharset::SpecialCharacterAndLineDrawing => '0',
+            };
+            out.push_str(&format!("\x1b{slot}{charset}"));
+        }
+    }
 }
 
 fn kitty_flags(mode: TermMode) -> u8 {
