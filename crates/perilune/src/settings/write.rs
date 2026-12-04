@@ -15,7 +15,8 @@ pub(super) fn write_setting(paths: &Paths, field: Field, value: &Value) -> Resul
 }
 
 /// Applies every edit to one copy of the file and writes it only if the result is a valid
-/// config, so a set of edits lands whole or not at all. Turning glass on also lowers a
+/// config, apart from what this version could not read before, so a set of edits lands whole
+/// or not at all. Turning glass on also lowers a
 /// solid background, which would otherwise hide it.
 pub(super) fn write_all(paths: &Paths, edits: &[(Field, Value)]) -> Result<Config, String> {
     let original = match fs::read_to_string(&paths.config_file) {
@@ -29,8 +30,22 @@ pub(super) fn write_all(paths: &Paths, edits: &[(Field, Value)]) -> Result<Confi
     for (field, value) in edits {
         apply_edit(&mut document, *field, value)?;
     }
+    // Settings this version can't read, such as ones a newer Perilune wrote, stay as they
+    // are; the edits only have to add none.
+    let unreadable = Config::parse_reporting(&original, &paths.config_file)
+        .map(|loaded| loaded.skipped)
+        .unwrap_or_default();
     let parse = |document: &DocumentMut| {
-        Config::parse(&document.to_string(), &paths.config_file).map_err(|err| err.to_string())
+        let loaded = Config::parse_reporting(&document.to_string(), &paths.config_file)
+            .map_err(|err| err.to_string())?;
+        match loaded
+            .skipped
+            .iter()
+            .find(|skipped| !unreadable.iter().any(|was| was.key == skipped.key))
+        {
+            Some(added) => Err(added.error.to_string()),
+            None => Ok(loaded.config),
+        }
     };
     let mut config = parse(&document)?;
     let glass_turned_on = edits.iter().any(|(field, _)| *field == Field::Glass);
@@ -199,6 +214,17 @@ pub(super) mod tests {
         assert!(fs::read_to_string(&real).unwrap().contains("padding = 6"));
         let mode = fs::metadata(&real).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o640);
+    }
+
+    #[test]
+    fn edits_save_beside_settings_this_version_cannot_read() {
+        let (_dir, paths) = sandbox(Some("[app]\nchecks_later = true\n"));
+        let config = write_setting(&paths, Field::TabSuggestion, &Value::Bool(false)).unwrap();
+        assert!(!config.keys.tab_accepts_suggestion);
+        let text = fs::read_to_string(&paths.config_file).unwrap();
+        assert!(text.contains("checks_later = true"), "{text}");
+        let err = write_setting(&paths, Field::FontSize, &Value::Number(200.0)).unwrap_err();
+        assert!(err.contains("app.font_size must be between"), "{err}");
     }
 
     #[test]

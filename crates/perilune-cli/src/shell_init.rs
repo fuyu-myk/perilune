@@ -20,10 +20,13 @@ pub fn run(
 ) -> Result<ExitCode> {
     // Read before the file, so a change made meanwhile still looks new to the shell.
     let modified = modified_secs(&paths.config_file);
+    if shell == "fish" && settings_only {
+        print!("{}", refreshed_settings(paths, modified));
+        return Ok(ExitCode::SUCCESS);
+    }
     let config = Config::load(paths).unwrap_or_default();
     let hooks = crate::hook_cmd::markers_dir(paths);
     match shell {
-        "fish" if settings_only => print!("{}", fish_settings(&config, modified)),
         "fish" => print!(
             "{}set -g __perilune_hooks {}\nset -g __perilune_config {}\n{}{FISH_SESSION_COMPLETIONS}",
             fish_init(&config, modified),
@@ -44,6 +47,18 @@ pub fn run(
         other => bail!("{other:?} is not supported; use fish, zsh or bash"),
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// What a running fish reloads: the settings, or only the file's time when config.toml
+/// can't be read at all, so the shell keeps the settings it has until the file changes.
+fn refreshed_settings(paths: &Paths, modified: Option<u64>) -> String {
+    match Config::load(paths) {
+        Ok(config) => fish_settings(&config, modified),
+        Err(err) => {
+            eprintln!("perilune: {err}; this shell keeps its settings");
+            config_time(modified)
+        }
+    }
 }
 
 /// Whole seconds, as fish's `path mtime` reports them.
@@ -127,9 +142,13 @@ pub fn fish_settings(config: &Config, modified: Option<u64>) -> String {
     for (name, value) in settings {
         out.push_str(&format!("set -g {name} {value}\n"));
     }
-    let modified = modified.map_or_else(|| "''".to_owned(), |secs| secs.to_string());
-    out.push_str(&format!("set -g __perilune_config_mtime {modified}\n"));
+    out.push_str(&config_time(modified));
     out
+}
+
+fn config_time(modified: Option<u64>) -> String {
+    let modified = modified.map_or_else(|| "''".to_owned(), |secs| secs.to_string());
+    format!("set -g __perilune_config_mtime {modified}\n")
 }
 
 /// Fish key notation for a chord; command chords never reach a terminal program.
@@ -188,6 +207,30 @@ mod tests {
         let unwritten = fish_settings(&config, None);
         assert!(unwritten.contains("set -g __perilune_config_mtime ''\n"));
         assert!(!unwritten.contains("bind "), "{unwritten}");
+    }
+
+    #[test]
+    fn a_running_shell_keeps_its_settings_while_config_toml_cannot_be_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.toml");
+        let paths = Paths::from_lookup(|name| match name {
+            "PERILUNE_CONFIG" => Some(file.clone()),
+            "HOME" => Some(dir.path().to_path_buf()),
+            _ => None,
+        })
+        .unwrap();
+        let newer = "[keys]\ntab_accepts_suggestion = false\n[app]\nchecks_later = true\n";
+        std::fs::write(&file, newer).unwrap();
+        let settings = refreshed_settings(&paths, Some(7));
+        assert!(
+            settings.contains("set -g __perilune_tab_accepts 0\n"),
+            "{settings}"
+        );
+        std::fs::write(&file, "[keys\n").unwrap();
+        assert_eq!(
+            refreshed_settings(&paths, Some(8)),
+            "set -g __perilune_config_mtime 8\n"
+        );
     }
 
     #[test]

@@ -104,15 +104,26 @@ fn check_directories(report: &mut Report, paths: &Paths) {
 }
 
 fn check_config(report: &mut Report, paths: &Paths) {
-    let config = match Config::load(paths) {
-        Ok(config) => {
+    let config = match Config::load_reporting(paths) {
+        Ok(loaded) => {
             let origin = if paths.config_file.exists() {
                 paths.config_file.display().to_string()
             } else {
                 "defaults (no config file)".into()
             };
-            report.add(Level::Ok, format!("config is valid: {origin}"));
-            config
+            if loaded.skipped.is_empty() {
+                report.add(Level::Ok, format!("config is valid: {origin}"));
+            }
+            for skipped in &loaded.skipped {
+                report.add(
+                    Level::Warn,
+                    format!(
+                        "config: left out, as this version can't read it: {}",
+                        skipped.error
+                    ),
+                );
+            }
+            loaded.config
         }
         Err(err) => {
             report.add(Level::Fail, format!("config: {err}"));

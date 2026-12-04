@@ -155,8 +155,11 @@ pub fn boot() -> (App, Task<Message>) {
         }
     };
     let login_path = crate::login_path::LoginPath::start();
-    let (config, notice) = match Config::load(&paths) {
-        Ok(config) => (config, None),
+    let (config, notice) = match Config::load_reporting(&paths) {
+        Ok(loaded) => {
+            let notice = loaded.notice().map(Into::into);
+            (loaded.config, notice)
+        }
         Err(err) => (
             Config::default(),
             Some(format!("Using default settings: {err}").into()),

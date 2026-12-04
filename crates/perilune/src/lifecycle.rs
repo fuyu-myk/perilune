@@ -362,9 +362,13 @@ impl App {
                     pane.viewers = Default::default();
                 }
             }
-            AppEvent::ConfigChanged(Ok(config)) => {
-                let applied = self.apply_config(*config);
-                self.dismiss_notice();
+            AppEvent::ConfigChanged(Ok(loaded)) => {
+                let notice = loaded.notice();
+                let applied = self.apply_config(loaded.config);
+                match notice {
+                    Some(notice) => self.notice = Some(notice.into()),
+                    None => self.dismiss_notice(),
+                }
                 return applied;
             }
             AppEvent::ConfigChanged(Err(err)) => {

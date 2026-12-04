@@ -1,13 +1,15 @@
 //! Configuration and file locations shared by every Perilune binary.
 //!
 //! Config is declarative TOML. Unknown fields are errors that point at the
-//! exact line and column, and nothing in it is ever executed.
+//! exact line and column, and nothing in it is ever executed. Loading leaves out what this
+//! version cannot read, such as a setting a newer Perilune added, and keeps the rest.
 
 mod color;
 mod install;
 pub mod integration;
 mod keys;
 pub mod layouts;
+mod lenient;
 mod paths;
 mod saved;
 mod sections;
@@ -30,6 +32,8 @@ pub use keys::{
     AppAction, Chord, InvalidChord, KeysConfig, Modifiers, ShellAction, default_app_bindings,
     default_shell_bindings,
 };
+use lenient::{Invalid, Step};
+pub use lenient::{Loaded, Skipped};
 pub use paths::{PathError, Paths, ensure_private_dir, verify_private_file};
 pub use saved::{GroupColor, SavedGroup, SavedLayout, SavedNode, SavedWindow};
 pub use sections::*;
@@ -62,82 +66,123 @@ pub struct Config {
 }
 
 impl Config {
-    /// Reads the config file, or the defaults when there is none.
+    /// Reads the config file, or the defaults when there is none. A setting this version
+    /// cannot read, such as one a newer Perilune added, is left out and the rest kept.
     pub fn load(paths: &Paths) -> Result<Config, ConfigError> {
+        Self::load_reporting(paths).map(|loaded| loaded.config)
+    }
+
+    /// As [`Config::load`], saying what was left out.
+    pub fn load_reporting(paths: &Paths) -> Result<Loaded, ConfigError> {
         match std::fs::read_to_string(&paths.config_file) {
-            Ok(text) => Config::parse(&text, &paths.config_file),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Config::default()),
+            Ok(text) => Config::parse_reporting(&text, &paths.config_file),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Loaded {
+                config: Config::default(),
+                skipped: Vec::new(),
+            }),
             Err(err) => Err(ConfigError::io(&paths.config_file, err)),
         }
     }
 
+    /// Parses a config whole: anything this version cannot read is an error.
     pub fn parse(text: &str, origin: &Path) -> Result<Config, ConfigError> {
         let config: Config = parse_toml(text, origin)?;
-        config.validate(origin)?;
+        config
+            .validate()
+            .map_err(|invalid| invalid.error(text, origin))?;
         Ok(config)
     }
 
-    fn validate(&self, origin: &Path) -> Result<(), ConfigError> {
-        let problem = |message: String| {
-            Err(ConfigError {
-                origin: Some(origin.to_path_buf()),
-                line: None,
-                message,
-            })
-        };
+    /// Parses a config, leaving out what this version cannot read.
+    pub fn parse_reporting(text: &str, origin: &Path) -> Result<Loaded, ConfigError> {
+        lenient::parse_reporting(text, origin)
+    }
+
+    pub(crate) fn validate(&self) -> Result<(), Invalid> {
+        let problem = |keys: &[&str], message: String| Err(Invalid::new(keys, message));
         if !(6.0..=72.0).contains(&self.app.font_size) {
-            return problem(format!(
-                "app.font_size must be between 6 and 72, got {}",
-                self.app.font_size
-            ));
+            return problem(
+                &["app", "font_size"],
+                format!(
+                    "app.font_size must be between 6 and 72, got {}",
+                    self.app.font_size
+                ),
+            );
         }
         if !(0.8..=3.0).contains(&self.app.line_height) {
-            return problem(format!(
-                "app.line_height must be between 0.8 and 3, got {}",
-                self.app.line_height
-            ));
+            return problem(
+                &["app", "line_height"],
+                format!(
+                    "app.line_height must be between 0.8 and 3, got {}",
+                    self.app.line_height
+                ),
+            );
         }
         if !(0.1..=1.0).contains(&self.app.opacity) {
-            return problem(format!(
-                "app.opacity must be between 0.1 and 1, got {}",
-                self.app.opacity
-            ));
+            return problem(
+                &["app", "opacity"],
+                format!(
+                    "app.opacity must be between 0.1 and 1, got {}",
+                    self.app.opacity
+                ),
+            );
         }
         if !(0.0..=1.0).contains(&self.app.glass_transparency) {
-            return problem(format!(
-                "app.glass_transparency must be between 0 and 1, got {}",
-                self.app.glass_transparency
-            ));
+            return problem(
+                &["app", "glass_transparency"],
+                format!(
+                    "app.glass_transparency must be between 0 and 1, got {}",
+                    self.app.glass_transparency
+                ),
+            );
         }
         if let Err(err) = self.session.detach_key.parse::<Chord>() {
-            return problem(format!("session.detach_key: {err}"));
+            return problem(
+                &["session", "detach_key"],
+                format!("session.detach_key: {err}"),
+            );
         }
         if self.agents.history_hours > AgentsConfig::MAX_HISTORY_HOURS {
-            return problem(format!(
-                "agents.history_hours must be at most {}, got {}",
-                AgentsConfig::MAX_HISTORY_HOURS,
-                self.agents.history_hours
-            ));
+            return problem(
+                &["agents", "history_hours"],
+                format!(
+                    "agents.history_hours must be at most {}, got {}",
+                    AgentsConfig::MAX_HISTORY_HOURS,
+                    self.agents.history_hours
+                ),
+            );
         }
         if self.agents.subagent_minutes > AgentsConfig::MAX_SUBAGENT_MINUTES {
-            return problem(format!(
-                "agents.subagent_minutes must be at most {}, got {}",
-                AgentsConfig::MAX_SUBAGENT_MINUTES,
-                self.agents.subagent_minutes
-            ));
+            return problem(
+                &["agents", "subagent_minutes"],
+                format!(
+                    "agents.subagent_minutes must be at most {}, got {}",
+                    AgentsConfig::MAX_SUBAGENT_MINUTES,
+                    self.agents.subagent_minutes
+                ),
+            );
         }
         // The art itself is checked by perilune-fetch, which depends on this crate.
         if let Err(message) = self.fetch.check() {
-            return problem(message);
+            return problem(&["fetch"], message);
         }
         if let Err(message) = self.quick_terminal.check() {
-            return problem(message);
+            return problem(&["quick_terminal"], message);
         }
         if let Err(message) = check_triggers(&self.triggers) {
-            return problem(message);
+            let mut invalid = Invalid::new(&["triggers"], message);
+            // The trigger to blame, unless there are too many of them.
+            if self.triggers.len() <= TriggerConfig::MAX_TRIGGERS {
+                let index = self
+                    .triggers
+                    .iter()
+                    .position(|trigger| trigger.check().is_err());
+                invalid.path.extend(index.map(Step::Index));
+            }
+            return Err(invalid);
         }
         if let Err(message) = self.remote.check() {
-            return problem(message);
+            return problem(&["remote"], message);
         }
         Ok(())
     }
@@ -215,7 +260,7 @@ pub(crate) fn parse_toml<T: DeserializeOwned>(text: &str, origin: &Path) -> Resu
     })
 }
 
-fn line_and_column(text: &str, offset: usize) -> (usize, usize) {
+pub(crate) fn line_and_column(text: &str, offset: usize) -> (usize, usize) {
     let before = &text[..offset.min(text.len())];
     let line = before.matches('\n').count() + 1;
     let column = before

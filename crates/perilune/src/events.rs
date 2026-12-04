@@ -6,7 +6,7 @@ use std::sync::{Mutex, OnceLock};
 use iced::Subscription;
 use iced::futures::stream::{self, Stream};
 use perilune_client::SessionSender;
-use perilune_config::Config;
+use perilune_config::Loaded;
 use perilune_proto::{CommandRecord, ExitStatus, SessionId, SessionInfo};
 use tokio::sync::mpsc;
 
@@ -119,7 +119,7 @@ pub enum AppEvent {
     /// Lines a pane printed matched triggers that notify or mark the tab; the pane holds
     /// them until taken.
     Triggered(PaneId),
-    ConfigChanged(Result<Box<Config>, String>),
+    ConfigChanged(Result<Box<Loaded>, String>),
     Menu(String),
     /// A global shortcut, by its id, was pressed.
     Shortcut(u32),

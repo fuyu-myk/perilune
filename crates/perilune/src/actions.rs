@@ -258,10 +258,11 @@ impl App {
                 self.font_delta = 0.0;
                 self.adjust_font(0.0);
             }
-            ReloadConfig => match Config::load(&self.paths) {
-                Ok(config) => {
-                    self.notice = Some("Settings reloaded.".into());
-                    return self.apply_config(config);
+            ReloadConfig => match Config::load_reporting(&self.paths) {
+                Ok(loaded) => {
+                    let notice = loaded.notice();
+                    self.notice = Some(notice.as_deref().unwrap_or("Settings reloaded.").into());
+                    return self.apply_config(loaded.config);
                 }
                 Err(err) => self.notice = Some(format!("Kept the previous settings: {err}").into()),
             },

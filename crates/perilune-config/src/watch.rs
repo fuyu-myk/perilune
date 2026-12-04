@@ -4,12 +4,12 @@ use std::time::Duration;
 
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 
-use crate::{Config, ConfigError, Paths};
+use crate::{ConfigError, Loaded, Paths};
 
 const SETTLE: Duration = Duration::from_millis(150);
 
-/// Reloads config when the file or a theme changes. An invalid edit keeps the
-/// last good config and reports the error once per distinct problem.
+/// Reloads config when the file or a theme changes, saying what it left out. An invalid
+/// edit keeps the last good config and reports the error once per distinct problem.
 pub struct ConfigWatcher {
     _watcher: RecommendedWatcher,
 }
@@ -17,7 +17,7 @@ pub struct ConfigWatcher {
 impl ConfigWatcher {
     pub fn spawn(
         paths: Paths,
-        mut on_change: impl FnMut(Result<Config, ConfigError>) + Send + 'static,
+        mut on_change: impl FnMut(Result<Loaded, ConfigError>) + Send + 'static,
     ) -> notify::Result<Self> {
         let (tx, rx) = mpsc::channel();
         let mut watcher =
@@ -34,10 +34,10 @@ impl ConfigWatcher {
             while rx.recv().is_ok() {
                 std::thread::sleep(SETTLE);
                 while rx.try_recv().is_ok() {}
-                match Config::load(&paths) {
-                    Ok(config) => {
+                match crate::Config::load_reporting(&paths) {
+                    Ok(loaded) => {
                         last_error = None;
-                        on_change(Ok(config));
+                        on_change(Ok(loaded));
                     }
                     Err(err) => {
                         let text = err.to_string();

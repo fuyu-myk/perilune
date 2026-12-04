@@ -31,9 +31,19 @@ pub enum ConfigCommand {
 pub fn run(paths: &Paths, command: ConfigCommand) -> Result<ExitCode> {
     match command {
         ConfigCommand::Path => println!("{}", paths.config_file.display()),
-        ConfigCommand::Check => match Config::load(paths) {
-            Ok(config) => {
-                if let Err(err) = perilune_fetch::validate_config(&config.fetch) {
+        ConfigCommand::Check => match Config::load_reporting(paths) {
+            Ok(loaded) => {
+                for skipped in &loaded.skipped {
+                    eprintln!("{}", skipped.error);
+                }
+                if !loaded.skipped.is_empty() {
+                    bail!(
+                        "{}: this version can't read {} of its settings",
+                        paths.config_file.display(),
+                        loaded.skipped.len()
+                    );
+                }
+                if let Err(err) = perilune_fetch::validate_config(&loaded.config.fetch) {
                     bail!("{}: {err}", paths.config_file.display());
                 }
                 println!("{} is valid", paths.config_file.display());
