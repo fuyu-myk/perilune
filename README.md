@@ -197,6 +197,13 @@ tmux knows some terminals by name and treats the rest, Perilune included, as a p
 set -as terminal-features ',xterm-256color:usstyle'
 ```
 
+It also sends keys such as Ctrl+Enter, Shift+Enter and Ctrl+Shift+A on as plain Enter and Ctrl+A unless it knows Perilune can tell them apart. To pass them on to programs that ask for them:
+
+```
+set -g extended-keys on
+set -as terminal-features ',xterm-256color:extkeys'
+```
+
 ## Shell integration
 
 Fish, zsh and bash sessions load Perilune's plugin automatically, without touching your shell config. It adds the prompt, Ctrl-R history, Ctrl-T files and Alt-C directories pickers, `z` for frecent directories, destructive-command previews on Enter, history with secret filtering, typo suggestions and Tab to accept the grey suggestion (both fish; → or Ctrl-F accept it too, Alt-→ takes one word of it, left Option-→ on a Mac, and `tab_accepts_suggestion = false` under `[keys]` turns Tab off) and these commands:

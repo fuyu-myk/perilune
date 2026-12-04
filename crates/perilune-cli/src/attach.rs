@@ -17,7 +17,7 @@ const RESET_TERMINAL: &str = concat!(
     "\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1005l\x1b[?1006l",
     "\x1b[?2004l\x1b[?1004l\x1b[?1l\x1b>\x1b[?7h",
     "\x1b[?2031l\x1b[?2048l\x1b[?2027l\x1b[?69l",
-    "\x1b[=0;1u\x1b[<10u",
+    "\x1b[=0;1u\x1b[<10u\x1b[>4m",
     "\x1b[?1049l",
 );
 
@@ -113,6 +113,8 @@ pub(crate) fn terminal_size() -> WinSize {
 pub(crate) struct DetachKey {
     byte: u8,
     kitty: Vec<u8>,
+    /// As modifyOtherKeys sends it.
+    modified: Vec<u8>,
 }
 
 impl DetachKey {
@@ -155,15 +157,22 @@ impl DetachKey {
         Some(Self {
             byte,
             kitty: format!("\x1b[{};5u", key as u32).into_bytes(),
+            modified: format!("\x1b[27;5;{}~", key as u32).into_bytes(),
         })
     }
 
     fn position(&self, bytes: &[u8]) -> Option<usize> {
         let plain = bytes.iter().position(|&byte| byte == self.byte);
-        let kitty = bytes
-            .windows(self.kitty.len())
-            .position(|window| window == self.kitty);
-        plain.into_iter().chain(kitty).min()
+        let sequence = |sequence: &[u8]| {
+            bytes
+                .windows(sequence.len())
+                .position(|window| window == sequence)
+        };
+        plain
+            .into_iter()
+            .chain(sequence(&self.kitty))
+            .chain(sequence(&self.modified))
+            .min()
     }
 }
 
@@ -268,23 +277,25 @@ mod tests {
 
         let mut screen = Screen::new(TermSize::new(10, 2), Config::default(), Quiet);
         screen.feed(
-            b"\x1b[?2031h\x1b[?2048h\x1b[?2027h\x1b[?69h\x1b[2;5s",
+            b"\x1b[?2031h\x1b[?2048h\x1b[?2027h\x1b[?69h\x1b[2;5s\x1b[>4;2m",
             |_, _, _| {},
         );
         screen.feed(RESET_TERMINAL.as_bytes(), |_, _, _| {});
         let left = TermMode::COLOR_SCHEME_UPDATES
             | TermMode::IN_BAND_RESIZE
             | TermMode::GRAPHEME_CLUSTERS
-            | TermMode::LEFT_RIGHT_MARGINS;
+            | TermMode::LEFT_RIGHT_MARGINS
+            | TermMode::MODIFY_ALL_OTHER_KEYS;
         assert!(!screen.term().mode().intersects(left));
         assert_eq!(screen.term().margins(), None);
     }
 
     #[test]
-    fn detach_key_is_found_in_either_encoding() {
+    fn detach_key_is_found_in_any_encoding() {
         let key = DetachKey::ctrl('\\').unwrap();
         assert_eq!(key.position(b"ls\x1c"), Some(2));
         assert_eq!(key.position(b"x\x1b[92;5u"), Some(1));
+        assert_eq!(key.position(b"ab\x1b[27;5;92~"), Some(2));
         assert_eq!(key.position(b"plain typing"), None);
     }
 

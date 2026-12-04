@@ -19,6 +19,7 @@ What changed in each release. A release's section here is also its notes on GitH
 - Leaving a full-screen program's screen (mode 1049) puts origin mode back as it was when the program started, as xterm does, so a program that set it and quit no longer leaves the shell's cursor addressed from inside an old scrolling region.
 - A program that asks for one of the 256 colours (OSC 4) while no window shows its session is told the theme's colour, where it used to be told the text colour. Sessions started by an older version keep the old answer.
 - Output that asks for the kitty keyboard protocol more than 4096 times without letting go, as a file of nothing but those requests would, no longer crashes the session and the pane showing it; the oldest request is dropped instead.
+- Programs that ask for xterm's modifyOtherKeys, as tmux and Vim do, get keys such as Ctrl+Enter, Shift+Enter, Ctrl+Tab and Ctrl+Shift+A apart from Enter, Tab and Ctrl+A. tmux asks only when told Perilune can; the README's tmux section has the two lines. It comes back when you reattach, `peri attach` turns it off as you leave, and its detach key still works while it is on.
 
 ## 0.1.10 (2026-12-03)
 

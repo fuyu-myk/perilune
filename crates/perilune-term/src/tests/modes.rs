@@ -150,3 +150,31 @@ fn pushing_keyboard_modes_past_the_limit_drops_the_oldest_rather_than_failing() 
             .contains(TermMode::DISAMBIGUATE_ESC_CODES)
     );
 }
+
+fn other_keys(screen: &Screen<VoidListener>) -> (bool, bool) {
+    let mode = screen.term().mode();
+    (
+        mode.contains(TermMode::MODIFY_OTHER_KEYS),
+        mode.contains(TermMode::MODIFY_ALL_OTHER_KEYS),
+    )
+}
+
+#[test]
+fn modify_other_keys_is_set_reported_and_comes_back_on_reattach() {
+    let listener = VoidListener::default();
+    let mut screen = Screen::new(TermSize::new(20, 6), Config::default(), listener.clone());
+    screen.feed(b"\x1b[?4m\x1b[>4;1m\x1b[?4m", |_, _, _| {});
+    assert_eq!(other_keys(&screen), (true, false));
+    screen.feed(b"\x1b[>4;2m\x1b[?4m", |_, _, _| {});
+    assert_eq!(other_keys(&screen), (false, true), "one level at a time");
+    assert_eq!(
+        *listener.0.lock().unwrap(),
+        ["\x1b[>4;0m", "\x1b[>4;1m", "\x1b[>4;2m"]
+    );
+    let again = round_trip(&mut screen, SnapshotOptions { scrollback: false });
+    assert_eq!(other_keys(&again), (false, true));
+    screen.feed(b"\x1b[>4m", |_, _, _| {});
+    assert_eq!(other_keys(&screen), (false, false));
+    screen.feed(b"\x1b[>4;1m\x1bc", |_, _, _| {});
+    assert_eq!(other_keys(&screen), (false, false), "a reset turns it off");
+}

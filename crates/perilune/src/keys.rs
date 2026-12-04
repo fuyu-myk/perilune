@@ -1,5 +1,5 @@
 //! Key presses encoded for the program in the terminal: legacy xterm sequences,
-//! or the kitty keyboard protocol once a program asks for it.
+//! xterm's modifyOtherKeys or the kitty keyboard protocol once a program asks for one.
 
 use iced::keyboard::key::Named;
 use iced::keyboard::{Key, Modifiers};
@@ -46,7 +46,8 @@ pub fn encode(press: &KeyPress<'_>, mode: TermMode) -> Option<Vec<u8>> {
         Key::Named(named) => encode_named(*named, mods, mode, kitty, press.repeat),
         Key::Character(base) => {
             let base = base.chars().next()?;
-            encode_character(base, press.text, mods, kitty, press.repeat)
+            let other_keys = OtherKeys::from_mode(mode);
+            encode_character(base, press.text, mods, kitty, other_keys, press.repeat)
         }
         Key::Unidentified => press.text.map(|text| text.as_bytes().to_vec()),
     }
@@ -75,6 +76,59 @@ impl Kitty {
     fn active(self) -> bool {
         self.disambiguate || self.all_as_escapes
     }
+}
+
+/// xterm's modifyOtherKeys level: which modified keys go as `CSI 27 ; mods ; code ~`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OtherKeys {
+    Off,
+    /// Level 1: those legacy bytes cannot tell apart, and any with Alt.
+    Ambiguous,
+    /// Level 2: every key with Ctrl or Alt.
+    All,
+}
+
+impl OtherKeys {
+    fn from_mode(mode: TermMode) -> Self {
+        if mode.contains(TermMode::MODIFY_ALL_OTHER_KEYS) {
+            Self::All
+        } else if mode.contains(TermMode::MODIFY_OTHER_KEYS) {
+            Self::Ambiguous
+        } else {
+            Self::Off
+        }
+    }
+
+    /// Whether a character key goes by its code, as xterm decides; `control` is whether
+    /// Ctrl makes a control byte of it.
+    fn character(self, control: bool, mods: Mods) -> bool {
+        match self {
+            Self::Off => false,
+            Self::Ambiguous => mods.alt || (mods.ctrl && (mods.shift || !control)),
+            Self::All => mods.alt || mods.ctrl,
+        }
+    }
+
+    /// The code a named key goes by, if it does.
+    fn named_code(self, named: Named, mods: Mods) -> Option<u32> {
+        if self == Self::Off || !mods.any() {
+            return None;
+        }
+        let all = self == Self::All;
+        let ctrl_only = mods.ctrl && !mods.alt && !mods.shift;
+        match named {
+            Named::Enter => Some(13),
+            Named::Tab => (mods.ctrl || mods.alt).then_some(9),
+            Named::Backspace => (all && !ctrl_only).then_some(127),
+            Named::Escape => (all || self.character(true, mods)).then_some(27),
+            Named::Space => (all || self.character(true, mods)).then_some(32),
+            _ => None,
+        }
+    }
+}
+
+fn modified_key(code: u32, mods: Mods) -> Vec<u8> {
+    format!("\x1b[27;{};{code}~", mods.param()).into_bytes()
 }
 
 fn csi_u(
@@ -111,6 +165,7 @@ fn encode_character(
     text: Option<&str>,
     mods: Mods,
     kitty: Kitty,
+    other_keys: OtherKeys,
     repeat: bool,
 ) -> Option<Vec<u8>> {
     let lower = base.to_lowercase().next().unwrap_or(base);
@@ -130,6 +185,14 @@ fn encode_character(
             repeat,
             text.filter(|_| plain),
         ));
+    }
+    if other_keys.character(control_byte(lower).is_some(), mods) {
+        let code = if mods.shift {
+            shifted.unwrap_or_else(|| lower.to_uppercase().next().unwrap_or(lower))
+        } else {
+            lower
+        };
+        return Some(modified_key(code as u32, mods));
     }
     if mods.ctrl {
         let control = control_byte(lower)?;
@@ -173,6 +236,10 @@ fn encode_named(
     kitty: Kitty,
     repeat: bool,
 ) -> Option<Vec<u8>> {
+    let other_code = OtherKeys::from_mode(mode).named_code(named, mods);
+    if let Some(code) = other_code.filter(|_| !kitty.active()) {
+        return Some(modified_key(code, mods));
+    }
     let text_key = |code: u32, legacy: &[u8], legacy_mods: Option<&[u8]>| -> Vec<u8> {
         if kitty.all_as_escapes || (kitty.disambiguate && mods.any()) {
             return csi_u(code, None, mods, kitty, repeat, None);
@@ -452,5 +519,94 @@ mod tests {
             press(character("a"), Some("a"), Modifiers::empty(), with_text).unwrap(),
             b"\x1b[97;1;97u"
         );
+    }
+
+    const SOME_KEYS: TermMode = TermMode::MODIFY_OTHER_KEYS;
+    const ALL_KEYS: TermMode = TermMode::MODIFY_ALL_OTHER_KEYS;
+
+    fn named(key: Named, modifiers: Modifiers, mode: TermMode) -> Vec<u8> {
+        press(Key::Named(key), None, modifiers, mode).unwrap()
+    }
+
+    #[test]
+    fn modify_other_keys_level_2_sends_each_key_with_ctrl_or_alt_by_its_code() {
+        let shift_ctrl = Modifiers::SHIFT | Modifiers::CTRL;
+        let ctrl_a = press(character("a"), Some("\x01"), Modifiers::CTRL, ALL_KEYS);
+        assert_eq!(ctrl_a.unwrap(), b"\x1b[27;5;97~");
+        let shifted = press(character("a"), Some("A"), shift_ctrl, ALL_KEYS);
+        assert_eq!(shifted.unwrap(), b"\x1b[27;6;65~");
+        let no_text = press(character("a"), None, shift_ctrl, ALL_KEYS);
+        assert_eq!(no_text.unwrap(), b"\x1b[27;6;65~", "Shift still shifts");
+        let alt_a = press(character("a"), Some("a"), Modifiers::ALT, ALL_KEYS);
+        assert_eq!(alt_a.unwrap(), b"\x1b[27;3;97~");
+        let ctrl_1 = press(character("1"), Some("1"), Modifiers::CTRL, ALL_KEYS);
+        assert_eq!(ctrl_1.unwrap(), b"\x1b[27;5;49~");
+        let typed = press(character("a"), Some("A"), Modifiers::SHIFT, ALL_KEYS);
+        assert_eq!(typed.unwrap(), b"A", "Shift alone types");
+        assert_eq!(
+            named(Named::Space, Modifiers::SHIFT, ALL_KEYS),
+            b"\x1b[27;2;32~"
+        );
+        assert_eq!(named(Named::Space, Modifiers::empty(), ALL_KEYS), b" ");
+        assert_eq!(
+            named(Named::Enter, Modifiers::SHIFT, ALL_KEYS),
+            b"\x1b[27;2;13~"
+        );
+        assert_eq!(
+            named(Named::Tab, Modifiers::CTRL, ALL_KEYS),
+            b"\x1b[27;5;9~"
+        );
+        assert_eq!(named(Named::Tab, shift_ctrl, ALL_KEYS), b"\x1b[27;6;9~");
+        assert_eq!(named(Named::Tab, Modifiers::SHIFT, ALL_KEYS), b"\x1b[Z");
+        assert_eq!(
+            named(Named::Escape, Modifiers::ALT, ALL_KEYS),
+            b"\x1b[27;3;27~"
+        );
+        assert_eq!(
+            named(Named::Backspace, Modifiers::ALT, ALL_KEYS),
+            b"\x1b[27;3;127~"
+        );
+        assert_eq!(
+            named(Named::Backspace, Modifiers::CTRL, ALL_KEYS),
+            b"\x08",
+            "as xterm leaves it"
+        );
+        assert_eq!(
+            named(Named::ArrowUp, Modifiers::CTRL, ALL_KEYS),
+            b"\x1b[1;5A",
+            "keys with sequences of their own keep them"
+        );
+    }
+
+    #[test]
+    fn modify_other_keys_level_1_sends_by_code_what_legacy_bytes_cannot_tell_apart() {
+        let shift_ctrl = Modifiers::SHIFT | Modifiers::CTRL;
+        let ctrl_a = press(character("a"), Some("\x01"), Modifiers::CTRL, SOME_KEYS);
+        assert_eq!(ctrl_a.unwrap(), b"\x01");
+        let shifted = press(character("a"), Some("A"), shift_ctrl, SOME_KEYS);
+        assert_eq!(shifted.unwrap(), b"\x1b[27;6;65~");
+        let ctrl_1 = press(character("1"), Some("1"), Modifiers::CTRL, SOME_KEYS);
+        assert_eq!(ctrl_1.unwrap(), b"\x1b[27;5;49~");
+        let alt_a = press(character("a"), Some("a"), Modifiers::ALT, SOME_KEYS);
+        assert_eq!(alt_a.unwrap(), b"\x1b[27;3;97~");
+        assert_eq!(
+            named(Named::Enter, Modifiers::CTRL, SOME_KEYS),
+            b"\x1b[27;5;13~"
+        );
+        assert_eq!(named(Named::Tab, Modifiers::SHIFT, SOME_KEYS), b"\x1b[Z");
+        assert_eq!(
+            named(Named::Backspace, Modifiers::ALT, SOME_KEYS),
+            b"\x1b\x7f"
+        );
+        assert_eq!(named(Named::Space, Modifiers::CTRL, SOME_KEYS), b"\x00");
+        assert_eq!(named(Named::Escape, Modifiers::CTRL, SOME_KEYS), b"\x1b");
+    }
+
+    #[test]
+    fn kitty_keys_win_over_modify_other_keys() {
+        let both = TermMode::DISAMBIGUATE_ESC_CODES | ALL_KEYS;
+        let ctrl_a = press(character("a"), Some("\x01"), Modifiers::CTRL, both);
+        assert_eq!(ctrl_a.unwrap(), b"\x1b[97;5u");
+        assert_eq!(named(Named::Enter, Modifiers::SHIFT, both), b"\x1b[13;2u");
     }
 }

@@ -69,6 +69,8 @@ model where it lives, rather than around it. Each file changed here says so at i
   margin in origin mode, rather than staying.
 - `src/term/mod.rs`: pushing a kitty keyboard mode onto a full stack drops the stack's oldest
   mode, where it took one from the title stack and panicked when that was empty.
+- `src/term/mod.rs`: modifyOtherKeys (`CSI > 4 ; level m`) is kept as two modes and
+  reported to `CSI ? 4 m`.
 - `Cargo.toml`: `resolver` is left out, as the workspace's applies to a member.
 
 ## Updating

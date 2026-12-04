@@ -25,8 +25,8 @@ use crate::term::color::Colors;
 use crate::vi_mode::{ViModeCursor, ViMotion};
 use crate::vte::ansi::{
     self, Attr, CharsetIndex, Color, CursorShape, CursorStyle, Handler, Hyperlink, KeyboardModes,
-    KeyboardModesApplyBehavior, NamedColor, NamedMode, NamedPrivateMode, PrivateMode, Rgb,
-    StandardCharset,
+    KeyboardModesApplyBehavior, ModifyOtherKeys, NamedColor, NamedMode, NamedPrivateMode,
+    PrivateMode, Rgb, StandardCharset,
 };
 
 pub mod cell;
@@ -116,6 +116,11 @@ bitflags! {
         /// Mode 69: `CSI left ; right s` sets left and right margins instead of saving the
         /// cursor.
         const LEFT_RIGHT_MARGINS      = 1 << 27;
+        /// xterm's modifyOtherKeys at level 1: modified keys legacy bytes cannot tell
+        /// apart come as `CSI 27 ; mods ; code ~`.
+        const MODIFY_OTHER_KEYS       = 1 << 28;
+        /// modifyOtherKeys at level 2: every key with Ctrl or Alt comes that way.
+        const MODIFY_ALL_OTHER_KEYS   = 1 << 29;
         const MOUSE_MODE              = Self::MOUSE_REPORT_CLICK.bits() | Self::MOUSE_MOTION.bits() | Self::MOUSE_DRAG.bits();
         const KITTY_KEYBOARD_PROTOCOL = Self::DISAMBIGUATE_ESC_CODES.bits()
                                       | Self::REPORT_EVENT_TYPES.bits()
@@ -1549,6 +1554,28 @@ impl<T: EventListener> Handler for Term<T> {
         }
 
         self.set_keyboard_mode(mode.into(), apply);
+    }
+
+    #[inline]
+    fn set_modify_other_keys(&mut self, mode: ModifyOtherKeys) {
+        self.mode.remove(TermMode::MODIFY_OTHER_KEYS | TermMode::MODIFY_ALL_OTHER_KEYS);
+        match mode {
+            ModifyOtherKeys::Reset => {},
+            ModifyOtherKeys::EnableExceptWellDefined => {
+                self.mode.insert(TermMode::MODIFY_OTHER_KEYS)
+            },
+            ModifyOtherKeys::EnableAll => self.mode.insert(TermMode::MODIFY_ALL_OTHER_KEYS),
+        }
+    }
+
+    #[inline]
+    fn report_modify_other_keys(&mut self) {
+        let level = if self.mode.contains(TermMode::MODIFY_ALL_OTHER_KEYS) {
+            2
+        } else {
+            u8::from(self.mode.contains(TermMode::MODIFY_OTHER_KEYS))
+        };
+        self.event_proxy.send_event(Event::PtyWrite(format!("\x1b[>4;{level}m")));
     }
 
     #[inline]
