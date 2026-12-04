@@ -45,8 +45,9 @@ model where it lives, rather than around it. Each file changed here says so at i
   ignored, as xterm ignores it, rather than left empty; and a cursor restored above the region
   in origin mode is reported on its first row rather than row 0 or less.
 - `src/grid/mod.rs`, `src/term/mod.rs`: saving the cursor (DECSC, mode 1048 and entering mode
-  1049) keeps origin mode with it in `Cursor::origin`, and restoring it brings origin mode
-  back, as a VT510 does; the cursor in use keeps no mode of its own.
+  1049) keeps origin mode with it in `Cursor::origin`, and restoring it, leaving mode 1049
+  included, brings origin mode back, as a VT510 and xterm do; the cursor in use keeps no mode
+  of its own.
 - `src/term/margins.rs`, `src/term/mod.rs`: mode 69 (DECLRMM) is kept as
   `TermMode::LEFT_RIGHT_MARGINS` and reported by DECRQM; leaving it, a resize or a reset clears
   the margins. vte drops DECSLRM's values, so Perilune's screen feeds `CSI left ; right s` as

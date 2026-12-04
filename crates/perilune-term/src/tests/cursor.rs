@@ -169,3 +169,19 @@ fn the_alternate_screen_saves_origin_mode_as_decsc_does() {
     ));
     assert!(origin(b"\x1b[5;10r\x1b[?6h\x1b[?1049h\x1b[?1049l\x1b8"));
 }
+
+#[test]
+fn leaving_the_alternate_screen_brings_back_origin_mode_as_decrc_does() {
+    let origin = |input: &[u8]| {
+        let (screen, _) = fed(input);
+        screen.term().mode().contains(TermMode::ORIGIN)
+    };
+    assert!(
+        !origin(b"\x1b[?1049h\x1b[5;10r\x1b[?6h\x1b[?1049l"),
+        "turned on only by the full-screen program"
+    );
+    assert!(
+        origin(b"\x1b[5;10r\x1b[?6h\x1b[?1049h\x1b[?6l\x1b[?1049l"),
+        "on when it started"
+    );
+}

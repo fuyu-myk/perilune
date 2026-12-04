@@ -2303,6 +2303,9 @@ impl<T: EventListener> Handler for Term<T> {
             NamedPrivateMode::SwapScreenAndSetRestoreCursor => {
                 if self.mode.contains(TermMode::ALT_SCREEN) {
                     self.swap_alt();
+                    // Origin mode comes back as DECRC brings it back, while the cursor stays
+                    // where the primary screen kept it, moved along by any resize.
+                    self.mode.set(TermMode::ORIGIN, self.grid.saved_cursor.origin);
                 }
             },
             NamedPrivateMode::ShowCursor => self.mode.remove(TermMode::SHOW_CURSOR),

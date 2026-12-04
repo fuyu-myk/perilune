@@ -16,6 +16,7 @@ What changed in each release. A release's section here is also its notes on GitH
 - Reattaching keeps the cursor a program saved (DECSC), with its colours, character sets and origin mode, so a progress bar that saves and restores the cursor, as apt's does, carries on in its place rather than at the top left. Line drawing a program left on stays on, and the screen under a full-screen program keeps its own saved cursor.
 - Reopening Perilune reattaches each session at the size its pane shows it, split panes included, where it used to attach it a row short, or at the whole tab's size, and resize it after, so programs see no resize and keep the scroll region and margins they set.
 - The copy of perilune-host and peri an older version's sessions ran from (64 MB in Application Support) is removed within an hour of the last of those sessions ending, where it used to stay until Perilune next opened.
+- Leaving a full-screen program's screen (mode 1049) puts origin mode back as it was when the program started, as xterm does, so a program that set it and quit no longer leaves the shell's cursor addressed from inside an old scrolling region.
 
 ## 0.1.10 (2026-12-03)
 
