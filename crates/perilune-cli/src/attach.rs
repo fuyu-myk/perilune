@@ -16,6 +16,7 @@ const RESET_TERMINAL: &str = concat!(
     "\x1b[0m\x1b[?25h\x1b[0 q\x1b[r",
     "\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1005l\x1b[?1006l",
     "\x1b[?2004l\x1b[?1004l\x1b[?1l\x1b>\x1b[?7h",
+    "\x1b[?2031l\x1b[?2048l\x1b[?2027l",
     "\x1b[=0;1u\x1b[<10u",
     "\x1b[?1049l",
 );
@@ -252,6 +253,26 @@ impl Drop for TerminalGuard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn leaving_turns_off_what_a_program_asked_the_terminal_to_tell_it() {
+        use perilune_term::alacritty_terminal::event::{Event, EventListener};
+        use perilune_term::alacritty_terminal::term::{Config, TermMode};
+        use perilune_term::{Screen, TermSize};
+
+        #[derive(Clone)]
+        struct Quiet;
+        impl EventListener for Quiet {
+            fn send_event(&self, _: Event) {}
+        }
+
+        let mut screen = Screen::new(TermSize::new(10, 2), Config::default(), Quiet);
+        screen.feed(b"\x1b[?2031h\x1b[?2048h\x1b[?2027h", |_, _, _| {});
+        screen.feed(RESET_TERMINAL.as_bytes(), |_, _, _| {});
+        let left =
+            TermMode::COLOR_SCHEME_UPDATES | TermMode::IN_BAND_RESIZE | TermMode::GRAPHEME_CLUSTERS;
+        assert!(!screen.term().mode().intersects(left));
+    }
 
     #[test]
     fn detach_key_is_found_in_either_encoding() {
