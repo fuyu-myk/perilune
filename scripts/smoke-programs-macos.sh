@@ -3,7 +3,9 @@
 # does for the app itself: vim scrolling a split window inside a scroll region, the app's
 # answers to terminal queries, the mode 47 alternate screen, reverse video with a flash,
 # and, when installed, tmux and Neovim, driven through their own sockets; Neovim must follow
-# the theme from light to dark while it runs, and back to light when the app reopens on it.
+# the theme from light to dark while it runs, and back to light when the app reopens on it,
+# and its paste must not wait on a clipboard read the config refuses. Last come overlined
+# text, emoji written without and with mode 2027, and the prompt a clipboard read raises.
 # Each tab's session
 # runs one prepared script, then becomes a shell; a screenshot is taken while each runs, to
 # compare with what the step says it should show. What tmux and Neovim learned of the
@@ -53,10 +55,11 @@ fi
 exec /bin/zsh -f "\$@"
 SH
 chmod +x "$root/bin/zsh"
-# Light, so the step that turns it dark sees Neovim follow.
+# Light, so the step that turns it dark sees Neovim follow. $2 is what programs reading the
+# clipboard get, asked by default.
 config() {
-    printf '[session]\nshell = "%s"\n[theme]\nmode = "%s"\n' "$root/bin/zsh" "$1" \
-        > "$root/config.toml"
+    printf '[session]\nshell = "%s"\n[theme]\nmode = "%s"\n[clipboard]\nosc52_read = "%s"\n' \
+        "$root/bin/zsh" "$1" "${2:-ask}" > "$root/config.toml"
 }
 config light
 printf '{"version":1,"windows":[{"tabs":[{"kind":"pane","session":null,"cwd":"%s"}],"active":0}]}' \
@@ -338,6 +341,21 @@ height = 2, border = 'rounded'})<CR>"
     background_turns light "after reopening on a light theme"
     sleep 1
     shot nvim-reattached-light
+    # A refused read is answered at once, where Neovim would wait 10 s for no answer.
+    config light deny
+    sleep 1
+    nv --remote-send ":lua vim.g.clipboard = 'osc52'<CR>"
+    nv --remote-send ":let g:t0 = reltime() | let g:pasted = getreg('+') | let g:took = reltimefloat(reltime(g:t0))<CR>"
+    waited=0
+    until [ "$(nv --remote-expr 'get(g:, "took", -1)')" != -1 ]; do
+        waited=$((waited + 1))
+        [ "$waited" -le 60 ] || fail "nvim's paste never finished"
+        sleep 0.25
+    done
+    took=$(nv --remote-expr 'float2nr(g:took * 1000)')
+    [ "$took" -lt 2000 ] || fail "nvim's refused paste waited $took ms"
+    nv --remote-expr 'provider#clipboard#Executable()' >> "$out/nvim-terminal.txt"
+    config light
     nv --remote-send ':qa!<CR>'
     sleep 1.5
     alive "nvim quit"
@@ -345,6 +363,20 @@ height = 2, border = 'rounded'})<CR>"
 else
     echo "smoke: nvim is not installed, so its step was skipped" >&2
 fi
+
+# 6. Overline, emoji without and with mode 2027, then a clipboard read, which asks.
+queue 6-text <<'SH'
+printf 'plain \033[53moverlined\033[55m plain\n'
+printf 'off |👨‍👩‍👧|🇺🇸|❤️|end\n'
+printf '\033[?2027hon  |👨‍👩‍👧|🇺🇸|❤️|end\033[?2027l\n'
+sleep 2.5
+printf '\033]52;c;?\033\\'
+sleep 30
+SH
+step new-tab 1.5
+shot overline-and-clusters
+sleep 2
+shot clipboard-read-asks
 
 kill "$app"
 wait "$app" 2>/dev/null || true
