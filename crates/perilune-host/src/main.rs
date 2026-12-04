@@ -24,10 +24,11 @@ use std::process::ExitCode;
 
 use anyhow::{Context, Result};
 use clap::Parser;
-use perilune_config::Paths;
+use perilune_config::{Paths, Rgb, Theme};
 use perilune_proto::{MarkKey, SessionId, SessionName, WinSize};
 
 use crate::local_names::LocalNames;
+use crate::session::QueryColors;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -58,6 +59,9 @@ struct Args {
     foreground: Option<[u8; 3]>,
     #[arg(long, value_parser = parse_hex_color)]
     background: Option<[u8; 3]>,
+    /// The theme's 16 colours, comma-separated, for programs that ask with OSC 4.
+    #[arg(long, value_parser = parse_palette)]
+    palette: Option<[Rgb; 16]>,
     #[arg(last = true, required = true)]
     command: Vec<OsString>,
 }
@@ -69,8 +73,7 @@ pub struct HostConfig {
     pub cwd: PathBuf,
     pub scrollback: usize,
     pub login: bool,
-    pub foreground: [u8; 3],
-    pub background: [u8; 3],
+    pub colors: QueryColors,
     pub command: Vec<OsString>,
     pub typed_command: Option<String>,
     pub paths: Paths,
@@ -116,8 +119,13 @@ fn start(args: Args) -> Result<()> {
         scrollback: args.scrollback.min(1_000_000),
         login: args.login,
         ephemeral: args.ephemeral,
-        foreground: args.foreground.unwrap_or([0xd8, 0xd8, 0xd8]),
-        background: args.background.unwrap_or([0x14, 0x14, 0x1c]),
+        colors: QueryColors {
+            foreground: args.foreground.unwrap_or([0xd8, 0xd8, 0xd8]),
+            background: args.background.unwrap_or([0x14, 0x14, 0x1c]),
+            ansi: args
+                .palette
+                .unwrap_or_else(|| Theme::default_dark().palette.ansi()),
+        },
         command: args.command,
         typed_command: std::env::var(shell_env::TYPED_COMMAND_ENV)
             .ok()
@@ -193,6 +201,17 @@ fn parse_hex_color(text: &str) -> Result<[u8; 3], String> {
     Ok([channel(0), channel(2), channel(4)])
 }
 
+fn parse_palette(text: &str) -> Result<[Rgb; 16], String> {
+    let colors = text
+        .split(',')
+        .map(|color| color.parse::<Rgb>().map_err(|err| err.to_string()))
+        .collect::<Result<Vec<_>, _>>()?;
+    let count = colors.len();
+    colors
+        .try_into()
+        .map_err(|_| format!("expected 16 colours, got {count}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -203,5 +222,14 @@ mod tests {
         assert_eq!(parse_hex_color("ffffff"), Ok([255, 255, 255]));
         assert!(parse_hex_color("#12345").is_err());
         assert!(parse_hex_color("#gggggg").is_err());
+    }
+
+    #[test]
+    fn a_palette_is_sixteen_colours() {
+        let sixteen = vec!["#000000"; 15].join(",") + ",#ff8000";
+        let palette = parse_palette(&sixteen).expect("sixteen colours");
+        assert_eq!(palette[15], Rgb(0xff, 0x80, 0x00));
+        assert!(parse_palette(&vec!["#000000"; 15].join(",")).is_err());
+        assert!(parse_palette(&sixteen.replace("#ff8000", "#ff80")).is_err());
     }
 }

@@ -50,6 +50,30 @@ pub struct Palette {
     pub bright_white: Rgb,
 }
 
+/// Colour `index` of the 256 a program can ask for: the theme's 16 in `ansi`, then xterm's
+/// 6x6x6 cube and 24 greys.
+pub fn indexed_color(ansi: &[Rgb; 16], index: u8) -> Rgb {
+    let index = usize::from(index);
+    let level = |value: usize| {
+        if value == 0 {
+            0
+        } else {
+            (55 + value * 40) as u8
+        }
+    };
+    match index {
+        0..16 => ansi[index],
+        16..232 => {
+            let cube = index - 16;
+            Rgb(level(cube / 36), level((cube / 6) % 6), level(cube % 6))
+        }
+        _ => {
+            let grey = (8 + (index - 232) * 10) as u8;
+            Rgb(grey, grey, grey)
+        }
+    }
+}
+
 impl Palette {
     pub fn ansi(&self) -> [Rgb; 16] {
         [
@@ -343,6 +367,23 @@ impl Theme {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_256_colours_are_the_theme_s_16_then_xterm_s_cube_and_greys() {
+        let ansi = Theme::default_dark().palette.ansi();
+        assert_eq!(indexed_color(&ansi, 9), ansi[9]);
+        let at = |index| indexed_color(&ansi, index);
+        assert_eq!(
+            [at(16), at(21), at(196), at(231)],
+            [
+                Rgb(0, 0, 0),
+                Rgb(0, 0, 255),
+                Rgb(255, 0, 0),
+                Rgb(255, 255, 255)
+            ]
+        );
+        assert_eq!([at(232), at(255)], [Rgb(8, 8, 8), Rgb(238, 238, 238)]);
+    }
 
     #[test]
     fn every_builtin_theme_parses_with_the_right_variant() {

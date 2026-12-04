@@ -52,11 +52,21 @@ impl Sandbox {
     }
 
     pub fn spawn(&mut self, command: &[&str]) -> SessionId {
+        self.spawn_with(command, |_| {})
+    }
+
+    /// As `spawn`, with `adjust` changing the options first.
+    pub fn spawn_with(
+        &mut self,
+        command: &[&str],
+        adjust: impl FnOnce(&mut SpawnOptions),
+    ) -> SessionId {
         let mut options = SpawnOptions::new(WinSize::cells(80, 24));
         options.command = command.iter().map(Into::into).collect();
         options.login = false;
         options.cwd = Some(PathBuf::from("/"));
         options.host_binary = Some(env!("CARGO_BIN_EXE_perilune-host").into());
+        adjust(&mut options);
         let id = spawn_host(&self.paths, &options).unwrap();
         self.spawned.push(id);
         id

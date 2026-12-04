@@ -29,6 +29,8 @@ pub struct SpawnOptions {
     pub scrollback: usize,
     pub foreground: Option<String>,
     pub background: Option<String>,
+    /// The theme's 16 colours as `#rrggbb`, comma-separated.
+    pub palette: Option<String>,
     pub host_binary: Option<PathBuf>,
     /// Typed into the shell once its first prompt appears.
     pub typed_command: Option<String>,
@@ -48,6 +50,7 @@ impl SpawnOptions {
             scrollback: 10_000,
             foreground: None,
             background: None,
+            palette: None,
             host_binary: None,
             typed_command: None,
             path: None,
@@ -93,6 +96,9 @@ pub fn spawn_host(paths: &Paths, options: &SpawnOptions) -> Result<SessionId> {
     }
     if let Some(color) = &options.background {
         command.arg("--background").arg(color);
+    }
+    if let Some(palette) = &options.palette {
+        command.arg("--palette").arg(palette);
     }
     // In the environment rather than the arguments, which every user can list.
     match &options.typed_command {

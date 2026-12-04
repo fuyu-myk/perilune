@@ -1,6 +1,6 @@
 //! The active theme resolved into the colors the grid and chrome need.
 
-use perilune_config::{ColorRef, Rgb, Theme, Variant};
+use perilune_config::{ColorRef, Rgb, Theme, Variant, indexed_color};
 use perilune_render::Srgb;
 use perilune_term::alacritty_terminal::term::TermMode;
 use perilune_term::alacritty_terminal::term::color::Colors;
@@ -29,24 +29,7 @@ impl RenderPalette {
     pub fn from_theme(theme: &Theme) -> Self {
         let palette = &theme.palette;
         let ansi = palette.ansi();
-        let indexed = std::array::from_fn(|index| match index {
-            0..16 => srgb(ansi[index]),
-            16..232 => {
-                let cube = index - 16;
-                let level = |value: usize| {
-                    if value == 0 {
-                        0
-                    } else {
-                        (55 + value * 40) as u8
-                    }
-                };
-                [level(cube / 36), level((cube / 6) % 6), level(cube % 6)]
-            }
-            _ => {
-                let gray = (8 + (index - 232) * 10) as u8;
-                [gray, gray, gray]
-            }
-        });
+        let indexed = std::array::from_fn(|index| srgb(indexed_color(&ansi, index as u8)));
         Self {
             variant: theme.variant,
             foreground: srgb(palette.foreground),

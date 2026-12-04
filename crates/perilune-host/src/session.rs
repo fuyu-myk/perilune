@@ -32,6 +32,8 @@ mod agents;
 mod lagging;
 mod owner;
 mod queries;
+
+pub use queries::QueryColors;
 mod size_reports;
 #[cfg(test)]
 mod tests;
@@ -216,7 +218,7 @@ struct Session {
     /// The shell plugin has started a command with the key, so starts and ends without
     /// it are output, until the keyed shell is seen gone.
     keyed_mode: bool,
-    colors: ([u8; 3], [u8; 3]),
+    colors: QueryColors,
     env_path: std::path::PathBuf,
     screen: Screen<Listener>,
     listener: Listener,
@@ -282,7 +284,7 @@ impl Session {
                 .map_or(0, |elapsed| elapsed.as_secs()),
             shell_pid,
             keyed_mode: false,
-            colors: (config.foreground, config.background),
+            colors: config.colors,
             screen: Screen::new(size, term_config, listener.clone()),
             listener,
             pty,
@@ -478,7 +480,7 @@ impl Session {
                 TermEvent::PtyWrite(text) => self.answer_query(text.into_bytes()),
                 TermEvent::ColorRequest(index, format) => {
                     let [r, g, b] =
-                        queries::queried_color(self.colors, self.screen.term().colors(), index);
+                        queries::queried_color(&self.colors, self.screen.term().colors(), index);
                     self.answer_query(format(Rgb { r, g, b }).into_bytes());
                 }
                 TermEvent::ColorSchemeRequest => self.answer_color_scheme(),

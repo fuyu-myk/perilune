@@ -37,7 +37,7 @@ pub use lenient::{Loaded, Skipped};
 pub use paths::{PathError, Paths, ensure_private_dir, verify_private_file};
 pub use saved::{GroupColor, SavedGroup, SavedLayout, SavedNode, SavedWindow};
 pub use sections::*;
-pub use theme::{BUILTIN_THEMES, Palette, Roles, Theme, Variant};
+pub use theme::{BUILTIN_THEMES, Palette, Roles, Theme, Variant, indexed_color};
 pub use toolchain::ToolchainSegment;
 pub use units::{InvalidDuration, Millis};
 #[cfg(feature = "watch")]

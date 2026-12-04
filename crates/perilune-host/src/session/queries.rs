@@ -20,16 +20,29 @@ const MAX_KEPT: usize = 32;
 const STILL_WAITED_FOR: Duration = Duration::from_secs(10);
 const ESC: u8 = 0x1b;
 
-/// The host's answer to a colour query: one a program set, else, as it keeps no palette,
-/// the background to OSC 11 and the foreground to the rest.
-pub(super) fn queried_color(colors: ([u8; 3], [u8; 3]), set: &Colors, index: usize) -> [u8; 3] {
+/// The colours the host answers queries with: the window's when it started the session.
+#[derive(Debug, Clone, Copy)]
+pub struct QueryColors {
+    pub foreground: [u8; 3],
+    pub background: [u8; 3],
+    /// The theme's 16, the first of the 256 a program can ask for with OSC 4.
+    pub ansi: [perilune_config::Rgb; 16],
+}
+
+/// The host's answer to a colour query: one a program set, else the palette's for OSC 4,
+/// the background for OSC 11 and the foreground for the rest.
+pub(super) fn queried_color(colors: &QueryColors, set: &Colors, index: usize) -> [u8; 3] {
     if let Some(rgb) = set[index] {
         return [rgb.r, rgb.g, rgb.b];
     }
+    if let Ok(index) = u8::try_from(index) {
+        let perilune_config::Rgb(r, g, b) = perilune_config::indexed_color(&colors.ansi, index);
+        return [r, g, b];
+    }
     if index == NamedColor::Background as usize {
-        colors.1
+        colors.background
     } else {
-        colors.0
+        colors.foreground
     }
 }
 
@@ -108,7 +121,7 @@ impl Session {
     pub(super) fn answer_color_scheme(&mut self) {
         if self.attached.is_none() || self.audience.lent() {
             let [r, g, b] = queried_color(
-                self.colors,
+                &self.colors,
                 self.screen.term().colors(),
                 NamedColor::Background as usize,
             );
@@ -134,6 +147,7 @@ mod tests {
     use perilune_term::{Screen, TermSize};
 
     use super::*;
+    use perilune_config::Rgb as ThemeRgb;
 
     #[derive(Clone, Default)]
     struct Asked(Arc<Mutex<Vec<TermEvent>>>);
@@ -144,18 +158,48 @@ mod tests {
         }
     }
 
+    fn colors() -> QueryColors {
+        let mut ansi = [ThemeRgb(0, 0, 0); 16];
+        ansi[1] = ThemeRgb(0xcc, 0x22, 0x11);
+        QueryColors {
+            foreground: [1, 1, 1],
+            background: [2, 2, 2],
+            ansi,
+        }
+    }
+
+    #[test]
+    fn palette_queries_get_the_theme_s_16_and_xterm_s_cube_and_greys() {
+        let asked = Asked::default();
+        let mut screen = Screen::new(TermSize::new(20, 4), Config::default(), asked.clone());
+        screen.feed(
+            b"\x1b]4;1;?\x07\x1b]4;196;?\x07\x1b]4;232;?\x07",
+            |_, _, _| {},
+        );
+        let answers: Vec<[u8; 3]> = std::mem::take(&mut *asked.0.lock().unwrap())
+            .into_iter()
+            .filter_map(|event| match event {
+                TermEvent::ColorRequest(index, _) => {
+                    Some(queried_color(&colors(), screen.term().colors(), index))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(answers, [[0xcc, 0x22, 0x11], [255, 0, 0], [8, 8, 8]]);
+    }
+
     #[test]
     fn a_set_colour_is_answered_else_the_background_to_osc_11_and_the_foreground_otherwise() {
         let asked = Asked::default();
         let mut screen = Screen::new(TermSize::new(20, 4), Config::default(), asked.clone());
-        let colors = ([1, 1, 1], [2, 2, 2]);
+        let colors = colors();
         let answer = |screen: &mut Screen<Asked>, bytes: &[u8]| -> Vec<[u8; 3]> {
             screen.feed(bytes, |_, _, _| {});
             std::mem::take(&mut *asked.0.lock().unwrap())
                 .into_iter()
                 .filter_map(|event| match event {
                     TermEvent::ColorRequest(index, _) => {
-                        Some(queried_color(colors, screen.term().colors(), index))
+                        Some(queried_color(&colors, screen.term().colors(), index))
                     }
                     _ => None,
                 })

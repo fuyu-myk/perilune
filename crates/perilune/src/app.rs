@@ -8,7 +8,7 @@ use iced::widget::pane_grid;
 use iced::{Element, Size, Subscription, Task, event, keyboard, time, window};
 use perilune_client::{SpawnOptions, default_shell};
 use perilune_config::{
-    AppAction, Chord, Config, ConfigWatcher, CursorShape, Paths, Theme, Variant,
+    AppAction, Chord, Config, ConfigWatcher, CursorShape, Paths, Rgb, Theme, Variant,
 };
 use perilune_proto::{SessionId, WinSize};
 use perilune_render::FontSpec;
@@ -591,6 +591,7 @@ impl App {
         options.host_binary = self.binaries.as_ref().map(crate::binaries::Binaries::host);
         options.foreground = Some(self.theme.palette.foreground.to_hex());
         options.background = Some(self.theme.palette.background.to_hex());
+        options.palette = Some(self.theme.palette.ansi().map(Rgb::to_hex).join(","));
         options
     }
 

@@ -221,6 +221,25 @@ while IFS= read -r -t 1 -n 1 ch; do seen="$seen$ch"; done
 printf 'got=%s;\n' "$(printf %s "$seen" | tr -d '\033')"
 sleep 30"#;
 
+const READS_PALETTE: &str = r#"stty -icanon -echo; IFS= read -r line; printf '\033]4;1;?\007'; seen=''
+while IFS= read -r -t 1 -n 1 ch; do seen="$seen$ch"; done
+printf 'got=%s;\n' "$(printf %s "$seen" | tr -d '\033\007')"
+sleep 30"#;
+
+#[test]
+fn a_palette_query_with_no_owner_is_answered_from_the_palette_the_session_started_with() {
+    let mut sandbox = Sandbox::new();
+    let mut palette = ["#000000"; 16];
+    palette[1] = "#cc2211";
+    let command = ["/bin/bash", "--norc", "--noprofile", "-c", READS_PALETTE];
+    let id = sandbox.spawn_with(&command, |options| {
+        options.palette = Some(palette.join(","));
+    });
+    let viewer = sandbox.viewer(id, "peri view");
+    sandbox.type_in(id, b"go\n");
+    viewer.read_until("got=]4;1;rgb:cccc/2222/1111;");
+}
+
 fn asks_clipboard(message: &HostMessage) -> bool {
     matches!(message, HostMessage::Output(bytes) if bytes.windows(6).any(|window| window == b"52;c;?"))
 }

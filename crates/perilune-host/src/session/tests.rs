@@ -29,8 +29,11 @@ fn config(paths: Paths, cwd: &std::path::Path, local_names: LocalNames) -> HostC
         cwd: cwd.into(),
         scrollback: 100,
         login: false,
-        foreground: [0xd8; 3],
-        background: [0x14; 3],
+        colors: super::QueryColors {
+            foreground: [0xd8; 3],
+            background: [0x14; 3],
+            ansi: perilune_config::Theme::default_dark().palette.ansi(),
+        },
         command: vec!["/bin/sh".into()],
         typed_command: None,
         paths,
