@@ -18,6 +18,7 @@ What changed in each release. A release's section here is also its notes on GitH
 - The copy of perilune-host and peri an older version's sessions ran from (64 MB in Application Support) is removed within an hour of the last of those sessions ending, where it used to stay until Perilune next opened.
 - Leaving a full-screen program's screen (mode 1049) puts origin mode back as it was when the program started, as xterm does, so a program that set it and quit no longer leaves the shell's cursor addressed from inside an old scrolling region.
 - A program that asks for one of the 256 colours (OSC 4) while no window shows its session is told the theme's colour, where it used to be told the text colour. Sessions started by an older version keep the old answer.
+- Output that asks for the kitty keyboard protocol more than 4096 times without letting go, as a file of nothing but those requests would, no longer crashes the session and the pane showing it; the oldest request is dropped instead.
 
 ## 0.1.10 (2026-12-03)
 

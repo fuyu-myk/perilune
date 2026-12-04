@@ -67,6 +67,8 @@ model where it lives, rather than around it. Each file changed here says so at i
   move one half; insert mode shifts cells as ICH does.
 - `src/term/mod.rs`: CBT with no tab stop before the cursor goes to the edge, or to the left
   margin in origin mode, rather than staying.
+- `src/term/mod.rs`: pushing a kitty keyboard mode onto a full stack drops the stack's oldest
+  mode, where it took one from the title stack and panicked when that was empty.
 - `Cargo.toml`: `resolver` is left out, as the workspace's applies to a member.
 
 ## Updating

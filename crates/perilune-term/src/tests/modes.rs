@@ -132,3 +132,21 @@ fn mode_2048_is_reported_and_comes_back_on_reattach() {
     screen.feed(b"\x1bc", |_, _, _| {});
     assert!(!screen.term().mode().contains(TermMode::IN_BAND_RESIZE));
 }
+
+#[test]
+fn pushing_keyboard_modes_past_the_limit_drops_the_oldest_rather_than_failing() {
+    let config = Config {
+        kitty_keyboard: true,
+        ..Config::default()
+    };
+    let mut screen = Screen::new(TermSize::new(20, 2), config, VoidListener::default());
+    let pushes = b"\x1b[>1u".repeat(4097);
+    screen.feed(&pushes, |_, _, _| {});
+    screen.feed(b"\x1b[>3u\x1b[<1u", |_, _, _| {});
+    assert!(
+        screen
+            .term()
+            .mode()
+            .contains(TermMode::DISAMBIGUATE_ESC_CODES)
+    );
+}
