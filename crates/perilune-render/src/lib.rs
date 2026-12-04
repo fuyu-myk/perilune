@@ -2,6 +2,7 @@
 
 mod atlas;
 mod builtin;
+mod emoji_font;
 mod font;
 mod frame;
 mod icon_font;

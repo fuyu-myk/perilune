@@ -9,7 +9,7 @@ use iced::advanced::graphics::text::cosmic_text::{
 };
 use iced::advanced::graphics::text::font_system;
 
-use crate::{builtin, icon_font};
+use crate::{builtin, emoji_font, icon_font};
 
 mod measured;
 mod shaping;
@@ -174,6 +174,8 @@ pub struct Rasterizer {
     primary: HashSet<fontdb::ID>,
     /// The Nerd Font that private-use characters fall back to.
     icons: Option<String>,
+    /// The colour emoji font, for cells that ask to be drawn as emoji.
+    emoji: Option<String>,
     words: shaping::Words,
 }
 
@@ -187,6 +189,7 @@ impl Default for Rasterizer {
             measured: measured::Measured::default(),
             primary: HashSet::new(),
             icons: None,
+            emoji: None,
             words: shaping::Words::default(),
         }
     }
@@ -224,6 +227,7 @@ impl Rasterizer {
             self.family = resolve_family(system, &spec.family);
             self.primary = primary_faces(system, spec, scale, self.family.as_deref());
             self.icons = icon_font::family(system.db());
+            self.emoji = emoji_font::family(system.db());
             self.words.clear();
             self.measured.clear();
         }
@@ -310,6 +314,14 @@ impl Rasterizer {
             .map(|(bold, italic)| shape(system, spec, scale, text, &attrs(family, *bold, *italic)))
             .find(|buffer| !has_missing_glyph(buffer))
             .unwrap_or_else(|| shape(system, spec, scale, text, &attrs(family, bold, italic)));
+        if let Some(emoji) = self.emoji.as_deref()
+            && emoji_font::asks_for_emoji(text)
+        {
+            let colour = shape(system, spec, scale, text, &attrs(Some(emoji), false, false));
+            if drawn_by(system.db(), &colour, emoji) {
+                return colour;
+            }
+        }
         let from_elsewhere = buffer.layout_runs().next().is_some_and(|run| {
             run.glyphs
                 .iter()
@@ -318,19 +330,26 @@ impl Rasterizer {
         match &self.icons {
             Some(icons) if from_elsewhere && text.chars().all(icon_font::private_use) => {
                 let icon = shape(system, spec, scale, text, &attrs(Some(icons), bold, italic));
-                let db = system.db();
-                let drawn = icon.layout_runs().next().is_some_and(|run| {
-                    run.glyphs.iter().all(|glyph| {
-                        db.face(glyph.font_id)
-                            .is_some_and(|face| face.families.iter().any(|(name, _)| name == icons))
-                    })
-                });
                 // When the icon font lacks it too, the first fallback stands.
-                if drawn { icon } else { buffer }
+                if drawn_by(system.db(), &icon, icons) {
+                    icon
+                } else {
+                    buffer
+                }
             }
             _ => buffer,
         }
     }
+}
+
+/// Whether every glyph of `buffer` comes from `family`.
+fn drawn_by(db: &fontdb::Database, buffer: &Buffer, family: &str) -> bool {
+    buffer.layout_runs().next().is_some_and(|run| {
+        run.glyphs.iter().all(|glyph| {
+            db.face(glyph.font_id)
+                .is_some_and(|face| face.families.iter().any(|(name, _)| name == family))
+        })
+    })
 }
 
 /// Every face of the family that draws the measuring "M": the configured family, or
