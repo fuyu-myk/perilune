@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use iced::{Task, window};
 use perilune_client::{Connection, SessionSender, live_sessions};
 use perilune_config::{ClipboardAccess, CloseBehavior};
-use perilune_proto::{ClientMessage, SessionId};
+use perilune_proto::{ClientMessage, SessionId, WinSize};
 
 use crate::app::{App, Message};
 use crate::events::AppEvent;
@@ -96,10 +96,21 @@ impl App {
             {
                 state.files = Some(crate::files::FilesPanel::new(false));
             }
+            let padding = f32::from(self.config.app.padding);
             for (index, node) in saved.tabs.into_iter().enumerate() {
-                let mut start = |seed: PaneSeed| self.pane_from_seed(window, seed, attachable);
-                let node = crate::layout::without_lost_viewers(node, attachable);
-                if let Some(tab) = node.and_then(|node| into_tab(node, &mut start)) {
+                let Some(node) = crate::layout::without_lost_viewers(node, attachable) else {
+                    continue;
+                };
+                // Each pane starts at the size its split lays it out at, so a session it
+                // attaches sees no resize.
+                let state = self.windows.get(&window);
+                let sizes = state.map(|state| state.restored_grids(&node, padding));
+                let mut sizes = sizes.unwrap_or_default().into_iter();
+                let mut start = |seed: PaneSeed| {
+                    let size = sizes.next().unwrap_or(WinSize::cells(80, 24));
+                    self.pane_from_seed(seed, attachable, size)
+                };
+                if let Some(tab) = into_tab(node, &mut start) {
                     tabs.push(tab);
                     kept.push(index);
                 }
@@ -116,25 +127,6 @@ impl App {
             state.groups = Vec::new();
             state.active = restored_active(&kept, active);
             restore_groups(state, &kept, &names, &groups);
-        }
-    }
-
-    fn pane_from_seed(
-        &mut self,
-        window: window::Id,
-        seed: PaneSeed,
-        attachable: &[SessionId],
-    ) -> PaneId {
-        // A remote pane's host says whether its session still runs.
-        if let Some(host) = seed.host.clone() {
-            return self.remote_pane(window, host, seed);
-        }
-        if let Some(watched) = seed.watches.filter(|id| attachable.contains(id)) {
-            return self.watch_pane(window, watched);
-        }
-        match seed.session.filter(|id| attachable.contains(id)) {
-            Some(session) => self.attach_pane(window, session),
-            None => self.new_session_pane(window, seed.cwd),
         }
     }
 

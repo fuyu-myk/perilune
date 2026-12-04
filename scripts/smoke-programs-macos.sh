@@ -7,10 +7,10 @@
 # and its paste must not wait on a clipboard read the config refuses; side by side, it
 # scrolls one window between left and right margins. Then come overlined text, emoji
 # written without and with mode 2027, the prompt a clipboard read raises, and margins and a
-# saved cursor the app reopens on. Each tab's session runs one prepared script, then becomes
-# a shell; a screenshot is taken while each runs, to compare with what the step says it
-# should show. What tmux and Neovim learned of the terminal is written beside the
-# screenshots.
+# saved cursor in split panes the app reopens on. Each pane's session runs one prepared
+# script, then becomes a shell; a screenshot is taken while each runs, to compare with what
+# the step says it should show. What tmux and Neovim learned of the terminal is written
+# beside the screenshots.
 #
 # Usage: scripts/smoke-programs-macos.sh [output folder, default target/smoke-programs]
 # The terminal running it needs Screen Recording permission for the screenshots.
@@ -390,11 +390,12 @@ shot overline-and-clusters
 sleep 2
 shot clipboard-read-asks
 
-# 7. Rows of digits, margins around columns 10 to 30 of rows 3 to 10, and a cursor saved
-# after row 2. Three line feeds move those columns up before the app reopens and three
-# after, then ESC 8 writes X where the cursor was saved. Reopening must not resize the
-# session, as a resize clears its margins.
+# 7. In each of two panes side by side, once both are split: rows of digits, margins around
+# columns 10 to 30 of rows 3 to 10, and a cursor saved after row 2. Three line feeds move
+# those columns up before the app reopens and three after, then ESC 8 writes X where the
+# cursor was saved. Reopening must resize neither session, as a resize clears its margins.
 cat > "$root/work/margins.sh" <<'SH'
+while [ ! -e "$2" ]; do sleep 0.2; done
 i=1
 while [ $i -le 12 ]; do
     r=$(printf %02d $i)
@@ -407,10 +408,16 @@ while [ ! -e "$1" ]; do sleep 0.2; done
 printf '\n\n\n\0338X\033[?69l\033[r\033[14;1H'
 sleep 30
 SH
-queue 7-reopen <<SH
-sh '$root/work/margins.sh' '$root/reopened'
+queue 7-left <<SH
+sh '$root/work/margins.sh' '$root/reopened' '$root/split'
 SH
 step new-tab 1.5
+queue 7-right <<SH
+sh '$root/work/margins.sh' '$root/reopened' '$root/split'
+SH
+step split-right 1.5
+touch "$root/split"
+sleep 1.5
 shot margins-before-reopening
 kill "$app"
 wait "$app" 2>/dev/null || true
@@ -420,7 +427,7 @@ touch "$root/reopened"
 sleep 1.5
 alive "reopening on margins"
 shot margins-after-reopening
-[ ! -e "$root/reopened.resized" ] || fail "reopening the app resized the session"
+[ ! -e "$root/reopened.resized" ] || fail "reopening the app resized a session"
 
 kill "$app"
 wait "$app" 2>/dev/null || true

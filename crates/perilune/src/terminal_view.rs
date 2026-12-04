@@ -94,7 +94,7 @@ impl PointerCell {
     }
 }
 
-fn grid_size(bounds: Size, cell: Size, padding: f32) -> (u16, u16) {
+pub(crate) fn grid_size(bounds: Size, cell: Size, padding: f32) -> (u16, u16) {
     let usable = |extent: f32, cell: f32| ((extent - 2.0 * padding) / cell).floor().max(1.0) as u16;
     (
         usable(bounds.width, cell.width).max(2),

@@ -595,11 +595,16 @@ impl App {
     }
 
     pub fn start_pane(&mut self, origin: Origin, window: Option<window::Id>) -> PaneId {
-        let id = self.next_pane;
-        self.next_pane += 1;
         let size = window
             .and_then(|window| self.estimated_grid(window))
             .unwrap_or(WinSize::cells(80, 24));
+        self.start_pane_at(origin, size)
+    }
+
+    /// A pane whose session starts, or attaches, at `size`.
+    pub fn start_pane_at(&mut self, origin: Origin, size: WinSize) -> PaneId {
+        let id = self.next_pane;
+        self.next_pane += 1;
         let options = StartOptions {
             paths: &self.paths,
             size,

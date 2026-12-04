@@ -6,6 +6,7 @@ use iced::widget::pane_grid::{self, Axis, Direction};
 use iced::{Size, window};
 use perilune_proto::WinSize;
 
+use crate::layout::SavedNode;
 use crate::pane::PaneId;
 
 /// A tab's own id, which it keeps wherever it moves; tabs are otherwise known by place.
@@ -244,15 +245,28 @@ impl WindowState {
 
     /// The grid a pane filling the window gets, with `padding` around it.
     pub fn estimated_grid(&self, padding: f32) -> WinSize {
-        let padding = padding * 2.0;
+        self.pane_grid(self.pane_area(), padding)
+    }
+
+    /// The grid each pane of a restored `node` gets once laid out, in the order its panes
+    /// start.
+    pub fn restored_grids(&self, node: &SavedNode, padding: f32) -> Vec<WinSize> {
+        crate::layout::pane_sizes(node, self.pane_area())
+            .into_iter()
+            .map(|region| self.pane_grid(region, padding))
+            .collect()
+    }
+
+    /// The space under the bars and between the sidebars that the panes split.
+    fn pane_area(&self) -> Size {
         let (left, right) = self.sidebar_widths();
-        let columns = ((self.size.width - padding - left - right) / self.cell.width)
-            .floor()
-            .max(2.0) as u16;
         let chrome = crate::chrome::TAB_BAR_HEIGHT + self.titlebar;
-        let rows = ((self.size.height - padding - chrome) / self.cell.height)
-            .floor()
-            .max(1.0) as u16;
+        Size::new(self.size.width - left - right, self.size.height - chrome)
+    }
+
+    /// The grid of a pane laid out in `region`, counted as the terminal view counts it.
+    fn pane_grid(&self, region: Size, padding: f32) -> WinSize {
+        let (columns, rows) = crate::terminal_view::grid_size(region, self.cell, padding);
         grid_size(columns, rows, self.cell, self.scale)
     }
 
@@ -493,6 +507,46 @@ mod tests {
                 pixel_width: 1888,
                 pixel_height: 1116,
             }
+        );
+    }
+
+    #[test]
+    fn a_restored_split_starts_each_pane_at_the_grid_its_region_reports() {
+        let mut state = WindowState::new();
+        state.scale = 2.0;
+        state.cell = Size::new(8.0, 15.5);
+        let pane = || {
+            Box::new(SavedNode::Pane {
+                session: None,
+                cwd: None,
+                host: None,
+                owner: None,
+                name: None,
+                watches: None,
+            })
+        };
+        let node = SavedNode::Split {
+            vertical: true,
+            ratio: 0.33,
+            first: pane(),
+            second: Box::new(SavedNode::Split {
+                vertical: false,
+                ratio: 0.333,
+                first: pane(),
+                second: pane(),
+            }),
+        };
+        // The 960 by 580 under the bars splits 315 | 3 | 642 across, and the right side's
+        // 580 splits 192 | 3 | 385 down, each less 8 of padding a side.
+        let grid = |cols: u16, rows: u16| WinSize {
+            cols,
+            rows,
+            pixel_width: cols * 16,
+            pixel_height: rows * 31,
+        };
+        assert_eq!(
+            state.restored_grids(&node, 8.0),
+            [grid(37, 36), grid(78, 11), grid(78, 23)]
         );
     }
 

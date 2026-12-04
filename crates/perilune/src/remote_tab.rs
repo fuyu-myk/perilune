@@ -506,7 +506,7 @@ fn linger_notice(host: &HostAlias) -> String {
 
 /// Nothing about this machine goes in the request: only a folder on the host, never a
 /// command or variables from here.
-fn remote_origin(
+pub fn remote_origin(
     config: &Config,
     palette: &Palette,
     host: HostAlias,

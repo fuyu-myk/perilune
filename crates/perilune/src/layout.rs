@@ -2,14 +2,18 @@
 
 use std::collections::BTreeMap;
 
+use iced::Size;
 use iced::widget::pane_grid::{self, Axis, Configuration, Node};
 use perilune_config::SavedGroup;
-use perilune_proto::{HostAlias, OwnerToken, SessionId, SessionName};
+use perilune_proto::{HostAlias, OwnerToken, SessionId, SessionName, WinSize};
 
 pub use perilune_config::{SavedLayout, SavedNode, SavedWindow};
 
+use crate::app::App;
+use crate::dividers::{MIN_PANE_SIZE, SPACING};
 use crate::groups::{Group, GroupId};
-use crate::pane::PaneId;
+use crate::pane::{Origin, PaneId};
+use crate::remote_tab::remote_origin;
 use crate::workspace::{Tab, WindowState};
 
 /// What a saved pane needs to come back: its session, or failing that its directory,
@@ -30,6 +34,23 @@ pub struct PaneSeed {
 /// Rebuilds a tab, asking `start` for a pane per leaf.
 pub fn into_tab(node: SavedNode, start: &mut impl FnMut(PaneSeed) -> PaneId) -> Option<Tab> {
     Tab::from_configuration(into_configuration(node, start))
+}
+
+/// The size each pane of `node` gets in `bounds`, in the order `into_tab` starts them.
+pub fn pane_sizes(node: &SavedNode, bounds: Size) -> Vec<Size> {
+    let mut count: PaneId = 0;
+    let numbered = into_configuration(node.clone(), &mut |_| {
+        count += 1;
+        count - 1
+    });
+    let grid = pane_grid::State::with_configuration(numbered);
+    let regions = grid.layout().pane_regions(SPACING, MIN_PANE_SIZE, bounds);
+    let mut sizes: Vec<(PaneId, Size)> = grid
+        .iter()
+        .filter_map(|(pane, index)| Some((*index, regions.get(pane)?.size())))
+        .collect();
+    sizes.sort_by_key(|(index, _)| *index);
+    sizes.into_iter().map(|(_, size)| size).collect()
 }
 
 fn into_configuration(
@@ -67,6 +88,31 @@ fn into_configuration(
             a: Box::new(into_configuration(*first, start)),
             b: Box::new(into_configuration(*second, start)),
         },
+    }
+}
+
+impl App {
+    /// A restored pane at `size`: its session while that still runs, or a new one.
+    pub(crate) fn pane_from_seed(
+        &mut self,
+        seed: PaneSeed,
+        attachable: &[SessionId],
+        size: WinSize,
+    ) -> PaneId {
+        let origin = if let Some(host) = seed.host.clone() {
+            // A remote pane's host says whether its session still runs.
+            let (config, palette) = (&self.config, &self.theme.palette);
+            Origin::Remote(Box::new(remote_origin(config, palette, host, size, seed)))
+        } else if let Some(watched) = seed.watches.filter(|id| attachable.contains(id)) {
+            Origin::Watch(watched)
+        } else if let Some(session) = seed.session.filter(|id| attachable.contains(id)) {
+            Origin::Attach(session)
+        } else {
+            let mut options = self.spawn_options(seed.cwd);
+            options.size = size;
+            Origin::New(Box::new(options))
+        };
+        self.start_pane_at(origin, size)
     }
 }
 
