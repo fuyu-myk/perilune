@@ -498,6 +498,7 @@ mod tests {
         let mut state = WindowState::new();
         state.scale = 2.0;
         state.cell = Size::new(8.0, 15.5);
+        state.titlebar = 28.0; // macOS's; none elsewhere.
         // 960 by 640, less 8 of padding each side, the tab bar and the title bar.
         assert_eq!(
             state.estimated_grid(8.0),
@@ -515,6 +516,7 @@ mod tests {
         let mut state = WindowState::new();
         state.scale = 2.0;
         state.cell = Size::new(8.0, 15.5);
+        state.titlebar = 28.0; // macOS's; none elsewhere.
         let pane = || {
             Box::new(SavedNode::Pane {
                 session: None,
