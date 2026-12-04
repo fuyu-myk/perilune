@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use iced::widget::pane_grid::{self, Axis, Direction};
 use iced::{Size, window};
+use perilune_proto::WinSize;
 
 use crate::pane::PaneId;
 
@@ -208,6 +209,18 @@ pub struct WindowState {
     pub groups: Vec<crate::groups::Group>,
 }
 
+/// A grid of `columns` by `rows` cells of `cell` points, with its size in pixels at `scale`,
+/// as a pane reports it.
+pub fn grid_size(columns: u16, rows: u16, cell: Size, scale: f32) -> WinSize {
+    let pixels = |cells: u16, size: f32| (f32::from(cells) * size * scale).round() as u16;
+    WinSize {
+        cols: columns,
+        rows,
+        pixel_width: pixels(columns, cell.width),
+        pixel_height: pixels(rows, cell.height),
+    }
+}
+
 /// The usual macOS title bar height, until the window reports its own.
 const DEFAULT_TITLEBAR: f32 = if cfg!(target_os = "macos") { 28.0 } else { 0.0 };
 
@@ -227,6 +240,20 @@ impl WindowState {
             tui: crate::tui::Tui::default(),
             groups: Vec::new(),
         }
+    }
+
+    /// The grid a pane filling the window gets, with `padding` around it.
+    pub fn estimated_grid(&self, padding: f32) -> WinSize {
+        let padding = padding * 2.0;
+        let (left, right) = self.sidebar_widths();
+        let columns = ((self.size.width - padding - left - right) / self.cell.width)
+            .floor()
+            .max(2.0) as u16;
+        let chrome = crate::chrome::TAB_BAR_HEIGHT + self.titlebar;
+        let rows = ((self.size.height - padding - chrome) / self.cell.height)
+            .floor()
+            .max(1.0) as u16;
+        grid_size(columns, rows, self.cell, self.scale)
     }
 
     /// Widths of the sidebars open on the left (files) and right (agents).
@@ -451,6 +478,23 @@ pub fn input_targets<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_window_estimates_the_grid_its_layout_reports_with_its_pixels() {
+        let mut state = WindowState::new();
+        state.scale = 2.0;
+        state.cell = Size::new(8.0, 15.5);
+        // 960 by 640, less 8 of padding each side, the tab bar and the title bar.
+        assert_eq!(
+            state.estimated_grid(8.0),
+            WinSize {
+                cols: 118,
+                rows: 36,
+                pixel_width: 1888,
+                pixel_height: 1116,
+            }
+        );
+    }
 
     #[test]
     fn a_floating_pane_takes_the_keyboard_while_open() {

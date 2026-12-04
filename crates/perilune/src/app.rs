@@ -34,6 +34,8 @@ pub enum Message {
     Window(window::Id, window::Event),
     WindowOpened(window::Id),
     ScaleFactor(window::Id, f32),
+    /// A window that opened gets its tabs, or the quick terminal its pane.
+    FillWindow(window::Id),
     SystemTheme(iced::theme::Mode),
     PaneClicked(window::Id, pane_grid::Pane),
     PaneResized(window::Id, pane_grid::ResizeEvent),
@@ -389,13 +391,24 @@ impl App {
                     crate::glass::appearance(window, self.dark()),
                     crate::glass::measure_titlebar(window),
                 ]);
-                let content = if self.quick.is(window) {
+                // The window fills once its scale and title bar are known, so its panes start,
+                // and sessions reattach, at the size it lays them out at. One closed as it
+                // opened goes on to the next at once.
+                let fill = Task::done(Message::FillWindow(window));
+                let (before, then) = if self.windows.contains_key(&window) {
+                    (Task::batch([scale, chrome]).chain(fill), Task::none())
+                } else {
+                    (Task::none(), fill)
+                };
+                crate::a11y::opened(self, window, before, then)
+            }
+            Message::FillWindow(window) => {
+                if self.quick.is(window) {
                     let step = self.quick.opened(window);
                     self.quick_step(step)
                 } else {
                     self.restore_or_start(window)
-                };
-                crate::a11y::opened(self, window, Task::batch([scale, chrome]), content)
+                }
             }
             Message::ScaleFactor(window, scale) => {
                 if let Some(state) = self.windows.get_mut(&window) {
@@ -476,15 +489,8 @@ impl App {
                         },
                         |state| state.cell,
                     );
-                let pixels =
-                    |cells: u16, size: f32| (f32::from(cells) * size * scale).round() as u16;
                 if let Some(pane) = self.panes.get_mut(&pane) {
-                    pane.resize(WinSize {
-                        cols: columns,
-                        rows,
-                        pixel_width: pixels(columns, cell.width),
-                        pixel_height: pixels(rows, cell.height),
-                    });
+                    pane.resize(crate::workspace::grid_size(columns, rows, cell, scale));
                 }
                 Task::none()
             }
@@ -676,17 +682,7 @@ impl App {
 
     pub(crate) fn estimated_grid(&self, window: window::Id) -> Option<WinSize> {
         let state = self.windows.get(&window)?;
-        let cell = state.cell;
-        let padding = f32::from(self.config.app.padding) * 2.0;
-        let (left, right) = state.sidebar_widths();
-        let columns = ((state.size.width - padding - left - right) / cell.width)
-            .floor()
-            .max(2.0) as u16;
-        let chrome = crate::chrome::TAB_BAR_HEIGHT + state.titlebar;
-        let rows = ((state.size.height - padding - chrome) / cell.height)
-            .floor()
-            .max(1.0) as u16;
-        Some(WinSize::cells(columns, rows))
+        Some(state.estimated_grid(f32::from(self.config.app.padding)))
     }
 
     pub fn scale_of_pane(&self, pane: PaneId) -> f32 {

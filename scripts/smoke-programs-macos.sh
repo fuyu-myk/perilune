@@ -392,7 +392,8 @@ shot clipboard-read-asks
 
 # 7. Rows of digits, margins around columns 10 to 30 of rows 3 to 10, and a cursor saved
 # after row 2. Three line feeds move those columns up before the app reopens and three
-# after, then ESC 8 writes X where the cursor was saved.
+# after, then ESC 8 writes X where the cursor was saved. Reopening must not resize the
+# session, as a resize clears its margins.
 cat > "$root/work/margins.sh" <<'SH'
 i=1
 while [ $i -le 12 ]; do
@@ -401,6 +402,7 @@ while [ $i -le 12 ]; do
     i=$((i + 1))
 done
 printf '\033[2;41H\0337\033[?69h\033[3;10r\033[10;30s\033[10;10H\n\n\n'
+trap 'touch "$1.resized"' WINCH
 while [ ! -e "$1" ]; do sleep 0.2; done
 printf '\n\n\n\0338X\033[?69l\033[r\033[14;1H'
 sleep 30
@@ -418,6 +420,7 @@ touch "$root/reopened"
 sleep 1.5
 alive "reopening on margins"
 shot margins-after-reopening
+[ ! -e "$root/reopened.resized" ] || fail "reopening the app resized the session"
 
 kill "$app"
 wait "$app" 2>/dev/null || true

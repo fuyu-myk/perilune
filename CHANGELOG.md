@@ -14,6 +14,7 @@ What changed in each release. A release's section here is also its notes on GitH
 - A setting this version can't read, such as one a newer Perilune added, is left out and the rest of config.toml kept, where the whole file used to fall back to the defaults. Tabs that outlived an update read settings with the version that started them, so a key the newer Settings saved turned Tab back on in them, along with your other settings. The app, `peri config check` and `peri doctor` name what was left out, and Settings still saves beside it. Tabs started before this version keep the old behaviour until you open a new one.
 - Leaving `peri attach` or `peri view` turns off the theme notices, size reports and margins a program had turned on in your terminal, so your shell no longer receives them or writes inside the margins.
 - Reattaching keeps the cursor a program saved (DECSC), with its colours, character sets and origin mode, so a progress bar that saves and restores the cursor, as apt's does, carries on in its place rather than at the top left. Line drawing a program left on stays on, and the screen under a full-screen program keeps its own saved cursor.
+- Reopening Perilune reattaches each tab's session at the size the tab shows it, where it used to attach it a row short and grow it back, so programs see no resize and keep the scroll region and margins they set. Sessions in split panes are still resized as they reattach.
 
 ## 0.1.10 (2026-12-03)
 
