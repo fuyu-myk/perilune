@@ -200,3 +200,23 @@ fn a_cluster_waiting_to_wrap_comes_back_waiting() {
     assert_eq!(cells(&copy, 0), cells(&original, 0));
     assert_eq!(cells(&copy, 1), cells(&original, 1));
 }
+
+#[test]
+fn a_long_run_of_marks_stays_on_its_cell_past_the_cluster_limit() {
+    let marks = "\u{301}".repeat(100);
+    let screen = fed(10, &format!("{SET}a{marks}b"));
+    assert_eq!(
+        cells(&screen, 0),
+        [cell(&format!("a{marks}"), 1), cell("b", 1)]
+    );
+}
+
+#[test]
+fn a_snapshot_reads_back_the_same_where_the_mode_was_left_on() {
+    let mut original = fed(10, &format!("{HEART}x"));
+    let bytes = original.snapshot(SnapshotOptions { scrollback: false });
+    let mut reused = fed(10, SET);
+    reused.feed(&bytes, |_, _, _| {});
+    assert_eq!(cells(&reused, 0), cells(&original, 0));
+    assert!(!reused.term().mode().contains(TermMode::GRAPHEME_CLUSTERS));
+}

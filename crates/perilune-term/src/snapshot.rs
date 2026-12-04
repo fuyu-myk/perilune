@@ -39,6 +39,7 @@ pub fn snapshot<L: EventListener>(
     region: Option<ScrollRegion>,
 ) -> Vec<u8> {
     let mut out = String::from("\x1b[0m\x1b[H\x1b[J");
+    out.push_str(CLUSTERS_OFF);
     if term.mode().contains(TermMode::ALT_SCREEN) {
         let primary = term.inactive_grid();
         flowing_lines(&mut out, primary, options.scrollback);
@@ -96,11 +97,7 @@ fn positioned_screen(grid: &Grid<Cell>) -> String {
 pub fn viewport<L>(term: &Term<L>, columns: usize, rows: usize) -> Vec<u8> {
     let grid = term.grid();
     let mut out = String::from("\x1b[?25l\x1b[0m");
-    // The viewer follows the program's own mode 2027, set again once the cells are written.
-    let clusters = term.mode().contains(TermMode::GRAPHEME_CLUSTERS);
-    if clusters {
-        out.push_str(CLUSTERS_OFF);
-    }
+    out.push_str(CLUSTERS_OFF);
     for line in 0..rows {
         out.push_str(&format!("\x1b[{};1H\x1b[2K", line + 1));
         if line < grid.screen_lines() {
@@ -109,7 +106,8 @@ pub fn viewport<L>(term: &Term<L>, columns: usize, rows: usize) -> Vec<u8> {
             finish(&mut out, &mut pen);
         }
     }
-    if clusters {
+    // The viewer follows the program's own mode 2027 once the cells are written.
+    if term.mode().contains(TermMode::GRAPHEME_CLUSTERS) {
         out.push_str(CLUSTERS_ON);
     }
     let point = grid.cursor.point;
@@ -544,5 +542,16 @@ mod tests {
         assert_eq!(cells[3].zerowidth(), Some(&['\u{1F1F8}'][..]));
         assert!(cells[3].flags.contains(Flags::WIDE_CHAR));
         assert!(viewer.term().mode().contains(TermMode::GRAPHEME_CLUSTERS));
+    }
+
+    #[test]
+    fn a_viewer_left_joining_clusters_stops_when_the_program_has() {
+        let mut owner = screen(10, 2);
+        owner.feed("\u{2764}\u{FE0F}x".as_bytes(), |_, _, _| {});
+        let mut viewer = screen(10, 2);
+        viewer.feed(b"\x1b[?2027h", |_, _, _| {});
+        viewer.feed(&viewport(owner.term(), 10, 2), |_, _, _| {});
+        assert_eq!(viewer.term().grid()[Line(0)][Column(1)].c, 'x');
+        assert!(!viewer.term().mode().contains(TermMode::GRAPHEME_CLUSTERS));
     }
 }

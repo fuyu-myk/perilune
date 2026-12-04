@@ -313,10 +313,10 @@ mod tests {
             [
                 ClientMessage::Reply(b"\x1b[?2048;0$y".to_vec()),
                 ClientMessage::Reply(b"\x1b[?2048;0$y".to_vec()),
-                ClientMessage::Reply(b"\x1b[?2027;0$y".to_vec()),
+                ClientMessage::Reply(b"\x1b[?2027;2$y".to_vec()),
                 ClientMessage::Reply(b"\x1b[?2031;2$y".to_vec()),
             ],
-            "setting 2048 asks the window for nothing"
+            "setting 2048 asks the window for nothing, and 2027 is the window's own"
         );
     }
 

@@ -1165,7 +1165,7 @@ impl<T> Term<T> {
             if !self.mode.contains(TermMode::LINE_WRAP) {
                 return;
             }
-            let cluster = self.grid.cursor_cell().clone();
+            let cluster = mem::take(self.grid.cursor_cell());
             self.grid.cursor.template.flags.insert(Flags::LEADING_WIDE_CHAR_SPACER);
             self.write_at_cursor(' ');
             self.grid.cursor.template.flags.remove(Flags::LEADING_WIDE_CHAR_SPACER);
@@ -2547,13 +2547,27 @@ fn version_number(mut version: &str) -> usize {
     version_number
 }
 
+/// The most characters joined to one cell's first; past it each goes where it would without
+/// mode 2027, so a long run of combining marks costs no more than it does there.
+const MAX_CLUSTER: usize = 32;
+
 /// Whether `c` continues the grapheme cluster in `cell` rather than starting another.
 fn continues_cluster(cell: &Cell, c: char) -> bool {
-    let mut text = String::from(cell.c);
-    text.extend(cell.zerowidth().unwrap_or_default());
-    let joined = text.len();
-    text.push(c);
-    matches!(GraphemeCursor::new(joined, text.len(), true).is_boundary(&text, 0), Ok(false))
+    let joined = cell.zerowidth().unwrap_or_default();
+    if joined.len() >= MAX_CLUSTER {
+        return false;
+    }
+    let mut buffer = [0u8; (MAX_CLUSTER + 2) * 4];
+    let mut len = 0;
+    for ch in std::iter::once(cell.c).chain(joined.iter().copied()) {
+        len += ch.encode_utf8(&mut buffer[len..]).len();
+    }
+    let boundary = len;
+    len += c.encode_utf8(&mut buffer[len..]).len();
+    let Ok(text) = str::from_utf8(&buffer[..len]) else {
+        return false;
+    };
+    matches!(GraphemeCursor::new(boundary, len, true).is_boundary(text, 0), Ok(false))
 }
 
 /// Whether `c` makes the narrow cluster starting with `first` two cells wide: an emoji

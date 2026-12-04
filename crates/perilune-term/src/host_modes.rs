@@ -1,17 +1,13 @@
-//! Modes a session host must act on too: 2048, whose size reports the host sends, and
-//! 2027, whose clusters the host's screen must join as the window's does. A window cannot
-//! tell an older host from a newer one, so it answers DECRQM for these as unknown, and a
-//! host that knows them puts its own answer in its place on the way to the program. An
-//! older host passes the window's on, so no program counts on what it lacks; Neovim, for
-//! one, stops watching for SIGWINCH once it has mode 2048.
+//! Modes a session host must act on too: 2048, whose size reports the host sends. A
+//! window cannot tell an older host from a newer one, so it answers DECRQM for these as
+//! unknown, and a host that knows them puts its own answer in its place on the way to the
+//! program. An older host passes the window's on, so no program counts on what it lacks;
+//! Neovim, for one, stops watching for SIGWINCH once it has mode 2048.
 
 use alacritty_terminal::term::TermMode;
 
 /// Each mode with the flag that keeps it.
-const HOST_MODES: [(u16, TermMode); 2] = [
-    (2048, TermMode::IN_BAND_RESIZE),
-    (2027, TermMode::GRAPHEME_CLUSTERS),
-];
+const HOST_MODES: [(u16, TermMode); 1] = [(2048, TermMode::IN_BAND_RESIZE)];
 
 /// A window's answer: DECRQM's reply for one of these modes says it is unknown.
 pub fn unconfirmed(reply: String) -> String {
@@ -53,8 +49,8 @@ mod tests {
     fn a_window_reports_host_modes_as_unknown_and_leaves_the_rest() {
         assert_eq!(unconfirmed("\x1b[?2048;2$y".into()), "\x1b[?2048;0$y");
         assert_eq!(unconfirmed("\x1b[?2048;1$y".into()), "\x1b[?2048;0$y");
-        assert_eq!(unconfirmed("\x1b[?2027;1$y".into()), "\x1b[?2027;0$y");
         assert_eq!(unconfirmed("\x1b[?2031;2$y".into()), "\x1b[?2031;2$y");
+        assert_eq!(unconfirmed("\x1b[?2027;1$y".into()), "\x1b[?2027;1$y");
         assert_eq!(unconfirmed("\x1b[2048;2$y".into()), "\x1b[2048;2$y");
         assert_eq!(unconfirmed("\x1b[?62;4;22c".into()), "\x1b[?62;4;22c");
     }
@@ -71,15 +67,6 @@ mod tests {
         assert_eq!(
             confirmed(b"\x1b[?2048;1$y".to_vec(), off),
             b"\x1b[?2048;1$y"
-        );
-        assert_eq!(
-            confirmed(b"\x1b[?2027;0$y".to_vec(), on),
-            b"\x1b[?2027;2$y",
-            "each mode answers for its own flag"
-        );
-        assert_eq!(
-            confirmed(b"\x1b[?2027;0$y".to_vec(), TermMode::GRAPHEME_CLUSTERS),
-            b"\x1b[?2027;1$y"
         );
         assert_eq!(confirmed(b"\x1b[?2031;0$y".to_vec(), on), b"\x1b[?2031;0$y");
         assert_eq!(
