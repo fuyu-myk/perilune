@@ -32,6 +32,9 @@ model where it lives, rather than around it. Each file changed here says so at i
   Perilune's own private mode `OVERLINE` (53053), which Perilune's screen feeds in place of
   SGR 53 and 55, since vte drops them.
 - `src/event.rs`: `Event::ColorSchemeRequest`, which Perilune's screen sends for `CSI ? 996 n`.
+- `src/term/mod.rs`, `src/event.rs`: mode 2048, which asks for the size in band, is kept as
+  `TermMode::IN_BAND_RESIZE` and reported by DECRQM; setting it sends
+  `Event::SizeReportRequest`, and Perilune's session host sends the reports.
 - `src/term/mod.rs`: `inactive_grid()` and `scroll_region()` read the screen not in use and the
   scrolling region without changing anything; a region set past the bottom of the screen is
   ignored, as xterm ignores it, rather than left empty; and a cursor restored above the region

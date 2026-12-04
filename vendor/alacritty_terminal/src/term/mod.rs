@@ -42,6 +42,9 @@ const ALTERNATE_SCREEN_CLEARED: u16 = 1047;
 const SAVE_CURSOR: u16 = 1048;
 /// Asks to be told when the terminal's colours turn from dark to light or back.
 const COLOR_SCHEME_UPDATES: u16 = 2031;
+/// Asks for the size in band, `CSI 48 ; rows ; columns ; height ; width t`, now and on
+/// every resize.
+const IN_BAND_RESIZE: u16 = 2048;
 /// Perilune's own mode for overline: the parser drops SGR 53 and 55, so Perilune's screen
 /// feeds this, set for 53 and reset for 55, in their place.
 pub const OVERLINE: u16 = 53053;
@@ -97,6 +100,8 @@ bitflags! {
         const REVERSE_VIDEO           = 1 << 23;
         /// Mode 2031: the program is told when the colours turn from dark to light or back.
         const COLOR_SCHEME_UPDATES    = 1 << 24;
+        /// Mode 2048: the program is told the size in band whenever it changes.
+        const IN_BAND_RESIZE          = 1 << 25;
         const MOUSE_MODE              = Self::MOUSE_REPORT_CLICK.bits() | Self::MOUSE_MOTION.bits() | Self::MOUSE_DRAG.bits();
         const KITTY_KEYBOARD_PROTOCOL = Self::DISAMBIGUATE_ESC_CODES.bits()
                                       | Self::REPORT_EVENT_TYPES.bits()
@@ -2049,6 +2054,10 @@ impl<T: EventListener> Handler for Term<T> {
                         self.mark_fully_damaged();
                     },
                     COLOR_SCHEME_UPDATES => self.mode.insert(TermMode::COLOR_SCHEME_UPDATES),
+                    IN_BAND_RESIZE => {
+                        self.mode.insert(TermMode::IN_BAND_RESIZE);
+                        self.event_proxy.send_event(Event::SizeReportRequest);
+                    },
                     OVERLINE => self.grid.cursor.template.flags.insert(Flags::OVERLINE),
                     _ => debug!("Ignoring unknown mode {mode} in set_private_mode"),
                 }
@@ -2123,6 +2132,7 @@ impl<T: EventListener> Handler for Term<T> {
                         self.mark_fully_damaged();
                     },
                     COLOR_SCHEME_UPDATES => self.mode.remove(TermMode::COLOR_SCHEME_UPDATES),
+                    IN_BAND_RESIZE => self.mode.remove(TermMode::IN_BAND_RESIZE),
                     OVERLINE => self.grid.cursor.template.flags.remove(Flags::OVERLINE),
                     _ => debug!("Ignoring unknown mode {mode} in unset_private_mode"),
                 }
@@ -2219,6 +2229,9 @@ impl<T: EventListener> Handler for Term<T> {
             },
             PrivateMode::Unknown(COLOR_SCHEME_UPDATES) => {
                 self.mode.contains(TermMode::COLOR_SCHEME_UPDATES).into()
+            },
+            PrivateMode::Unknown(IN_BAND_RESIZE) => {
+                self.mode.contains(TermMode::IN_BAND_RESIZE).into()
             },
             PrivateMode::Unknown(_) => ModeState::NotSupported,
         };

@@ -5,6 +5,7 @@ mod capture;
 pub mod color_scheme;
 mod filter;
 mod graphics;
+pub mod host_modes;
 mod line_feeds;
 mod markers;
 mod overline;

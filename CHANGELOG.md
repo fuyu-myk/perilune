@@ -5,6 +5,7 @@ What changed in each release. A release's section here is also its notes on GitH
 ## Unreleased
 
 - Overlined text (SGR 53) is drawn with its line, and keeps it when you reattach.
+- Programs that ask to hear the size in band (mode 2048), as Neovim 0.11 does, are told it at once and on every resize, rather than counting on SIGWINCH. Sessions started by an earlier Perilune keep SIGWINCH.
 
 ## 0.1.10 (2026-12-03)
 

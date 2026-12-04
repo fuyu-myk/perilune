@@ -45,6 +45,9 @@ pub enum Event {
     /// Perilune's screen sends.
     ColorSchemeRequest,
 
+    /// Request to report the size in band (`CSI 48 ; … t`), sent when mode 2048 is set.
+    SizeReportRequest,
+
     /// Request to write the text area size.
     TextAreaSizeRequest(Arc<dyn Fn(WindowSize) -> String + Sync + Send + 'static>),
 
@@ -72,6 +75,7 @@ impl Debug for Event {
             Event::TextAreaSizeRequest(_) => write!(f, "TextAreaSizeRequest"),
             Event::ColorRequest(index, _) => write!(f, "ColorRequest({index})"),
             Event::ColorSchemeRequest => write!(f, "ColorSchemeRequest"),
+            Event::SizeReportRequest => write!(f, "SizeReportRequest"),
             Event::PtyWrite(text) => write!(f, "PtyWrite({text})"),
             Event::Title(title) => write!(f, "Title({title})"),
             Event::CursorBlinkingChange => write!(f, "CursorBlinkingChange"),

@@ -14,7 +14,9 @@ use perilune_pty::{Pty, PtySize};
 use perilune_term::alacritty_terminal::event::{Event as TermEvent, EventListener, WindowSize};
 use perilune_term::alacritty_terminal::term::Config as TermConfig;
 use perilune_term::alacritty_terminal::vte::ansi::Rgb;
-use perilune_term::{Marker, OutputCapture, Screen, SnapshotOptions, TermSize, sanitize_title};
+use perilune_term::{
+    Marker, OutputCapture, Screen, SnapshotOptions, TermSize, host_modes, sanitize_title,
+};
 use rustix::process::{Pid, Signal};
 use tokio::sync::mpsc;
 
@@ -30,6 +32,7 @@ mod agents;
 mod lagging;
 mod owner;
 mod queries;
+mod size_reports;
 #[cfg(test)]
 mod tests;
 mod typed;
@@ -478,6 +481,7 @@ impl Session {
                     self.answer_query(format(Rgb { r, g, b }).into_bytes());
                 }
                 TermEvent::ColorSchemeRequest => self.answer_color_scheme(),
+                TermEvent::SizeReportRequest => self.report_size(self.size),
                 TermEvent::TextAreaSizeRequest(format) => {
                     let reply = format(self.window_size());
                     self.answer_query(reply.into_bytes());
@@ -511,7 +515,9 @@ impl Session {
                 self.agents_after_input();
             }
             ClientMessage::Resize(size) if is_attached => self.set_size(size.clamped()),
-            ClientMessage::Reply(bytes) if is_attached => self.write_pty(bytes),
+            ClientMessage::Reply(bytes) if is_attached => {
+                self.write_pty(host_modes::confirmed(bytes, *self.screen.term().mode()))
+            }
             ClientMessage::Detach if is_attached => self.became_detached(),
             ClientMessage::Detach if viewer => self.viewer_detached(conn),
             ClientMessage::Input(_)
@@ -591,6 +597,7 @@ impl Session {
             eprintln!("perilune-host: nudge resize failed: {err}");
             return;
         }
+        self.report_size(shrunk);
         let events = self.events.clone();
         tokio::spawn(async move {
             tokio::time::sleep(REPAINT_NUDGE).await;
@@ -602,6 +609,7 @@ impl Session {
         if let Err(err) = self.pty.resize(pty_size(size)) {
             eprintln!("perilune-host: resize failed: {err}");
         }
+        self.report_size(size);
         self.screen
             .resize(TermSize::new(size.cols.into(), size.rows.into()));
         let (cell_width, cell_height) = size.cell_pixels();

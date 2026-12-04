@@ -301,6 +301,22 @@ mod tests {
     }
 
     #[test]
+    fn modes_the_host_must_know_are_answered_as_unknown_for_the_host_to_confirm() {
+        let reader = reader(false);
+        reader.replies.set(true);
+        reader.feed(b"\x1b[?2048$p\x1b[?2048h\x1b[?2048$p\x1b[?2031$p", None);
+        assert_eq!(
+            reader.answers(),
+            [
+                ClientMessage::Reply(b"\x1b[?2048;0$y".to_vec()),
+                ClientMessage::Reply(b"\x1b[?2048;0$y".to_vec()),
+                ClientMessage::Reply(b"\x1b[?2031;2$y".to_vec()),
+            ],
+            "setting 2048 asks the window for nothing"
+        );
+    }
+
+    #[test]
     fn only_a_viewer_not_yet_let_in_is_refused_by_an_error() {
         assert!(reader(true).refused(false));
         assert!(!reader(true).refused(true), "a refused Run Again, say");

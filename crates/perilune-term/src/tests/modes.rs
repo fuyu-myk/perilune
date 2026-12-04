@@ -93,3 +93,42 @@ fn a_snapshot_on_the_mode_47_screen_leaves_the_saved_cursor_alone() {
     screen.feed(b"\x1b[?47l\x1b8", |_, _, _| {});
     assert_eq!(cursor(&screen), (0, 0));
 }
+
+/// Counts the screen's requests for a size report.
+#[derive(Clone, Default)]
+struct SizeReports(std::sync::Arc<std::sync::Mutex<usize>>);
+
+impl EventListener for SizeReports {
+    fn send_event(&self, event: Event) {
+        if matches!(event, Event::SizeReportRequest) {
+            *self.0.lock().unwrap() += 1;
+        }
+    }
+}
+
+#[test]
+fn mode_2048_asks_for_a_size_report_when_set_and_stays_until_reset() {
+    let listener = SizeReports::default();
+    let mut screen = Screen::new(TermSize::new(20, 6), Config::default(), listener.clone());
+    screen.feed(b"\x1b[?2048h", |_, _, _| {});
+    assert_eq!(*listener.0.lock().unwrap(), 1);
+    assert!(screen.term().mode().contains(TermMode::IN_BAND_RESIZE));
+    screen.feed(b"\x1b[?2048l", |_, _, _| {});
+    assert!(!screen.term().mode().contains(TermMode::IN_BAND_RESIZE));
+    assert_eq!(*listener.0.lock().unwrap(), 1, "resetting it asks nothing");
+}
+
+#[test]
+fn mode_2048_is_reported_and_comes_back_on_reattach() {
+    let listener = VoidListener::default();
+    let mut screen = Screen::new(TermSize::new(20, 6), Config::default(), listener.clone());
+    screen.feed(b"\x1b[?2048$p\x1b[?2048h\x1b[?2048$p", |_, _, _| {});
+    assert_eq!(
+        *listener.0.lock().unwrap(),
+        ["\x1b[?2048;2$y", "\x1b[?2048;1$y"]
+    );
+    let again = round_trip(&mut screen, SnapshotOptions { scrollback: false });
+    assert!(again.term().mode().contains(TermMode::IN_BAND_RESIZE));
+    screen.feed(b"\x1bc", |_, _, _| {});
+    assert!(!screen.term().mode().contains(TermMode::IN_BAND_RESIZE));
+}

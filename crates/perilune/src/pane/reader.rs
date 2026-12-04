@@ -16,7 +16,7 @@ use perilune_term::alacritty_terminal::Term;
 use perilune_term::alacritty_terminal::event::{Event as TermEvent, WindowSize};
 use perilune_term::alacritty_terminal::term::TermMode;
 use perilune_term::alacritty_terminal::vte::ansi::Rgb;
-use perilune_term::{Marker, color_scheme, sanitize_title};
+use perilune_term::{Marker, color_scheme, host_modes, sanitize_title};
 
 use super::reconnect::{Lost, Nudge, Way};
 use super::{Arrival, Origin, PaneId, PaneListener, PaneScreen};
@@ -615,7 +615,7 @@ impl Reader {
         let mut answers = Vec::new();
         for event in self.listener.drain() {
             let answer = match event {
-                TermEvent::PtyWrite(text) => Some(self.answer(text)),
+                TermEvent::PtyWrite(text) => Some(self.answer(host_modes::unconfirmed(text))),
                 TermEvent::ColorRequest(index, format) => {
                     let [r, g, b] =
                         self.with_colors(|term, palette| palette.query(index, term.colors()));
@@ -630,6 +630,8 @@ impl Reader {
                         color_scheme::report(dark).into_bytes(),
                     ))
                 }
+                // The session host owns the size, so it sends mode 2048's reports.
+                TermEvent::SizeReportRequest => None,
                 TermEvent::TextAreaSizeRequest(format) => {
                     let size = self.current_size();
                     let (cell_width, cell_height) = size.cell_pixels();
