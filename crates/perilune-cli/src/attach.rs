@@ -16,7 +16,7 @@ const RESET_TERMINAL: &str = concat!(
     "\x1b[0m\x1b[?25h\x1b[0 q\x1b[r",
     "\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1005l\x1b[?1006l",
     "\x1b[?2004l\x1b[?1004l\x1b[?1l\x1b>\x1b[?7h",
-    "\x1b[?2031l\x1b[?2048l\x1b[?2027l",
+    "\x1b[?2031l\x1b[?2048l\x1b[?2027l\x1b[?69l",
     "\x1b[=0;1u\x1b[<10u",
     "\x1b[?1049l",
 );
@@ -267,11 +267,17 @@ mod tests {
         }
 
         let mut screen = Screen::new(TermSize::new(10, 2), Config::default(), Quiet);
-        screen.feed(b"\x1b[?2031h\x1b[?2048h\x1b[?2027h", |_, _, _| {});
+        screen.feed(
+            b"\x1b[?2031h\x1b[?2048h\x1b[?2027h\x1b[?69h\x1b[2;5s",
+            |_, _, _| {},
+        );
         screen.feed(RESET_TERMINAL.as_bytes(), |_, _, _| {});
-        let left =
-            TermMode::COLOR_SCHEME_UPDATES | TermMode::IN_BAND_RESIZE | TermMode::GRAPHEME_CLUSTERS;
+        let left = TermMode::COLOR_SCHEME_UPDATES
+            | TermMode::IN_BAND_RESIZE
+            | TermMode::GRAPHEME_CLUSTERS
+            | TermMode::LEFT_RIGHT_MARGINS;
         assert!(!screen.term().mode().intersects(left));
+        assert_eq!(screen.term().margins(), None);
     }
 
     #[test]

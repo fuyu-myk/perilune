@@ -5,6 +5,8 @@
 use std::borrow::Cow;
 use std::ops::Range;
 
+use alacritty_terminal::term::MARGINS_FOLLOW;
+
 const ESC: u8 = 0x1b;
 const BEL: u8 = 0x07;
 const CAN: u8 = 0x18;
@@ -65,8 +67,9 @@ pub enum Piece {
     },
     /// Follows the text holding `ESC c`, which resets the terminal.
     Reset,
-    /// A sequence the parser would misread, as the bytes it should read in its place: for
-    /// now an SGR holding overline, which the parser drops.
+    /// A sequence the parser would misread, as the bytes it should read in its place: an
+    /// SGR holding overline, which the parser drops, or `CSI left ; right s`, whose values
+    /// it drops.
     Rewritten(Vec<u8>),
 }
 
@@ -169,6 +172,14 @@ fn control_sequence(rest: &[u8]) -> Found {
         (None, b'r') => {
             let (top, bottom) = region_params(params);
             Found::Kept(Piece::ScrollRegion { top, bottom }, len)
+        }
+        // DECSLRM while mode 69 is on, else saving the cursor, which only the terminal can
+        // tell when it reads it, so it reads the values as a scroll region's marked as such.
+        (None, b's') => {
+            let mut bytes = format!("\x1b[?{MARGINS_FOLLOW}h\x1b[").into_bytes();
+            bytes.extend_from_slice(params);
+            bytes.push(b'r');
+            Found::Lifted(Piece::Rewritten(bytes), len)
         }
         (None, b't') if params == b"16" => Found::Lifted(Piece::CellSizeQuery, len),
         // The parser answers whenever the first value is 0.
@@ -525,6 +536,20 @@ mod tests {
                 "text:a\x1b[1;31mb",
                 "rewritten:\x1b[1m\x1b[?53053h",
                 "text:c"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_saved_cursor_or_margins_go_to_the_terminal_to_tell_apart() {
+        assert_eq!(
+            run(&[b"a\x1b[s", b"b\x1b[3;", b"6sc\x1b[?s"]),
+            [
+                "text:a",
+                "rewritten:\x1b[?53069h\x1b[r",
+                "text:b",
+                "rewritten:\x1b[?53069h\x1b[3;6r",
+                "text:c\x1b[?s",
             ]
         );
     }

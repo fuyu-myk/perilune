@@ -77,7 +77,8 @@ impl<L: EventListener> Watched<'_, L> {
             return;
         }
         let lines = i32::try_from(self.term.screen_lines()).unwrap_or(i32::MAX);
-        if top == 0 && end == lines {
+        // Between left and right margins only part of each row scrolls.
+        if top == 0 && end == lines && self.term.margins().is_none() {
             self.feeds.scrolled(self.term);
         } else {
             self.feeds.rearranged(self.term);
@@ -191,16 +192,24 @@ impl<L: EventListener> Handler for Watched<'_, L> {
     }
 
     fn input(&mut self, c: char) {
-        // Only a character waiting to wrap, or one on the last column, which a wide one
-        // does not fit, can move rows; others pay just this check.
+        // Only a character waiting to wrap, or one on the last column or a right margin,
+        // which a wide one does not fit, can move rows; others pay just this check.
         let cursor = &self.term.grid().cursor;
-        if !cursor.input_needs_wrap && cursor.point.column.0 + 1 < self.term.columns() {
+        let column = cursor.point.column;
+        let margins = self.term.margins();
+        let at_margin = margins.is_some_and(|margins| column == margins.right);
+        if !cursor.input_needs_wrap && column.0 + 1 < self.term.columns() && !at_margin {
             self.term.input(c);
             return;
         }
-        let column = cursor.point.column;
         let from = self.spot();
         self.term.input(c);
+        // Wrapping at a margin may leave the cursor on the same row and column, with the
+        // text between the margins scrolled, so a character that may have wrapped counts.
+        if margins.is_some() {
+            self.went_on_from(from);
+            return;
+        }
         // Wrapping takes the cursor back to the start of a row; a mark that combines with
         // the last character, or wrapping turned off, leaves it where it was.
         if self.term.grid().cursor.point.column < column {
@@ -230,14 +239,17 @@ impl<L: EventListener> Handler for Watched<'_, L> {
     }
 
     fn set_scrolling_region(&mut self, top: usize, bottom: Option<usize>) {
-        // As the terminal does: a region that ends above where it starts is ignored.
-        let lines = self.term.screen_lines();
-        let bottom = bottom.unwrap_or(lines);
-        if top < bottom {
-            let row = |at: usize| i32::try_from(at.min(lines)).unwrap_or(i32::MAX);
-            self.region = (row(top.saturating_sub(1)), row(bottom));
+        // DECSLRM's values come this way too, and leave the rows alone.
+        if !self.term.region_sets_margins() {
+            // As the terminal does: a region that ends above where it starts is ignored.
+            let lines = self.term.screen_lines();
+            let bottom = bottom.unwrap_or(lines);
+            if top < bottom {
+                let row = |at: usize| i32::try_from(at.min(lines)).unwrap_or(i32::MAX);
+                self.region = (row(top.saturating_sub(1)), row(bottom));
+            }
         }
-        self.term.set_scrolling_region(top, Some(bottom));
+        self.term.set_scrolling_region(top, bottom);
         // It sends the cursor home.
         self.extent = None;
     }
@@ -473,6 +485,30 @@ mod tests {
             (1, 0),
             "the whole screen again"
         );
+    }
+
+    #[test]
+    fn a_line_feed_scrolling_between_margins_rearranges_the_screen() {
+        let seen = watched(6, 3, &[b"a\r\nb\r\nc\x1b[?69h\x1b[2;4s\x1b[3;2H\n"]);
+        assert_eq!((seen.scrolled, seen.rearranged), (0, 1));
+    }
+
+    #[test]
+    fn margins_or_a_saved_cursor_leave_the_scroll_region_followed() {
+        for text in [&b"\x1b[?69h\x1b[2;3s\x1b[?69l"[..], b"\x1b[2;3s"] {
+            let seen = watched(10, 3, &[text, b"\x1b[3;1Hx\n"]);
+            assert_eq!((seen.scrolled, seen.rearranged), (1, 0));
+        }
+    }
+
+    #[test]
+    fn a_wide_character_wrapping_at_the_right_margin_rearranges_the_screen() {
+        let seen = watched(
+            6,
+            2,
+            &[b"\x1b[?69h\x1b[2;4s\x1b[2;4H", "\u{4E2D}".as_bytes()],
+        );
+        assert_eq!((seen.scrolled, seen.rearranged), (0, 1));
     }
 
     #[test]

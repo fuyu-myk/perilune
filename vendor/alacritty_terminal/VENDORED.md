@@ -47,6 +47,18 @@ model where it lives, rather than around it. Each file changed here says so at i
 - `src/grid/mod.rs`, `src/term/mod.rs`: saving the cursor (DECSC, mode 1048 and entering mode
   1049) keeps origin mode with it in `Cursor::origin`, and restoring it brings origin mode
   back, as a VT510 does; the cursor in use keeps no mode of its own.
+- `src/term/margins.rs`, `src/term/mod.rs`: mode 69 (DECLRMM) is kept as
+  `TermMode::LEFT_RIGHT_MARGINS` and reported by DECRQM; leaving it, a resize or a reset clears
+  the margins. vte drops DECSLRM's values, so Perilune's screen feeds `CSI left ; right s` as
+  its own private mode `MARGINS_FOLLOW` (53069), then the values as `CSI left ; right r`, which
+  sets the margins while mode 69 is on and saves the cursor while it is off. As xterm does:
+  from between the margins, text wraps from the right one to the left one, the cursor stops at
+  them, a line feed, reverse index, SU or SD at the region's edge scrolls only the columns
+  between them, and IL, DL, ICH and DCH work only between them; CR goes to the left margin
+  from it or right of it, and origin mode addresses columns from it, CUP, CHA, HPA, VPA and
+  cursor reports alike. A row wraps on only where it reaches the edge.
+- `src/term/mod.rs`: DCH deleting more characters than there are from the cursor on blanks
+  only from the cursor, rather than also cells before it.
 - `Cargo.toml`: `resolver` is left out, as the workspace's applies to a member.
 
 ## Updating

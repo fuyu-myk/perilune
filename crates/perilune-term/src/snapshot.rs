@@ -16,6 +16,11 @@ use unicode_width::UnicodeWidthChar;
 const CLUSTERS_ON: &str = "\x1b[?2027h";
 const CLUSTERS_OFF: &str = "\x1b[?2027l";
 
+/// Mode 69, off while the screen is written so rows run to the edge. Turning it off leaves
+/// margins that span the line.
+const MARGINS_ON: &str = "\x1b[?69h";
+const MARGINS_OFF: &str = "\x1b[?69l";
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SnapshotOptions {
     pub scrollback: bool,
@@ -38,12 +43,12 @@ pub fn snapshot<L: EventListener>(
     options: SnapshotOptions,
     region: Option<ScrollRegion>,
 ) -> Vec<u8> {
-    let mut out = String::from("\x1b[0m\x1b[H\x1b[J");
+    let mut out = format!("\x1b[0m{MARGINS_OFF}\x1b[H\x1b[J");
     out.push_str(CLUSTERS_OFF);
     if term.mode().contains(TermMode::ALT_SCREEN) {
         let primary = term.inactive_grid();
         flowing_lines(&mut out, primary, options.scrollback);
-        cursor_position(&mut out, primary, 0);
+        cursor_position(&mut out, primary, Origin::default());
         out.push_str("\x1b[?1049h");
         out.push_str(&positioned_screen(term.grid()));
         out.push_str(&state_tail(term, region));
@@ -96,7 +101,7 @@ fn positioned_screen(grid: &Grid<Cell>) -> String {
 /// only where the program shows it and it falls inside.
 pub fn viewport<L>(term: &Term<L>, columns: usize, rows: usize) -> Vec<u8> {
     let grid = term.grid();
-    let mut out = String::from("\x1b[?25l\x1b[0m");
+    let mut out = format!("\x1b[?25l\x1b[0m{MARGINS_OFF}");
     out.push_str(CLUSTERS_OFF);
     for line in 0..rows {
         out.push_str(&format!("\x1b[{};1H\x1b[2K", line + 1));
@@ -110,11 +115,13 @@ pub fn viewport<L>(term: &Term<L>, columns: usize, rows: usize) -> Vec<u8> {
     if term.mode().contains(TermMode::GRAPHEME_CLUSTERS) {
         out.push_str(CLUSTERS_ON);
     }
+    // And its margins, which send the cursor home, so before it is placed.
+    restore_margins(&mut out, term);
     let point = grid.cursor.point;
     let inside =
         usize::try_from(point.line.0).is_ok_and(|line| line < rows) && point.column.0 < columns;
     if inside && term.mode().contains(TermMode::SHOW_CURSOR) {
-        place(&mut out, point.line.0, point.column.0, 0);
+        place(&mut out, point.line.0, point.column.0, Origin::default());
         out.push_str("\x1b[?25h");
     }
     out.into_bytes()
@@ -346,15 +353,38 @@ fn palette_index(named: NamedColor) -> Option<u8> {
         .then(|| (raw - dim_black) as u8)
 }
 
-/// `rows_above` is how far the cursor's addressing starts below the top of the screen.
-fn cursor_position(out: &mut String, grid: &Grid<Cell>, rows_above: usize) {
-    let point = grid.cursor.point;
-    place(out, point.line.0, point.column.0, rows_above);
+/// Where the cursor's addressing starts: below the top of the screen and right of its left
+/// edge by as much as origin mode puts it.
+#[derive(Debug, Clone, Copy, Default)]
+struct Origin {
+    rows: usize,
+    columns: usize,
 }
 
-fn place(out: &mut String, line: i32, column: usize, rows_above: usize) {
-    let row = (line + 1 - rows_above as i32).max(1);
-    out.push_str(&format!("\x1b[{row};{}H", column + 1));
+fn cursor_position(out: &mut String, grid: &Grid<Cell>, origin: Origin) {
+    let point = grid.cursor.point;
+    place(out, point.line.0, point.column.0, origin);
+}
+
+fn place(out: &mut String, line: i32, column: usize, origin: Origin) {
+    let row = (line + 1 - origin.rows as i32).max(1);
+    let column = (column + 1).saturating_sub(origin.columns).max(1);
+    out.push_str(&format!("\x1b[{row};{column}H"));
+}
+
+/// Mode 69 and the margins set while it is on.
+fn restore_margins<L>(out: &mut String, term: &Term<L>) {
+    if !term.mode().contains(TermMode::LEFT_RIGHT_MARGINS) {
+        return;
+    }
+    out.push_str(MARGINS_ON);
+    if let Some(margins) = term.margins() {
+        out.push_str(&format!(
+            "\x1b[{};{}s",
+            margins.left.0 + 1,
+            margins.right.0 + 1
+        ));
+    }
 }
 
 fn state_tail<L>(term: &Term<L>, region: Option<ScrollRegion>) -> String {
@@ -392,17 +422,24 @@ fn state_tail<L>(term: &Term<L>, region: Option<ScrollRegion>) -> String {
     }
     write_cursor_style(&mut out, term.cursor_style());
 
-    // Both move the cursor home, so they come before it is placed.
+    // These and the margins move the cursor home, so they come before it is placed.
     match region {
         Some(ScrollRegion { top, bottom }) => out.push_str(&format!("\x1b[{top};{bottom}r")),
         None => out.push_str("\x1b[r"),
     }
     let origin = mode.contains(TermMode::ORIGIN);
     out.push_str(if origin { "\x1b[?6h" } else { "\x1b[?6l" });
-    // In origin mode the cursor is addressed from the top of the region.
-    let rows_above = match region {
-        Some(region) if origin => region.top - 1,
-        _ => 0,
+    restore_margins(&mut out, term);
+    // In origin mode the cursor is addressed from the top of the region and the left margin.
+    let origin = Origin {
+        rows: match region {
+            Some(region) if origin => region.top - 1,
+            _ => 0,
+        },
+        columns: match term.margins() {
+            Some(margins) if origin => margins.left.0,
+            _ => 0,
+        },
     };
     let grid = term.grid();
     let cursor = &grid.cursor;
@@ -415,12 +452,12 @@ fn state_tail<L>(term: &Term<L>, region: Option<ScrollRegion>) -> String {
         {
             point.column -= 1;
         }
-        place(&mut out, point.line.0, point.column.0, rows_above);
+        place(&mut out, point.line.0, point.column.0, origin);
         let mut pen = Pen::default();
         write_cell(&mut out, &grid[point.line][point.column], &mut pen);
         finish(&mut out, &mut pen);
     } else {
-        cursor_position(&mut out, grid, rows_above);
+        cursor_position(&mut out, grid, origin);
     }
     let template = Pen::of(&cursor.template);
     out.push_str(&format!("\x1b[0{}m", template.sgr));
@@ -553,5 +590,21 @@ mod tests {
         viewer.feed(&viewport(owner.term(), 10, 2), |_, _, _| {});
         assert_eq!(viewer.term().grid()[Line(0)][Column(1)].c, 'x');
         assert!(!viewer.term().mode().contains(TermMode::GRAPHEME_CLUSTERS));
+    }
+
+    #[test]
+    fn a_viewer_writes_the_screen_whole_then_keeps_the_programs_margins() {
+        let mut owner = screen(6, 2);
+        owner.feed(b"abcdef\r\n\x1b[?69h\x1b[2;4s", |_, _, _| {});
+        let mut viewer = screen(6, 2);
+        viewer.feed(b"\x1b[?69h\x1b[3;5s", |_, _, _| {});
+        viewer.feed(&viewport(owner.term(), 6, 2), |_, _, _| {});
+        assert_eq!(lines(&viewer), ["abcdef", ""]);
+        assert_eq!(viewer.term().margins(), owner.term().margins());
+
+        let mut plain = screen(6, 2);
+        plain.feed(b"abcdef", |_, _, _| {});
+        viewer.feed(&viewport(plain.term(), 6, 2), |_, _, _| {});
+        assert!(!viewer.term().mode().contains(TermMode::LEFT_RIGHT_MARGINS));
     }
 }

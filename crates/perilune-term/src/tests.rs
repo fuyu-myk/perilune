@@ -7,6 +7,7 @@ use super::*;
 mod clusters;
 mod cursor;
 mod extent;
+mod margins;
 mod modes;
 mod overline;
 mod scheme;

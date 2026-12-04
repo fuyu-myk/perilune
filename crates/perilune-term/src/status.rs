@@ -2,6 +2,7 @@
 //! DECXCPR, the cursor report that also names the page.
 
 use alacritty_terminal::Term;
+use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::term::TermMode;
 use alacritty_terminal::vte::ansi::CursorShape;
 
@@ -17,6 +18,12 @@ pub(crate) fn reply<L>(term: &Term<L>, request: &[u8]) -> String {
             Some(format!("{};{}r", region.start.0 + 1, region.end.0))
         }
         b" q" => Some(format!("{} q", cursor_style_number(term))),
+        b"s" => {
+            let (left, right) = term.margins().map_or((0, term.last_column().0), |margins| {
+                (margins.left.0, margins.right.0)
+            });
+            Some(format!("{};{}s", left + 1, right + 1))
+        }
         _ => None,
     };
     match setting {
@@ -45,7 +52,13 @@ pub(crate) fn extended_cursor_report<L>(term: &Term<L>) -> String {
     } else {
         0
     };
-    // A cursor restored above the region still reports its first row, as CPR does.
+    // A cursor restored above the region still reports its first row, as CPR does. The
+    // column counts from the left margin likewise.
     let line = (point.line.0 - top).max(0);
-    format!("\x1b[?{};{};1R", line + 1, point.column.0 + 1)
+    let left = match term.margins() {
+        Some(margins) if term.mode().contains(TermMode::ORIGIN) => margins.left.0,
+        _ => 0,
+    };
+    let column = point.column.0.saturating_sub(left);
+    format!("\x1b[?{};{};1R", line + 1, column + 1)
 }
