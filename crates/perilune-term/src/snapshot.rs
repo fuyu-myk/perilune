@@ -424,11 +424,17 @@ fn state_tail<L>(term: &Term<L>, region: Option<ScrollRegion>) -> String {
     let mode = *term.mode();
     let origin = mode.contains(TermMode::ORIGIN);
     // Origin mode keeps the cursor between the region and margins, so one a program restored
-    // outside them is placed and saved before they are set, then restored. That takes the
-    // place of the program's saved cursor.
+    // outside them is placed and saved before they are set, then restored. On the primary
+    // screen it is saved on the alternate one, whose saved cursor a snapshot leaves empty, so
+    // the program's own stays; on the alternate screen it takes the program's place.
     let outside = origin && !addressable(term, region);
+    let (aside, back) = if mode.contains(TermMode::ALT_SCREEN) {
+        ("", "")
+    } else {
+        ("\x1b[?47h", "\x1b[?47l")
+    };
     // First, while autowrap is on and insert mode off for writing the cell under it again.
-    if !outside {
+    if !outside || !aside.is_empty() {
         keep_saved_cursor(&mut out, term.grid());
     }
     let toggles: [(TermMode, &str, &str); 17] = [
@@ -464,6 +470,7 @@ fn state_tail<L>(term: &Term<L>, region: Option<ScrollRegion>) -> String {
     write_cursor_style(&mut out, term.cursor_style());
 
     if outside {
+        out.push_str(aside);
         out.push_str("\x1b[r\x1b[?6h");
         place_cursor(
             &mut out,
@@ -472,6 +479,7 @@ fn state_tail<L>(term: &Term<L>, region: Option<ScrollRegion>) -> String {
             Origin::default(),
         );
         out.push_str("\x1b7");
+        out.push_str(back);
     }
     // These and the margins move the cursor home, so they come before it is placed.
     match region {
@@ -481,7 +489,7 @@ fn state_tail<L>(term: &Term<L>, region: Option<ScrollRegion>) -> String {
     out.push_str(if origin { "\x1b[?6h" } else { "\x1b[?6l" });
     restore_margins(&mut out, term);
     if outside {
-        out.push_str("\x1b8");
+        out.push_str(&format!("{aside}\x1b8{back}"));
     } else {
         // In origin mode the cursor is addressed from the top of the region and the left
         // margin.

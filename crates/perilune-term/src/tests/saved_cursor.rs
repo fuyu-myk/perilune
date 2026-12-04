@@ -118,3 +118,13 @@ fn the_screen_under_mode_47_keeps_the_cursor_saved_on_it() {
     let point = copy.term().grid().cursor.point;
     assert_eq!((point.line.0, point.column.0), (1, 1));
 }
+
+#[test]
+fn it_survives_a_cursor_origin_mode_holds_outside_the_region() {
+    // Saved above the region in origin mode, brought back, then moved down a row.
+    let [mut original, mut copy] = copied(b"\x1b[?6h\x1b[2;3H\x1b7\x1b[4;6r\x1b8\x1b[B");
+    assert_same_cursors(&original, &copy);
+    both([&mut original, &mut copy], b"\x1b8");
+    let point = copy.term().grid().cursor.point;
+    assert_eq!((point.line.0, point.column.0), (1, 2));
+}
