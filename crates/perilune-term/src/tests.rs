@@ -61,6 +61,18 @@ fn the_version_is_reported_as_xterm_words_it() {
     assert_eq!(*listener.0.lock().unwrap(), [reply.clone(), reply]);
 }
 
+#[test]
+fn rep_repeats_the_character_before_it_as_drawn() {
+    let after = |input: &[u8]| {
+        let mut screen = screen(20, 1);
+        screen.feed(input, |_, _, _| {});
+        text_of(&screen).remove(0)
+    };
+    assert_eq!(after(b"ab\x1b[3b"), "abbbb");
+    assert_eq!(after(b"\x1b(0q\x1b[2b"), "───", "in line drawing");
+    assert_eq!(after("中\x1b[2b".as_bytes()), "中中中", "two cells wide");
+}
+
 fn kitty_png(width: u32, height: u32) -> Vec<u8> {
     use base64::Engine as _;
     let png = graphics::encode_test_png(width, height);
