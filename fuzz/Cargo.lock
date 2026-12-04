@@ -26,6 +26,7 @@ dependencies = [
  "log",
  "regex-automata",
  "serde",
+ "unicode-segmentation",
  "unicode-width",
  "vte",
 ]
@@ -258,7 +259,7 @@ dependencies = [
 
 [[package]]
 name = "perilune-config"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "perilune-proto",
  "regex",
@@ -269,6 +270,7 @@ dependencies = [
  "serde_json",
  "thiserror",
  "toml",
+ "toml_edit",
 ]
 
 [[package]]
@@ -285,7 +287,7 @@ dependencies = [
 
 [[package]]
 name = "perilune-proto"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "getrandom",
  "postcard",
@@ -295,7 +297,7 @@ dependencies = [
 
 [[package]]
 name = "perilune-safety"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "perilune-config",
  "thiserror",
@@ -303,12 +305,13 @@ dependencies = [
 
 [[package]]
 name = "perilune-term"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "alacritty_terminal",
  "base64",
  "memchr",
  "png",
+ "unicode-width",
 ]
 
 [[package]]
@@ -578,6 +581,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "toml_edit"
+version = "0.25.18+spec-1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1ec6e78bd70db9420d8d212fa9dc97f116448a1ceff5d00eabb991d407e21396"
+dependencies = [
+ "indexmap",
+ "toml_datetime",
+ "toml_parser",
+ "toml_writer",
+ "winnow",
+]
+
+[[package]]
 name = "toml_parser"
 version = "1.1.5+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -597,6 +613,12 @@ name = "unicode-ident"
 version = "1.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
+
+[[package]]
+name = "unicode-segmentation"
+version = "1.13.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c6f5d3c3b1bf09027a88a6bc961fc00497d651009560b5463668dc81b0fa87a8"
 
 [[package]]
 name = "unicode-width"
@@ -638,6 +660,9 @@ name = "winnow"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef"
+dependencies = [
+ "memchr",
+]
 
 [[package]]
 name = "zlib-rs"
