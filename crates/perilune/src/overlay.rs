@@ -26,7 +26,7 @@ pub enum Overlay {
     /// A program asks to read the clipboard.
     ClipboardRead {
         pane: PaneId,
-        answer: crate::clipboard_read::ClipboardAnswer,
+        read: crate::clipboard_read::PendingRead,
     },
     ConfirmEnd {
         pane: PaneId,
@@ -171,9 +171,7 @@ impl App {
                 }
                 iced::clipboard::write(text)
             }
-            Some(Overlay::ClipboardRead { pane, answer }) => {
-                self.allow_clipboard_read(pane, answer)
-            }
+            Some(Overlay::ClipboardRead { pane, read }) => self.allow_clipboard_read(pane, read),
             Some(Overlay::ConfirmEnd { pane, .. }) => self.close_pane(pane, Closing::End),
             Some(Overlay::Trash { paths, .. }) => self.trash_paths(window, paths),
             Some(Overlay::Open { paths, .. }) => {
@@ -255,9 +253,7 @@ impl App {
                     pane.clipboard = ClipboardPermission::Denied;
                 }
             }
-            Some(Overlay::ClipboardRead { pane, answer }) => {
-                self.refuse_clipboard_read(pane, answer)
-            }
+            Some(Overlay::ClipboardRead { pane, read }) => self.refuse_clipboard_read(pane, read),
             // The group's name is saved once its panel closes.
             Some(Overlay::GroupPanel(_)) => self.save_layout(),
             // Copy mode's selection outlives its search bar.

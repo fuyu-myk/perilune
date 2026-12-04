@@ -369,16 +369,26 @@ impl Pane {
     /// Answers what the pane's program asked, as the screen answers its queries: a reply
     /// once the host takes them, else keys. Nothing goes while reconnecting.
     pub fn answer(&self, bytes: Vec<u8>) {
-        let Some(sender) = &self.sender else {
-            return;
-        };
-        let sent = if self.replies.load(Ordering::Acquire) {
-            sender.send(&ClientMessage::Reply(bytes))
-        } else {
-            sender.input(&bytes)
-        };
-        if sent.is_err() {
-            eprintln!("perilune: could not answer the session");
+        (self.answerer())(bytes);
+    }
+
+    /// Answers as `answer` does, from wherever it is kept, through the link the pane has
+    /// now.
+    pub fn answerer(&self) -> impl Fn(Vec<u8>) + 'static {
+        let sender = self.sender.clone();
+        let replies = Arc::clone(&self.replies);
+        move |bytes| {
+            let Some(sender) = &sender else {
+                return;
+            };
+            let sent = if replies.load(Ordering::Acquire) {
+                sender.send(&ClientMessage::Reply(bytes))
+            } else {
+                sender.input(&bytes)
+            };
+            if sent.is_err() {
+                eprintln!("perilune: could not answer the session");
+            }
         }
     }
 
