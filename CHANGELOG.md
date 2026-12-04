@@ -8,6 +8,7 @@ What changed in each release. A release's section here is also its notes on GitH
 - Programs that ask to hear the size in band (mode 2048), as Neovim 0.11 does, are told it at once and on every resize, rather than counting on SIGWINCH. Sessions started by an earlier Perilune keep SIGWINCH.
 - Programs that ask for grapheme clusters (mode 2027), as Neovim 0.11 does, get each emoji sequence, flag or combined character in one cell, two wide for an emoji or a flag, so their cursor and Perilune's agree.
 - Programs can read the clipboard with OSC 52 once you allow it, as with writes: a pane asks the first time, and `osc52_read` under `[clipboard]`, or Settings, allows or denies reads outright. Perilune now tells programs it has OSC 52, so Neovim over ssh copies to and pastes from your Mac's clipboard. A refused read is answered at once as an empty clipboard, in `peri attach` too, so nothing waits on it.
+- Leaving `peri attach` or `peri view` turns off the theme notices and size reports a program had turned on in your terminal, so your shell no longer receives them.
 
 ## 0.1.10 (2026-12-03)
 
