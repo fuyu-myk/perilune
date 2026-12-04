@@ -138,13 +138,19 @@ const PLANS: &[(&str, &[&str])] = &[
     ("Menu 11.2.4: Page Format Tests", &[]),
     ("Menu 11.2.5: VT320 Reports", &["2", "3", "4", "5", "6"]),
     ("Menu 11.2.6: VT320 Screen-Display Tests", &["2"]),
+    // The margin menus run their tests again with left and right margins: DECLRMM on and
+    // each margin setting stepped on three times, to the middle of the screen.
     (
         "Menu 11.3.2: VT420 Cursor-Movement Tests",
-        &["7", "8", "9", "10"],
+        &["7", "8", "9", "10", "3", "5", "5", "5", "9", "10"],
     ),
+    // With the margins it shows DECRQM's and DECRQSS's answers too.
     (
         "Menu 11.3.3: VT420 Editing Sequence Tests",
-        &["9", "10", "11", "12", "13"],
+        &[
+            "9", "10", "11", "12", "13", "2", "3", "3", "3", "4", "4", "4", "6", "8", "10", "11",
+            "12", "13",
+        ],
     ),
     (
         "Menu 11.3.6: VT420 Rectangular Area Tests",
@@ -152,9 +158,13 @@ const PLANS: &[(&str, &[&str])] = &[
     ),
     ("Menu 11.3.7: VT420 Reports", &["2", "3"]),
     ("Menu 11.3.8: VT420 Screen-Display Tests", &["2"]),
+    // Again in origin mode, which addresses columns from the left margin.
     (
         "Menu 11.4.2: VT520 Cursor-Movement",
-        &["7", "8", "9", "10", "11", "12", "13", "14"],
+        &[
+            "7", "8", "9", "10", "11", "12", "13", "14", "2", "3", "5", "5", "5", "7", "8", "9",
+            "10", "11", "12", "13", "14",
+        ],
     ),
     ("Menu 11.4.5: VT520 Reports", &["2", "3"]),
     ("Menu 11.4.6: VT520 Screen-Display Tests", &["1", "2", "3"]),
