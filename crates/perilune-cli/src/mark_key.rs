@@ -1,5 +1,5 @@
 //! The session's mark key, for a shell plugin loaded without it, as one is after
-//! `exec fish` or `exec zsh`. It goes only to a pipe or a file, never to a terminal, where it would show.
+//! `exec fish`, `exec zsh` or `exec bash`. It goes only to a pipe or a file, never to a terminal, where it would show.
 
 use std::io::{IsTerminal, Write};
 use std::process::ExitCode;

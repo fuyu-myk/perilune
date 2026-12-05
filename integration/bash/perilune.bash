@@ -1,8 +1,36 @@
 # Perilune shell integration for bash. Sourced from Perilune's bashrc inside sessions.
 
+# A bash exec puts in the session shell's place reads nothing of Perilune's but its
+# environment, so it gets this as PROMPT_COMMAND, which loads the plugin at its first
+# prompt. Should the exec fail, the shell it was to replace puts itself back. Kept as is
+# across versions, as the plugin that hands it over and the one it loads may differ.
+__perilune_exec_loader='__perilune_exec_status=$?; if [[ -n ${__perilune_exec_ready-} ]]; then __perilune_unready_exec; eval "$__perilune_exec_run"; elif [[ -z ${__perilune_loaded-} && -r ${PERILUNE_BASH_PLUGIN-} ]]; then . "$PERILUNE_BASH_PLUGIN"; fi'
+__perilune_plugin_file=${BASH_SOURCE[0]}
+unset PERILUNE_BASH_PLUGIN
+
+# The loader runs once: it leaves a command that does nothing, so what was before or after
+# it still parses, and goes no further than this shell.
+if [[ "${PROMPT_COMMAND[*]-}" == *"$__perilune_exec_loader"* ]]; then
+    if [[ "$(declare -p PROMPT_COMMAND 2>/dev/null)" == "declare -a"* ]]; then
+        PROMPT_COMMAND=("${PROMPT_COMMAND[@]//"$__perilune_exec_loader"/:}")
+    else
+        PROMPT_COMMAND=${PROMPT_COMMAND//"$__perilune_exec_loader"/:}
+    fi
+    export -n PROMPT_COMMAND
+fi
+
 [[ $- == *i* ]] || return
 [[ -n "${PERILUNE_SESSION-}" ]] || return
 [[ -z "${__perilune_loaded-}" ]] || return
+# Only the session's own shell loads this, or a bash exec puts in its place under the same
+# pid; any other bash, one started inside included, goes on as plain bash.
+if [[ -n "${PERILUNE_SHELL_PID-}" ]]; then
+    [[ "$PERILUNE_SHELL_PID" == "$$" ]] || return
+    __perilune_again=1
+else
+    export PERILUNE_SHELL_PID=$$
+    __perilune_again=0
+fi
 __perilune_loaded=1
 
 if [[ -x "${PERILUNE_BIN-}" ]]; then
@@ -187,12 +215,15 @@ __perilune_precmd() {
 
 # Last in PROMPT_COMMAND, so the next command to run is one you typed.
 __perilune_arm() {
-    __perilune_seen=0
+    __perilune_new_line
+    __perilune_armed=1
+}
+
+__perilune_new_line() {
     __perilune_fresh=1
     __perilune_intact=1
     __perilune_typed=""
     __perilune_mark_history
-    __perilune_armed=1
 }
 
 # The number the next history entry gets, to tell whether bash saved the line you run.
@@ -224,6 +255,10 @@ __perilune_debug() {
         __perilune_armed=0
         [[ "$BASH_COMMAND" == __perilune_precmd ]] || __perilune_preexec
     fi
+    if [[ "$BASH_COMMAND" == *exec* ]] && (( ! __perilune_stopping )) \
+        && __perilune_execs_bash "$BASH_COMMAND"; then
+        __perilune_ready_exec
+    fi
     # Abandoning the line as Ctrl-C would, as the last thing the trap does: bash 3.2 never
     # runs a DEBUG trap again after an interrupt lands inside one.
     if (( __perilune_stopping )); then
@@ -240,7 +275,9 @@ __perilune_debug() {
 # Bash runs a single DEBUG trap, so one set before Perilune's, such as bash-preexec's,
 # runs from it. Subshells cannot see that trap and bash 3.2 drops one a function sets,
 # so PROMPT_COMMAND reads and sets it at its top level, and again should another trap
-# take this one's place.
+# take this one's place or bash drop it, as 3.2 does when an exec fails. A line that ran
+# without it went unseen, so it comes back disarmed rather than taking what runs next
+# for that line.
 __perilune_seen=0 __perilune_trap_string="" __perilune_prior_trap=""
 __perilune_take_prior() {
     local prior=""
@@ -254,6 +291,86 @@ __perilune_take_prior() {
 
 # Takes the command out of `trap -- 'command' DEBUG`, as `trap -p` prints it.
 __perilune_trap_command() { prior=${3-}; }
+
+# Whether $1, a command about to run as the trap sees it, execs an interactive bash in
+# this shell's place. Words are taken as written: `exec bash -l`, `exec "$BASH"`.
+__perilune_execs_bash() {
+    local IFS=$' \t\n' noglob=${-//[^f]/} word name="" i=0
+    local -a words
+    set -f
+    words=($1)
+    [[ -n $noglob ]] || set +f
+    while [[ ${words[i]-} == [A-Za-z_]*=* || ${words[i]-} == builtin || ${words[i]-} == command ]]; do
+        i=$(( i + 1 ))
+    done
+    [[ ${words[i]-} == exec ]] || return 1
+    # exec's options and redirections, then the program.
+    while (( ++i < ${#words[@]} )); do
+        word=${words[i]//[\"\']/}
+        case $word in
+            -*a) i=$(( i + 1 )) ;;
+            -*) ;;
+            *[\<\>]|*[\<\>]\&) i=$(( i + 1 )) ;;
+            *[\<\>]*) ;;
+            *) name=$word; break ;;
+        esac
+    done
+    if [[ $name == \$* ]]; then
+        name=${name#\$}
+        name=${name#\{}
+        name=${name%\}}
+        case $name in ''|[!A-Za-z_]*|*[!A-Za-z0-9_]*) return 1 ;; esac
+        name=${!name-}
+    fi
+    [[ ${name##*/} == bash ]] || return 1
+    # Then options only: a script or -c runs without a prompt, and --norc or -r asks for
+    # a bare shell.
+    while (( ++i < ${#words[@]} )); do
+        word=${words[i]//[\"\']/}
+        case $word in
+            --norc|--restricted|-[cr]*|-[!-]*[cr]*) return 1 ;;
+            --rcfile|--init-file|[-+]o|[-+]O) i=$(( i + 1 )) ;;
+            [-+]*) ;;
+            *[\<\>]|*[\<\>]\&) i=$(( i + 1 )) ;;
+            *[\<\>]*) ;;
+            *) return 1 ;;
+        esac
+    done
+}
+
+# Hands the exec'd bash the loader, keeping PROMPT_COMMAND as it was for the loader to put
+# back should the exec fail.
+__perilune_exec_ready=""
+__perilune_ready_exec() {
+    local declared
+    declared=$(declare -p PROMPT_COMMAND 2>/dev/null)
+    declared=${declared#declare -}
+    __perilune_exec_flags=${declared%% *}
+    __perilune_exec_kept=(${PROMPT_COMMAND[@]+"${PROMPT_COMMAND[@]}"})
+    __perilune_exec_ready=1
+    unset PROMPT_COMMAND
+    export PROMPT_COMMAND=$__perilune_exec_loader PERILUNE_BASH_PLUGIN=$__perilune_plugin_file
+}
+
+# Puts PROMPT_COMMAND back for the loader, which then runs it for this prompt with the
+# exec's status.
+__perilune_unready_exec() {
+    unset PROMPT_COMMAND PERILUNE_BASH_PLUGIN
+    __perilune_exec_ready=""
+    if [[ $__perilune_exec_flags == *a* ]]; then
+        PROMPT_COMMAND=(${__perilune_exec_kept[@]+"${__perilune_exec_kept[@]}"})
+    elif [[ -n $__perilune_exec_flags ]]; then
+        PROMPT_COMMAND=${__perilune_exec_kept[0]-}
+    fi
+    [[ $__perilune_exec_flags != *x* ]] || export PROMPT_COMMAND
+    if (( __perilune_version >= 501 )); then
+        local IFS=$'\n'
+        __perilune_exec_run="${__perilune_exec_kept[*]-}"
+    else
+        __perilune_exec_run=${__perilune_exec_kept[0]-}
+    fi
+    return "$__perilune_exec_status"
+}
 
 __perilune_preexec() {
     local command saved=0 checked=0
@@ -544,18 +661,42 @@ unset __perilune_keymap
 eval "$("$__perilune_peri" completions bash)"
 
 # The prompt hook runs first, to see the command's status, and hands it on to the rest.
-__perilune_read_trap='(( __perilune_seen )) || { __perilune_trap_string=$(trap -p DEBUG); __perilune_take_prior; trap '\''__perilune_debug "$_"'\'' DEBUG; }'
+__perilune_read_trap='__perilune_seen=0; (( __perilune_seen )) || { __perilune_armed=0; __perilune_trap_string=$(trap -p DEBUG); __perilune_take_prior; trap '\''__perilune_debug "$_"'\'' DEBUG; }'
 if [[ "$(declare -p PROMPT_COMMAND 2>/dev/null)" == "declare -a"* ]] && (( __perilune_version >= 501 )); then
     PROMPT_COMMAND=(__perilune_precmd "${PROMPT_COMMAND[@]}" "$__perilune_read_trap" __perilune_arm)
 else
     PROMPT_COMMAND=$'__perilune_precmd\n'"${PROMPT_COMMAND-}"$'\n'"$__perilune_read_trap"$'\n__perilune_arm'
 fi
-unset __perilune_read_trap
 
 __perilune_apply_env
 function session { __perilune_present --say || return 1; "$__perilune_peri" "$@"; }
 function with-secret { __perilune_present --say || return 1; "$__perilune_peri" with-secret "$@"; }
-if (( __perilune_fetch )); then
-    "$__perilune_peri" fetch
+
+# The exec line that started this bash ran, and is over. The key comes from the session,
+# never traced.
+__perilune_take_key() {
+    local xtrace=${-//[^x]/} key
+    { set +x; } 2>/dev/null
+    if [[ -z "${__perilune_mark_key-}" ]] && key=$("$__perilune_peri" mark-key 2>/dev/null) \
+        && [[ -n "$key" ]]; then
+        __perilune_mark_key=$key
+        __perilune_keyed "D;0"
+    fi
+    [[ -z $xtrace ]] || set -x
+}
+
+if (( __perilune_again )); then
+    __perilune_take_key
+    # This prompt's commands ran without the plugin, so it does their part now. Commands
+    # of yours may still follow the loader, so the prompt arms the trap as bash shows it.
+    __perilune_precmd
+    __perilune_new_line
+    PS1='${__perilune_ps1}${__perilune_arming[__perilune_armed=1]-}'
+    eval "$__perilune_read_trap"
+else
+    if (( __perilune_fetch )); then
+        "$__perilune_peri" fetch
+    fi
+    "$__perilune_peri" doctor --brief
 fi
-"$__perilune_peri" doctor --brief
+unset __perilune_read_trap
