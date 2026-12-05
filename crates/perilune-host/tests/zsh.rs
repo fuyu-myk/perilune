@@ -314,8 +314,9 @@ fn a_command_exec_line_names_nothing_it_prints() {
     terminal.type_line("exit");
 }
 
-/// A zsh `exec` puts in the session shell's place goes without the plugin, so it reports
-/// nothing, and a command printed at its prompt is output.
+/// A zsh `exec` puts in the session shell's place without its startup files, as `zsh -f`
+/// starts, goes without the plugin, so it reports nothing, and a command printed at its
+/// prompt is output.
 #[test]
 fn a_zsh_exec_puts_in_place_reports_nothing() {
     let (root, paths) = sandbox();
@@ -331,6 +332,152 @@ fn a_zsh_exec_puts_in_place_reports_nothing() {
     terminal.wait_for("done-42");
     terminal.settle(std::time::Duration::from_millis(500));
     assert!(terminal.records().is_empty(), "{:?}", terminal.records());
+    terminal.type_line("exit");
+}
+
+/// A zsh with `dotdir` as the user's ZDOTDIR, holding `zshrc` as its .zshrc.
+fn start_zsh_with_rc(
+    root: &Path,
+    paths: &perilune_config::Paths,
+    zshrc: &str,
+) -> Option<perilune_proto::SessionId> {
+    let dotdir = root.join("dotdir");
+    std::fs::create_dir_all(&dotdir).unwrap();
+    std::fs::write(dotdir.join(".zshrc"), zshrc).unwrap();
+    start_zsh_with_zdotdir(root, paths, &dotdir.display().to_string())
+}
+
+/// A zsh whose user has `zdotdir` as ZDOTDIR, or none when it is empty.
+fn start_zsh_with_zdotdir(
+    root: &Path,
+    paths: &perilune_config::Paths,
+    zdotdir: &str,
+) -> Option<perilune_proto::SessionId> {
+    // Named zsh, so the session loads Perilune's plugin, which then hands over to zdotdir.
+    let zsh = root.join("bin").join("zsh");
+    std::fs::create_dir_all(zsh.parent().unwrap()).unwrap();
+    perilune_testkit::write_script(
+        &zsh,
+        &format!("#!/bin/sh\nPERILUNE_ZDOTDIR='{zdotdir}' exec /bin/zsh \"$@\"\n"),
+    );
+    start_shell(paths, root, zsh)
+}
+
+/// A zsh `exec` puts in the session shell's place, typed, through an alias or as
+/// oh-my-zsh's `omz reload` runs it, loads the plugin again, which asks the session for
+/// the key: the exec line ends, later commands are reported again, and the key, the
+/// plugin's folder and the user's ZDOTDIR stay where they were.
+#[test]
+fn a_zsh_exec_puts_in_place_picks_its_commands_back_up() {
+    let (root, paths) = sandbox();
+    let zshrc = "omz() { [[ $1 == reload ]] && exec zsh }\nalias again='exec zsh -l'\n";
+    let Some(id) = start_zsh_with_rc(root.path(), &paths, zshrc) else {
+        return;
+    };
+    let mut terminal = VirtualTerminal::attach(&paths, id);
+    terminal.wait_for("❯");
+    let mut expected = Vec::new();
+    for line in ["exec zsh", "again", "omz reload"] {
+        terminal.type_line(line);
+        terminal.type_line("false");
+        expected.push((line.to_owned(), Some(0)));
+        expected.push(("false".to_owned(), Some(1)));
+        let records = terminal.records_once(expected.len());
+        assert_eq!(records, expected, "markers: {:?}", terminal.markers());
+    }
+    terminal.assert_mark_key_hidden();
+    terminal.type_line("echo zdotdir=$ZDOTDIR plugin=${PERILUNE_ZSH_PLUGIN:-none}");
+    let dotdir = root.path().join("dotdir").display().to_string();
+    terminal.wait_for(&format!("zdotdir={dotdir} plugin=none"));
+    terminal.type_line("exit");
+}
+
+/// A zsh exec starts tracing, as `exec zsh -x` does, never shows the key it asks for.
+#[test]
+fn a_traced_zsh_exec_puts_in_place_never_shows_the_mark_key() {
+    let (root, paths) = sandbox();
+    let Some(id) = start_zsh_with_rc(root.path(), &paths, "") else {
+        return;
+    };
+    let key = support::mark_key(&paths, id);
+    let mut terminal = VirtualTerminal::attach(&paths, id);
+    terminal.wait_for("❯");
+    terminal.type_line("exec zsh -x");
+    terminal.type_line("false");
+    let records = terminal.records_once(2);
+    assert_eq!(
+        records,
+        [
+            ("exec zsh -x".to_owned(), Some(0)),
+            ("false".to_owned(), Some(1))
+        ]
+    );
+    terminal.assert_never_shown(&key);
+    terminal.type_line("exit");
+}
+
+/// Only an exec that starts a zsh hands it Perilune's .zshenv: one that only redirects
+/// leaves ZDOTDIR as it was, for whatever runs next, and a line that was to start one and
+/// did not, as `omz reload` without oh-my-zsh, has it put back, exported as it was.
+#[test]
+fn zdotdir_stays_or_comes_back_when_no_zsh_starts() {
+    let (root, paths) = sandbox();
+    let Some(id) = start_zsh_with_rc(root.path(), &paths, "") else {
+        return;
+    };
+    let mut terminal = VirtualTerminal::attach(&paths, id);
+    terminal.wait_for("❯");
+    let dotdir = root.path().join("dotdir").display().to_string();
+    terminal.type_line("exec 2>&1; echo zdotdir=$ZDOTDIR; true");
+    terminal.wait_for(&format!("zdotdir={dotdir}\n"));
+    terminal.type_line("omz reload");
+    terminal.type_line("echo back=$ZDOTDIR ${(t)ZDOTDIR} ${PERILUNE_ZSH_PLUGIN:-none}");
+    terminal.wait_for(&format!("back={dotdir} scalar-export none\n"));
+    terminal.type_line("exit");
+}
+
+/// With no ZDOTDIR of the user's, a line that was to start a zsh and did not leaves none.
+#[test]
+fn no_zdotdir_comes_back_as_none() {
+    let (root, paths) = sandbox();
+    let Some(id) = start_zsh_with_zdotdir(root.path(), &paths, "") else {
+        return;
+    };
+    let mut terminal = VirtualTerminal::attach(&paths, id);
+    terminal.wait_for("❯");
+    terminal.type_line("omz reload");
+    terminal.type_line("echo back=${ZDOTDIR-unset} ${PERILUNE_ZDOTDIR-unset}");
+    terminal.wait_for("back=unset unset\n");
+    terminal.type_line("exit");
+}
+
+/// A zsh started inside the session's shell is never the session's shell, even one
+/// pointed at Perilune's .zshenv: it reports nothing until it exits, as with fish.
+#[test]
+fn a_zsh_started_inside_reports_nothing_until_it_exits() {
+    let (root, paths) = sandbox();
+    let Some(id) = start_zsh_with_rc(root.path(), &paths, "") else {
+        return;
+    };
+    let mut terminal = VirtualTerminal::attach(&paths, id);
+    terminal.wait_for("❯");
+    let injected = paths.shell_integration_dir().join("zsh");
+    let line = format!(
+        "ZDOTDIR='{dir}' PERILUNE_ZSH_PLUGIN='{dir}/perilune.zsh' zsh -i",
+        dir = injected.display()
+    );
+    terminal.type_line(&line);
+    std::thread::sleep(std::time::Duration::from_millis(800));
+    terminal.type_line("false");
+    terminal.type_line("exit");
+    terminal.type_line("true");
+    let records = terminal.records_once(2);
+    assert_eq!(
+        records,
+        [(line.clone(), Some(1)), ("true".to_owned(), Some(0))],
+        "markers: {:?}",
+        terminal.markers()
+    );
     terminal.type_line("exit");
 }
 

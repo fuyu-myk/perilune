@@ -426,20 +426,6 @@ fn a_start_and_end_printed_by_a_command_are_its_output() {
     terminal.type_line("exit");
 }
 
-/// The command lines the host has said finished, with their status, once `count` have.
-fn records_once(terminal: &mut VirtualTerminal, count: usize) -> Vec<(String, Option<i32>)> {
-    let deadline = std::time::Instant::now() + Duration::from_secs(15);
-    while terminal.records().len() < count && std::time::Instant::now() < deadline {
-        terminal.pump(Duration::from_millis(50));
-    }
-    terminal.settle(Duration::from_millis(500));
-    terminal
-        .records()
-        .iter()
-        .map(|record| (record.command.clone().unwrap_or_default(), record.exit_code))
-        .collect()
-}
-
 /// A background job printing prompts, starts and ends at the prompt, again and again,
 /// names and ends nothing.
 #[test]
@@ -454,7 +440,7 @@ fn a_background_job_cannot_report_a_command_at_the_prompt() {
     terminal.type_line(job);
     std::thread::sleep(Duration::from_millis(2500));
     terminal.type_line("true");
-    let records = records_once(&mut terminal, 2);
+    let records = terminal.records_once(2);
     assert_eq!(
         records,
         [(job.to_owned(), Some(0)), ("true".to_owned(), Some(0))]
@@ -475,7 +461,7 @@ fn a_prompt_printed_by_a_builtin_opens_nothing() {
     let line = r"printf '\e]133;A\a\e]133;C;cmdline_url=forged\a\e]133;D;0\a'; false";
     terminal.type_line(line);
     terminal.type_line("true");
-    let records = records_once(&mut terminal, 2);
+    let records = terminal.records_once(2);
     assert_eq!(
         records,
         [(line.to_owned(), Some(1)), ("true".to_owned(), Some(0))]
@@ -495,7 +481,7 @@ fn a_prompt_printed_by_a_background_job_opens_nothing() {
     let line = r"begin; sleep 1; printf '\e]133;A\a\e]133;C;cmdline_url=forged\a\e]133;D;0\a'; end &; wait";
     terminal.type_line(line);
     terminal.type_line("true");
-    let records = records_once(&mut terminal, 2);
+    let records = terminal.records_once(2);
     assert_eq!(
         records,
         [(line.to_owned(), Some(0)), ("true".to_owned(), Some(0))]
@@ -504,7 +490,8 @@ fn a_prompt_printed_by_a_background_job_opens_nothing() {
 }
 
 /// A fish `exec` puts in the session shell's place loads the plugin again, which asks the
-/// session for the key, so its commands are reported again, and the key stays hidden.
+/// session for the key, ends the exec line and reports its commands, and the key stays
+/// hidden.
 #[test]
 fn a_shell_replaced_by_exec_has_its_commands_reported_again() {
     let (root, paths) = sandbox();
@@ -517,10 +504,11 @@ fn a_shell_replaced_by_exec_has_its_commands_reported_again() {
     std::thread::sleep(Duration::from_millis(1500));
     terminal.type_line("false");
     terminal.type_line("echo hi");
-    let records = records_once(&mut terminal, 2);
+    let records = terminal.records_once(3);
     assert_eq!(
         records,
         [
+            ("exec fish".to_owned(), Some(0)),
             ("false".to_owned(), Some(1)),
             ("echo hi".to_owned(), Some(0))
         ],
@@ -546,7 +534,7 @@ fn a_nested_shell_reports_nothing_until_it_exits() {
     terminal.type_line(r"printf '\033]133;A\007\033]133;C;cmdline_url=inner\007\033]133;D;0\007'");
     std::thread::sleep(Duration::from_millis(500));
     terminal.type_line("exit 3");
-    let records = records_once(&mut terminal, 1);
+    let records = terminal.records_once(1);
     assert_eq!(records, [("sh".to_owned(), Some(3))]);
     terminal.type_line("exit");
 }
@@ -587,7 +575,7 @@ fn a_fish_started_inside_reports_nothing_of_its_own() {
     terminal.type_line("false");
     terminal.type_line("true");
     terminal.type_line("exit");
-    let records = records_once(&mut terminal, 1);
+    let records = terminal.records_once(1);
     assert_eq!(records, [("fish".to_owned(), Some(0))]);
     terminal.type_line("exit");
 }
@@ -621,7 +609,7 @@ fn a_fish_inside_another_shells_session_never_loads_the_plugin() {
     terminal.type_line("false");
     terminal.type_line("true");
     terminal.type_line("exit");
-    let records = records_once(&mut terminal, 1);
+    let records = terminal.records_once(1);
     assert_eq!(records, [(line, Some(0))]);
     terminal.type_line("exit");
 }
@@ -677,7 +665,7 @@ fn tracing_never_shows_the_mark_key() {
     terminal.settle(Duration::from_millis(500));
     terminal.type_line("true");
     terminal.assert_never_shown(&key);
-    let records = records_once(&mut terminal, 5);
+    let records = terminal.records_once(5);
     assert!(
         records[3..].iter().any(|(line, _)| line == "true"),
         "reported again after exec: {records:?}"

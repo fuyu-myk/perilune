@@ -2,6 +2,10 @@
 
 What changed in each release. A release's section here is also its notes on GitHub.
 
+## Unreleased
+
+- After `exec zsh`, as oh-my-zsh's `omz reload` runs, the line's block ends and later commands get blocks again, where they got none until a new tab. The same line after `exec fish` now ends too. `exec bash` still leaves its block open, and zsh tabs started before this version keep the old behaviour until you open a new one.
+
 ## 0.1.11 (2026-12-04)
 
 - Overlined text (SGR 53) is drawn with its line, and keeps it when you reattach.

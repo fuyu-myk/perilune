@@ -331,6 +331,19 @@ impl VirtualTerminal {
         &self.records
     }
 
+    /// The command lines the host has said finished, with their status, once `count` have.
+    pub fn records_once(&mut self, count: usize) -> Vec<(String, Option<i32>)> {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while self.records.len() < count && Instant::now() < deadline {
+            self.pump(Duration::from_millis(50));
+        }
+        self.settle(Duration::from_millis(500));
+        self.records
+            .iter()
+            .map(|record| (record.command.clone().unwrap_or_default(), record.exit_code))
+            .collect()
+    }
+
     /// The key every command marker carried, all of which must agree.
     pub fn command_keys(&self) -> Vec<Option<String>> {
         self.markers

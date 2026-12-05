@@ -45,6 +45,14 @@ if not set -q __perilune_mark_key
     end
 end
 
+# The exec line that started this fish ran, and is over.
+if set -q __perilune_again; and set -q __perilune_mark_key
+    begin
+        set -l fish_trace
+        printf '\e]133;D;0;perilune_key=%s\a' $__perilune_mark_key
+    end
+end
+
 # The app can be moved, replaced or deleted while its shells run. Without peri the shell
 # goes on as plain fish. It says so before the next prompt, where nothing paints over
 # it, and again for each command you type that needs peri.

@@ -3,7 +3,16 @@
 [[ -o interactive ]] || return
 [[ -n "$PERILUNE_SESSION" ]] || return
 (( ${+__perilune_loaded} )) && return
-typeset -g __perilune_loaded=1
+# Only the session's own shell loads this, or a zsh exec puts in its place under the same
+# pid; any other zsh, one started inside included, goes on as plain zsh.
+if [[ -n "${PERILUNE_SHELL_PID-}" ]]; then
+    [[ "$PERILUNE_SHELL_PID" == $$ ]] || return
+    typeset -g __perilune_again=1
+else
+    export PERILUNE_SHELL_PID=$$
+    typeset -g __perilune_again=0
+fi
+typeset -g __perilune_loaded=1 __perilune_plugin_file="${(%):-%x}"
 unset PERILUNE_ZSH_PLUGIN
 
 if [[ -x "$PERILUNE_BIN" ]]; then
@@ -90,8 +99,69 @@ __perilune_keyed() {
     print -n "\e]133;$1${__perilune_mark_key:+;perilune_key=$__perilune_mark_key}\e\\"
 }
 
+# A zsh exec put in place of the session's shell starts without the key, so asks the
+# session for it, quietly going on without when it cannot, and ends the exec line, which
+# ran. Untraced throughout, as a zsh started with -x traces this file.
+(( __perilune_again )) && () {
+    setopt localoptions noxtrace
+    [[ -z "${__perilune_mark_key-}" ]] || return 0
+    local key
+    key=$("$__perilune_peri" mark-key 2>/dev/null) && [[ -n "$key" ]] || return 0
+    typeset -g __perilune_mark_key="$key"
+    __perilune_keyed "D;0"
+}
+
+# Whether a command line replaces the shell with a zsh that reads its startup files: exec
+# given one, as typed or as an alias expands, or oh-my-zsh's reload.
+__perilune_execs_zsh() {
+    setopt localoptions extendedglob
+    local -a words=(${(z)1})
+    [[ ${words[1]} == omz && ${words[2]} == reload ]] && return 0
+    local i=1 previous=";"
+    while (( i <= $#words )); do
+        if [[ ${words[i]} == exec && $previous == (\;|\&\&|\|\||\||\&|\(|\{|then|else|do|builtin) ]]; then
+            (( i++ ))
+            # Options, the name -a gives, and redirections with their targets.
+            while [[ ${words[i]} == (-*|[0-9]#[\<\>]*|\{*\}[\<\>]*|[\<\>\&]*) ]]; do
+                [[ ${words[i]} == (-[[:alpha:]]#a[[:alpha:]]#|[0-9]#[\<\>]*|\{*\}[\<\>]*|[\<\>\&]*) ]] && (( i++ ))
+                (( i++ ))
+            done
+            if [[ ${(Q)words[i]} == (*/|)-#zsh || ${words[i]} == *SHELL* ]]; then
+                (( ${words[(I)(-[[:alpha:]]#f[[:alpha:]]#|--no-rcs|--norcs)]} > i )) && return 1
+                return 0
+            fi
+        fi
+        previous=${words[i]}
+        (( i++ ))
+    done
+    return 1
+}
+
+# For the line about to run, ZDOTDIR leads a zsh exec starts to Perilune's .zshenv, which
+# puts it back and loads this plugin; the next prompt puts it back should none start.
+typeset -g __perilune_exec_ready=0 __perilune_exec_zdotdir="" __perilune_exec_zdotdir_type=""
+__perilune_ready_exec() {
+    __perilune_exec_ready=1
+    __perilune_exec_zdotdir="${ZDOTDIR-}" __perilune_exec_zdotdir_type="${(t)ZDOTDIR}"
+    export PERILUNE_ZDOTDIR="${ZDOTDIR-}" PERILUNE_ZSH_PLUGIN="$__perilune_plugin_file"
+    export ZDOTDIR="${__perilune_plugin_file:h}"
+}
+
+__perilune_unready_exec() {
+    (( __perilune_exec_ready )) || return 0
+    __perilune_exec_ready=0
+    unset PERILUNE_ZDOTDIR PERILUNE_ZSH_PLUGIN
+    if [[ -z "$__perilune_exec_zdotdir_type" ]]; then
+        unset ZDOTDIR
+    else
+        ZDOTDIR="$__perilune_exec_zdotdir"
+        [[ "$__perilune_exec_zdotdir_type" == *export* ]] || typeset +x ZDOTDIR
+    fi
+}
+
 __perilune_precmd() {
     __perilune_status=$?
+    __perilune_unready_exec
     # Before the first prompt, the status is how the startup files ended, not a command of
     # yours: macOS's /etc/zshrc, for one, ends in a test that fails outside Terminal.app.
     if (( ! __perilune_prompted )); then
@@ -136,6 +206,7 @@ __perilune_preexec() {
     __perilune_ran=1
     __perilune_command="$1"
     __perilune_keyed "C;cmdline_url=$(__perilune_urlencode "$1")"
+    __perilune_execs_zsh "$3" && __perilune_ready_exec
     if __perilune_wants_hook preexec; then
         ( print -rn -- "$1" | "$__perilune_peri" hook preexec --cwd "$PWD" &>/dev/null & )
     fi
@@ -284,7 +355,7 @@ add-zsh-hook chpwd __perilune_chpwd
 __perilune_apply_env
 session() { __perilune_present --say || return 1; "$__perilune_peri" "$@" }
 with-secret() { __perilune_present --say || return 1; "$__perilune_peri" with-secret "$@" }
-if (( __perilune_fetch )); then
+if (( __perilune_fetch && ! __perilune_again )); then
     "$__perilune_peri" fetch
 fi
-"$__perilune_peri" doctor --brief
+(( __perilune_again )) || "$__perilune_peri" doctor --brief
