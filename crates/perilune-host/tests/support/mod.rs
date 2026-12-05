@@ -359,7 +359,16 @@ impl VirtualTerminal {
     /// Fails should the screen or its scrollback ever have shown the session's key, `key`.
     pub fn assert_never_shown(&mut self, key: &str) {
         self.type_line("printf 'shown-%s\\n' 42");
-        self.wait_for("shown-42");
+        // Traced, the next prompt can scroll the line off the screen before it is looked at.
+        let deadline = Instant::now() + WAIT;
+        while !self.all_text().contains("shown-42") {
+            assert!(
+                Instant::now() < deadline,
+                "never saw shown-42:\n{}",
+                self.all_text()
+            );
+            self.pump(Duration::from_millis(50));
+        }
         let shown = self.all_text();
         assert!(!shown.contains(key), "{shown}");
     }
