@@ -6,6 +6,7 @@ What changed in each release. A release's section here is also its notes on GitH
 
 - After `exec zsh`, as oh-my-zsh's `omz reload` runs, or `exec bash`, the line's block ends and later commands get blocks again, where they got none until a new tab. The same line after `exec fish` now ends too. Tabs started before this version keep the old behaviour until you open a new one.
 - In macOS's /bin/bash, the command after an `exec` that fails, such as `exec vim` without vim, gets its block, where it got none and left one open.
+- Plugins run on Wasmtime 48.0.11, its long-term support release, which fixes 14 advisories (RUSTSEC-2026-0633 to 0648) that Wasmtime 49 will not get, among them memory corruption when a component instantiates a module it does not export.
 
 ## 0.1.11 (2026-12-04)
 
