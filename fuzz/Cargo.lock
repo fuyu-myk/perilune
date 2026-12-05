@@ -259,7 +259,7 @@ dependencies = [
 
 [[package]]
 name = "perilune-config"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "perilune-proto",
  "regex",
@@ -287,7 +287,7 @@ dependencies = [
 
 [[package]]
 name = "perilune-proto"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "getrandom",
  "postcard",
@@ -297,7 +297,7 @@ dependencies = [
 
 [[package]]
 name = "perilune-safety"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "perilune-config",
  "thiserror",
@@ -305,7 +305,7 @@ dependencies = [
 
 [[package]]
 name = "perilune-term"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "alacritty_terminal",
  "base64",

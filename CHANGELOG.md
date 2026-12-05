@@ -2,7 +2,7 @@
 
 What changed in each release. A release's section here is also its notes on GitHub.
 
-## Unreleased
+## 0.1.12 (2026-12-04)
 
 - After `exec zsh`, as oh-my-zsh's `omz reload` runs, or `exec bash`, the line's block ends and later commands get blocks again, where they got none until a new tab. The same line after `exec fish` now ends too. Tabs started before this version keep the old behaviour until you open a new one.
 - In macOS's /bin/bash, the command after an `exec` that fails, such as `exec vim` without vim, gets its block, where it got none and left one open.
