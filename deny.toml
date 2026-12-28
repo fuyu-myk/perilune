@@ -10,6 +10,7 @@ ignore = [
     { id = "RUSTSEC-2026-0370", reason = "zvariant is only built on Linux, for iced's desktop integration and AccessKit's AT-SPI adapter" },
     { id = "RUSTSEC-2026-0371", reason = "zbus_names is only built on Linux, for iced's desktop integration and AccessKit's AT-SPI adapter" },
     { id = "RUSTSEC-2026-0372", reason = "zvariant_derive is only built for Linux desktop integration in iced" },
+    { id = "RUSTSEC-2026-0724", reason = "zbus 5 has no fix; it is only built on Linux, for iced's desktop integration and AccessKit's AT-SPI adapter" },
     { id = "RUSTSEC-2026-0206", reason = "rustybuzz shapes SVG text in usvg, which iced's svg feature brings for the file icons; they hold no text" },
 ]
 

@@ -2,6 +2,11 @@
 
 What changed in each release. A release's section here is also its notes on GitHub.
 
+## 0.1.13 (2026-12-27)
+
+- On macOS, programs running in Perilune can ask to use the microphone, where the system refused them without a prompt. Tabs started before this version stay refused until you open a new one.
+- Plugins run on Wasmtime 48.0.12, which fixes RUSTSEC-2026-0691 to 0693, and JSON is read with serde_json 1.0.157, which fixes RUSTSEC-2026-0649, 0650 and 0659.
+
 ## 0.1.12 (2026-12-04)
 
 - After `exec zsh`, as oh-my-zsh's `omz reload` runs, or `exec bash`, the line's block ends and later commands get blocks again, where they got none until a new tab. The same line after `exec fish` now ends too. Tabs started before this version keep the old behaviour until you open a new one.
